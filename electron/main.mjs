@@ -6,6 +6,12 @@ import { startUiServer } from "../src/ui-server.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// Match StartupWMClass=pidev in pidev.desktop so Ubuntu Dock shows the pidev icon (not unknown gear)
+app.setName("pidev");
+if (process.platform === "linux" && typeof app.setDesktopName === "function") {
+  app.setDesktopName("pidev.desktop");
+}
+
 // Ensure user-local binaries (~/.local/bin) are in PATH when launched from GUI desktop launcher
 if (process.platform !== "win32") {
   const localBin = path.join(os.homedir(), ".local", "bin");
@@ -42,6 +48,7 @@ app.whenReady().then(async () => {
     minWidth: 880,
     minHeight: 600,
     title: "pidev",
+    icon: path.join(__dirname, "..", "assets", "icon.png"),
     backgroundColor: "#09090b",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),

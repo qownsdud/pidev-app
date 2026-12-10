@@ -133,6 +133,13 @@ if [ -f "$SCRIPT_DIR/assets/icon.svg" ]; then
   cp -a "$SCRIPT_DIR/assets/icon.svg" "$ICON_DIR/pidev.svg"
   ICON_NAME="pidev"
 fi
+if [ -f "$SCRIPT_DIR/assets/icon.png" ]; then
+  ICON_PNG_DIR="$REAL_HOME/.local/share/icons/hicolor/512x512/apps"
+  mkdir -p "$ICON_PNG_DIR"
+  cp -a "$SCRIPT_DIR/assets/icon.png" "$ICON_PNG_DIR/pidev.png"
+  ICON_NAME="pidev"
+fi
+gtk-update-icon-cache -f -t "$REAL_HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 cat > "$DESKTOP_TMP" <<EOF
 [Desktop Entry]
 Type=Application
@@ -140,6 +147,7 @@ Name=pidev
 Comment=Open Harness Desktop Console (Pi + Serena + RTK + context-mode)
 Exec=$BIN_LINK
 Icon=$ICON_NAME
+StartupWMClass=pidev
 Terminal=false
 Categories=Development;IDE;
 StartupNotify=true

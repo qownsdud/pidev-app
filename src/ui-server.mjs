@@ -561,14 +561,36 @@ export function startUiServer({ port = 3742 } = {}) {
     if (req.method === "POST" && pathname === "/api/auth/login") {
       try {
         const body = await readBody(req);
-        const provider = String(body.provider || "google-ai-ultra");
-        const proc = spawn("pi", ["auth", "login", provider], {
-          stdio: ["ignore", "pipe", "pipe"],
-          shell: process.platform === "win32",
-          windowsHide: true,
+        const provider = String(body.provider || "google-ai-ultra").replace(/[^a-zA-Z0-9._-]/g, "");
+        const apiKeyFlag = body.apiKey ? " --api-key" : "";
+
+        // `pi auth login` requires an interactive TTY (`terminal.interactive === true`).
+        // Launch inside a real terminal window so OAuth browser flow / prompts work reliably.
+        let proc;
+        if (process.platform === "win32") {
+          proc = spawn(
+            "cmd.exe",
+            ["/c", "start", "/wait", "cmd", "/c", `pi auth login ${provider}${apiKeyFlag} & pause`],
+            { stdio: "ignore", windowsHide: false }
+          );
+        } else {
+          const shellCmd = `[ -f "$HOME/.config/open-harness/env.sh" ] && . "$HOME/.config/open-harness/env.sh"; pi auth login ${provider}${apiKeyFlag}; rc=$?; echo ""; if [ "$rc" -eq 0 ]; then echo "로그인 완료! 이 창을 닫으면 pidev에 자동 반영됩니다."; else echo "로그인 실패 (exit $rc)"; fi; read -rp "Enter를 누르면 창이 닫힙니다..." _`;
+          const hasGnomeTerm = spawnSync("which", ["gnome-terminal"], { encoding: "utf8" }).status === 0;
+          if (hasGnomeTerm) {
+            proc = spawn("gnome-terminal", ["--wait", "--", "bash", "-c", shellCmd], {
+              stdio: "ignore",
+            });
+          } else {
+            proc = spawn("x-terminal-emulator", ["-e", "bash", "-c", shellCmd], {
+              stdio: "ignore",
+            });
+          }
+        }
+
+        proc.on("error", (err) => {
+          broadcast("stderr", { text: `[auth login error] ${err.message}\n` });
+          broadcast("auth-done", { provider, ok: false, error: err.message });
         });
-        proc.stdout.on("data", (c) => broadcast("stderr", { text: c.toString("utf8") }));
-        proc.stderr.on("data", (c) => broadcast("stderr", { text: c.toString("utf8") }));
         proc.on("exit", (code) => {
           cachedAuthProfile = null;
           cachedAuthAt = 0;
