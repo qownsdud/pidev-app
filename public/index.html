@@ -1,0 +1,1540 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>pidev</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --bg-elev: #0e0e11;
+      --bg-panel: #121215;
+      --bg-hover: #1a1a1f;
+      --bg-active: #202026;
+      --border: #242429;
+      --border-strong: #32323a;
+      --text: #e4e4e7;
+      --text-strong: #fafafa;
+      --muted: #71717a;
+      --subtle: #52525b;
+      --ok: #22c55e;
+      --warn: #eab308;
+      --err: #ef4444;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif;
+    }
+    * { box-sizing: border-box; border-radius: 0 !important; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; overflow: hidden;
+      font-family: var(--mono); font-size: 12.5px; color: var(--text); background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+    body.resizing { cursor: col-resize !important; user-select: none !important; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #27272a; }
+    ::-webkit-scrollbar-thumb:hover { background: #3f3f46; }
+
+    .app { display: flex; height: 100vh; width: 100vw; overflow: hidden; }
+
+    /* Draggable hairline dividers */
+    .resizer {
+      width: 5px; flex-shrink: 0; cursor: col-resize; position: relative;
+      background: var(--bg); z-index: 10;
+    }
+    .resizer::after {
+      content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px;
+      background: var(--border);
+    }
+    .resizer:hover::after, .resizer.active::after { background: var(--text); width: 1px; }
+    .resizer.hidden { display: none; }
+
+    /* Left Sidebar (Monochrome VS Code Explorer) */
+    .sidebar {
+      width: 264px; min-width: 180px; max-width: 520px;
+      background: var(--bg-elev);
+      display: flex; flex-direction: column; flex-shrink: 0; user-select: none;
+    }
+    .sidebar.collapsed { display: none; }
+    .sb-top {
+      height: 40px; padding: 0 10px 0 12px; display: flex; align-items: center; justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-weight: 600; font-size: 13px; color: var(--text-strong); letter-spacing: -0.02em; }
+    .brand-mark {
+      width: 18px; height: 18px; border: 1px solid var(--border-strong); background: var(--bg);
+      display: grid; place-items: center; font-family: var(--mono); font-size: 11px; color: var(--text-strong);
+    }
+    .icon-btn {
+      border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer;
+      width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
+      font-family: var(--mono); font-size: 13px; border-radius: 3px;
+    }
+    .icon-btn:hover { background: var(--bg-hover); color: var(--text-strong); }
+
+    .sb-scroll { flex: 1; overflow-y: auto; padding: 6px 4px 12px; }
+    .sb-section-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 8px 4px; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+      color: var(--subtle); text-transform: uppercase; letter-spacing: 0.08em;
+    }
+    .mini-btn {
+      border: none; background: transparent; color: var(--muted); cursor: pointer;
+      width: 18px; height: 18px; font-family: var(--mono); font-size: 12px; display: grid; place-items: center;
+      border-radius: 2px;
+    }
+    .mini-btn:hover { background: var(--bg-active); color: var(--text-strong); }
+
+    /* Explorer rows (strictly monochrome SVG icons, zero emojis) */
+    .tree-row {
+      display: flex; align-items: center; gap: 5px; padding: 3.5px 6px; border-radius: 3px;
+      cursor: pointer; font-size: 12.5px; color: var(--text); line-height: 1.35;
+    }
+    .tree-row:hover { background: var(--bg-hover); }
+    .tree-row.active { background: var(--bg-active); color: var(--text-strong); }
+    .tree-chev {
+      width: 14px; height: 14px; display: inline-grid; place-items: center; flex-shrink: 0;
+      color: var(--subtle); font-family: var(--mono); font-size: 10px;
+    }
+    .tree-chev:hover { color: var(--text-strong); }
+    .tree-ico { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--muted); }
+    .tree-row.active .tree-ico { color: var(--text-strong); }
+    .tree-label {
+      flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-family: var(--mono); font-size: 12px;
+    }
+    .tree-label.proj-root { font-weight: 600; color: var(--text-strong); }
+    .chat-count {
+      font-family: var(--mono); font-size: 10px; color: var(--muted);
+      border: 1px solid var(--border-strong); padding: 0 4px; border-radius: 2px; flex-shrink: 0;
+    }
+    .row-actions { display: none; gap: 2px; flex-shrink: 0; }
+    .tree-row:hover .row-actions { display: flex; }
+
+    .sb-footer {
+      border-top: 1px solid var(--border); padding: 8px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .usage-box {
+      border: 1px solid var(--border); background: var(--bg); padding: 7px 8px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .usage-row { display: flex; flex-direction: column; gap: 3px; }
+    .usage-meta {
+      display: flex; justify-content: space-between; align-items: baseline;
+      font-size: 10.5px; color: var(--muted);
+    }
+    .usage-meta strong { color: var(--text-strong); font-weight: 600; }
+    .usage-bar { width: 100%; height: 3px; background: var(--border); overflow: hidden; }
+    .usage-fill { height: 100%; background: var(--text-strong); width: 0%; transition: width 0.2s; }
+    .usage-fill.warn { background: var(--warn); }
+    .usage-fill.err { background: var(--err); }
+    .auth-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    }
+    .auth-row .footer-btn { flex: 1; min-width: 0; }
+    .auth-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .logout-btn {
+      border: 1px solid var(--border-strong); background: var(--bg); color: var(--muted);
+      padding: 2px 6px; font-family: var(--mono); font-size: 10px; cursor: pointer; flex-shrink: 0;
+    }
+    .logout-btn:hover { color: var(--err); border-color: var(--err); }
+    .footer-btn {
+      display: flex; align-items: center; gap: 8px; padding: 5px 6px;
+      border: none; background: transparent; color: var(--muted); font-family: var(--mono); font-size: 11px;
+      cursor: pointer; text-align: left;
+    }
+    .footer-btn:hover { background: var(--bg-hover); color: var(--text-strong); }
+    .dot { width: 5px; height: 5px; flex-shrink: 0; }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+
+    /* Center CLI Pane */
+    .center {
+      flex: 1; min-width: 300px; display: flex; flex-direction: column;
+      background: var(--bg); color: var(--text); font-family: var(--mono);
+    }
+    .center-hdr {
+      height: 40px; padding: 0 12px; border-bottom: 1px solid var(--border);
+      background: var(--bg-elev);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .hdr-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+    .hdr-prompt-tag { color: var(--muted); font-size: 12px; flex-shrink: 0; }
+    .hdr-path {
+      font-size: 12px; color: var(--text-strong);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+
+    /* Scoped Conversation Tabs */
+    .scope-tabs {
+      display: none; align-items: center; gap: 4px; padding: 5px 12px;
+      background: var(--bg); border-bottom: 1px solid var(--border);
+      overflow-x: auto; flex-shrink: 0;
+    }
+    .scope-tabs.visible { display: flex; }
+    .scope-tab {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 8px; border-radius: 2px; border: 1px solid var(--border);
+      background: var(--bg-elev); color: var(--muted); font-size: 11px; cursor: pointer;
+      max-width: 200px; white-space: nowrap;
+    }
+    .scope-tab:hover { color: var(--text); border-color: var(--border-strong); }
+    .scope-tab.active { color: var(--text-strong); border-color: var(--text); background: var(--bg-active); }
+    .scope-tab-title { overflow: hidden; text-overflow: ellipsis; }
+    .scope-tab-x {
+      border: none; background: transparent; color: var(--subtle); cursor: pointer;
+      padding: 0 2px; font-size: 11px; line-height: 1;
+    }
+    .scope-tab-x:hover { color: var(--err); }
+    .scope-tab-new {
+      border: 1px dashed var(--border-strong); background: transparent; color: var(--muted);
+      padding: 2px 7px; border-radius: 2px; font-family: var(--mono); font-size: 11px; cursor: pointer;
+      flex-shrink: 0;
+    }
+    .scope-tab-new:hover { color: var(--text-strong); border-color: var(--text); }
+
+    .chat-scroll {
+      flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px;
+      font-size: 12.5px; line-height: 1.65;
+    }
+    .empty-state {
+      margin: auto; text-align: left; max-width: 480px; color: var(--muted);
+      border: 1px solid var(--border); background: var(--bg-elev); padding: 18px 20px;
+    }
+    .empty-state h2 { color: var(--text-strong); font-size: 13px; font-weight: 600; margin: 0 0 8px; }
+    .empty-actions { display: flex; gap: 8px; margin-top: 14px; }
+    .cli-btn {
+      border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+      padding: 5px 10px; border-radius: 2px; font-family: var(--mono); font-size: 11.5px; cursor: pointer;
+    }
+    .cli-btn:hover { background: var(--bg-active); color: var(--text-strong); border-color: var(--muted); }
+    .cli-btn.primary { background: var(--text-strong); color: var(--bg); border-color: var(--text-strong); font-weight: 600; }
+    .cli-btn.primary:hover { opacity: 0.9; }
+
+    .msg { width: 100%; max-width: 1040px; margin: 0 auto; word-break: break-word; }
+    .msg.user {
+      color: var(--text-strong); padding: 6px 10px;
+      border-left: 2px solid var(--text-strong); background: var(--bg-elev);
+      white-space: pre-wrap;
+    }
+    .msg.user::before { content: "> "; color: var(--muted); }
+    .msg.assistant {
+      color: #d4d4d8; padding: 2px 4px 6px 12px; border-left: 1px solid var(--border-strong);
+    }
+    .msg.assistant p { margin: 0 0 8px; }
+    .msg.assistant p:last-child { margin-bottom: 0; }
+    .msg.assistant pre {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 12px;
+      color: var(--text); margin: 8px 0;
+    }
+    .msg.assistant code {
+      font-family: var(--mono); font-size: 11.5px; background: var(--bg-active); color: var(--text-strong);
+      padding: 1px 4px; border-radius: 2px;
+    }
+    .msg.assistant pre code { background: transparent; color: inherit; padding: 0; }
+    .msg.assistant strong { color: var(--text-strong); }
+    .msg.tool {
+      font-size: 11.5px; color: var(--muted);
+      padding: 2px 10px; border-left: 2px solid var(--subtle);
+    }
+    .msg.sys { font-size: 11.5px; color: var(--subtle); padding: 1px 4px; }
+
+    /* CLI Bottom Prompt */
+    .composer-wrap {
+      padding: 10px 14px; border-top: 1px solid var(--border); background: var(--bg-elev);
+    }
+    .composer {
+      max-width: 1040px; margin: 0 auto; border: 1px solid var(--border-strong);
+      background: var(--bg); padding: 8px 10px 6px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .composer:focus-within { border-color: var(--muted); }
+    .cli-input-row { display: flex; align-items: flex-start; gap: 8px; }
+    .cli-caret { color: var(--text-strong); font-weight: 700; line-height: 1.5; user-select: none; }
+    .composer textarea {
+      flex: 1; border: none; outline: none; resize: none;
+      font-family: var(--mono); font-size: 12.5px; color: var(--text-strong);
+      min-height: 22px; max-height: 160px; line-height: 1.5; background: transparent;
+    }
+    .composer textarea::placeholder { color: var(--subtle); }
+    .composer-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      border-top: 1px solid var(--border); padding-top: 6px;
+    }
+    .composer-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .sel {
+      border: 1px solid var(--border); background: var(--bg-elev); color: var(--text);
+      border-radius: 2px; padding: 2px 6px; font-family: var(--mono); font-size: 11px; cursor: pointer; outline: none;
+    }
+    .send-btn {
+      padding: 3px 10px; border-radius: 2px; border: 1px solid var(--text-strong);
+      background: var(--text-strong); color: var(--bg);
+      font-family: var(--mono); font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .send-btn:hover { opacity: 0.88; }
+    .send-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+    .send-btn.stop { border-color: var(--err); color: var(--err); background: transparent; }
+
+    /* On-demand File Viewer Pane (Monochrome) */
+    .viewer-pane {
+      width: 480px; min-width: 260px; max-width: 65vw;
+      background: var(--bg-elev); color: var(--text);
+      display: flex; flex-direction: column; flex-shrink: 0;
+    }
+    .viewer-pane.hidden { display: none; }
+    .vp-hdr {
+      height: 40px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--border);
+      background: var(--bg-elev);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .vp-title-wrap { min-width: 0; flex: 1; }
+    .vp-name {
+      font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--text-strong);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .vp-path {
+      font-family: var(--mono); font-size: 10px; color: var(--muted);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .vp-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .vp-btn {
+      border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+      padding: 2px 7px; border-radius: 2px; font-family: var(--mono); font-size: 11px; cursor: pointer;
+    }
+    .vp-btn:hover { background: var(--bg-active); color: var(--text-strong); }
+    .vp-btn.active { background: var(--text-strong); color: var(--bg); border-color: var(--text-strong); }
+    .vp-save-btn {
+      border: 1px solid var(--text-strong); background: var(--text-strong); color: var(--bg);
+      padding: 2px 8px; border-radius: 2px; font-family: var(--mono); font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .vp-save-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .vp-body { flex: 1; overflow: hidden; display: flex; flex-direction: column; position: relative; }
+
+    .vp-img-wrap {
+      flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 16px;
+      background-color: #09090b;
+      background-image: linear-gradient(45deg, #141417 25%, transparent 25%),
+        linear-gradient(-45deg, #141417 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #141417 75%),
+        linear-gradient(-45deg, transparent 75%, #141417 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    .vp-img-wrap.zoomed { align-items: flex-start; justify-content: flex-start; }
+    .vp-img-wrap img.fit { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
+    .vp-img-wrap img.zoomed { max-width: none; max-height: none; display: block; margin: auto; }
+    .vp-zoom-bar { display: inline-flex; align-items: center; gap: 3px; }
+    .vp-zoom-pct {
+      font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+      min-width: 38px; text-align: center; cursor: pointer;
+    }
+
+    .vp-pdf { flex: 1; width: 100%; height: 100%; border: none; background: #18181b; }
+    .vp-code {
+      flex: 1; overflow: auto; font-family: var(--mono); font-size: 12px; line-height: 1.55;
+      padding: 8px 0; background: var(--bg); color: var(--text);
+    }
+    .code-line { display: flex; padding: 0 12px; }
+    .code-line:hover { background: var(--bg-elev); }
+    .ln { width: 42px; flex-shrink: 0; text-align: right; padding-right: 12px; color: var(--subtle); user-select: none; }
+    .lc { white-space: pre; flex: 1; }
+    .vp-editor {
+      flex: 1; width: 100%; border: none; outline: none; resize: none;
+      padding: 12px 14px; font-family: var(--mono); font-size: 12px; line-height: 1.55;
+      background: var(--bg); color: var(--text-strong); tab-size: 2;
+    }
+    .vp-md {
+      flex: 1; overflow: auto; padding: 18px 20px; font-family: var(--sans);
+      font-size: 13px; line-height: 1.65; color: var(--text); background: var(--bg);
+    }
+    .vp-md pre { background: var(--bg-elev); border: 1px solid var(--border); padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
+    .vp-md code { font-family: var(--mono); font-size: 11.5px; background: var(--bg-active); padding: 1px 4px; }
+    .vp-md pre code { background: transparent; padding: 0; }
+    .vp-fallback { margin: auto; text-align: center; padding: 24px; color: var(--muted); font-family: var(--mono); font-size: 12px; }
+
+    /* Modal (Monochrome) */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+      display: none; align-items: center; justify-content: center; z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 560px; max-width: 92vw; max-height: 84vh; overflow-y: auto;
+      background: var(--bg-elev); color: var(--text); border: 1px solid var(--border-strong);
+      padding: 16px 18px; font-family: var(--mono);
+    }
+    .modal-hdr {
+      display: flex; justify-content: space-between; align-items: center;
+      padding-bottom: 10px; border-bottom: 1px solid var(--border); margin-bottom: 12px;
+    }
+    .modal-hdr h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-strong); }
+    .check-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 11.5px;
+    }
+    .check-detail { font-size: 10.5px; color: var(--muted); }
+    .tag-ok { color: var(--ok); font-weight: 600; font-size: 11px; }
+    .tag-err { color: var(--err); font-weight: 600; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="sb-top">
+        <div class="brand">
+          <div class="brand-mark">π</div>
+          <span>pidev</span>
+        </div>
+        <button class="icon-btn" id="btnHideSidebar" title="사이드바 접기">«</button>
+      </div>
+
+      <div class="sb-scroll">
+        <div class="sb-section-hdr">
+          <span>Explorer</span>
+          <button class="mini-btn" id="btnAddProject" title="프로젝트 폴더 추가">+</button>
+        </div>
+        <div id="projectsTree"></div>
+
+        <div class="sb-section-hdr" style="margin-top:12px;">
+          <span>Conversations</span>
+          <button class="mini-btn" id="btnNewStandalone" title="새 독립 대화">+</button>
+        </div>
+        <div id="standaloneList"></div>
+      </div>
+
+      <div class="sb-footer">
+        <div class="usage-box" id="usageBox" title="세션 기록 기반 5시간 / 7일 사용량 (Settings에서 한도 조정 가능)">
+          <div class="usage-row">
+            <div class="usage-meta">
+              <span>5H LIMIT</span>
+              <span id="u5hText"><strong>0%</strong> · 0</span>
+            </div>
+            <div class="usage-bar"><div class="usage-fill" id="u5hBar"></div></div>
+          </div>
+          <div class="usage-row">
+            <div class="usage-meta">
+              <span>7D LIMIT</span>
+              <span id="u7dText"><strong>0%</strong> · 0</span>
+            </div>
+            <div class="usage-bar"><div class="usage-fill" id="u7dBar"></div></div>
+          </div>
+        </div>
+        <div class="auth-row">
+          <button class="footer-btn" id="btnGoogleLogin">
+            <span class="dot warn" id="authDot"></span>
+            <span class="auth-name" id="authLabel">auth: checking...</span>
+          </button>
+          <button class="logout-btn" id="btnGoogleLogout" style="display:none;" title="Google 계정 로그아웃">logout</button>
+        </div>
+        <button class="footer-btn" id="btnOpenSettings">
+          <span>#</span>
+          <span>settings / doctor / setup</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="resizer" id="resizerLeft" title="사이드바 너비 조절"></div>
+
+    <section class="center">
+      <header class="center-hdr">
+        <div class="hdr-left">
+          <button class="icon-btn" id="btnShowSidebar" style="display:none;" title="사이드바 열기">»</button>
+          <span class="hdr-prompt-tag">pidev$</span>
+          <span class="hdr-path" id="activeScopePath">no scope selected</span>
+        </div>
+      </header>
+
+      <div class="scope-tabs" id="scopeTabs"></div>
+
+      <div class="chat-scroll" id="chatLog">
+        <div class="empty-state">
+          <h2>pidev // open-harness</h2>
+          <div>좌측 탐색기에서 폴더 또는 파일을 선택하면 해당 위치 권한으로 CLI 세션이 시작됩니다.</div>
+          <div class="empty-actions">
+            <button class="cli-btn primary" id="btnEmptyAddProj">+ add project</button>
+            <button class="cli-btn" id="btnEmptyNewConv">+ standalone chat</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer">
+          <div class="cli-input-row">
+            <span class="cli-caret">&gt;</span>
+            <textarea id="promptInput" rows="2" placeholder="enter prompt... (Enter: run, Shift+Enter: newline)" disabled></textarea>
+          </div>
+          <div class="composer-bar">
+            <div class="composer-left">
+              <select class="sel" id="modelSelect" title="모델 선택" disabled>
+                <option value="">model: waiting</option>
+              </select>
+              <select class="sel" id="thinkingSelect" title="Thinking 수준" disabled>
+                <option value="off">thinking: off</option>
+                <option value="low">thinking: low</option>
+                <option value="medium" selected>thinking: medium</option>
+                <option value="high">thinking: high</option>
+              </select>
+            </div>
+            <button class="send-btn" id="btnSend" title="전송" disabled>RUN</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="resizer hidden" id="resizerViewer" title="뷰어 너비 조절"></div>
+
+    <aside class="viewer-pane hidden" id="viewerPane">
+      <div class="vp-hdr">
+        <div class="vp-title-wrap">
+          <div class="vp-name" id="vpName"></div>
+          <div class="vp-path" id="vpMeta"></div>
+        </div>
+        <div class="vp-actions">
+          <div class="vp-zoom-bar" id="vpZoomBar" style="display:none;">
+            <button class="vp-btn" id="btnZoomOut" title="축소">-</button>
+            <span class="vp-zoom-pct" id="vpZoomPct" title="100%">fit</span>
+            <button class="vp-btn" id="btnZoomIn" title="확대">+</button>
+            <button class="vp-btn" id="btnZoomFit" title="화면에 맞춤">fit</button>
+          </div>
+          <button class="vp-btn" id="btnVpEdit" style="display:none;">edit</button>
+          <button class="vp-save-btn" id="btnVpSave" style="display:none;" title="저장 (Ctrl+S)">save</button>
+          <button class="vp-btn" id="btnVpMode" style="display:none;"></button>
+          <button class="vp-btn" id="btnVpExternal" style="display:none;" title="OS 기본 앱으로 열기">open</button>
+          <button class="icon-btn" id="btnVpClose" title="뷰어 닫기">×</button>
+        </div>
+      </div>
+      <div class="vp-body" id="vpBody"></div>
+    </aside>
+  </div>
+
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal">
+      <div class="modal-hdr">
+        <h3>SETTINGS // DOCTOR // SETUP</h3>
+        <button class="icon-btn" id="btnCloseSettings">×</button>
+      </div>
+
+      <div style="display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap;">
+        <button class="cli-btn" id="btnDocQuick">doctor</button>
+        <button class="cli-btn" id="btnDocHs">doctor --handshake</button>
+        <button class="cli-btn primary" id="btnModalLogin">google login</button>
+        <button class="cli-btn" id="btnModalLogout">google logout</button>
+      </div>
+      <div id="modalDoctorList" style="margin-bottom:14px;"></div>
+
+      <div style="border-top:1px solid var(--border); padding-top:12px; margin-bottom:14px;">
+        <div style="font-size:11px; color:var(--text-strong); margin-bottom:6px;">USAGE BUDGET (LOCAL TRACKING)</div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <label style="font-size:11px; color:var(--muted);">5H <input id="inp5hLimit" type="number" class="sel" style="width:110px;" /></label>
+          <label style="font-size:11px; color:var(--muted);">7D <input id="inp7dLimit" type="number" class="sel" style="width:120px;" /></label>
+          <button class="cli-btn" id="btnSaveLimits">save limits</button>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border); padding-top:12px;">
+        <label style="display:flex; align-items:center; gap:8px; font-size:11.5px; margin-bottom:8px; color:var(--muted);">
+          <input type="checkbox" id="chkCentralSerena" checked />
+          프로젝트 내 .serena 생성 방지 (~/.serena/projects/ 중앙 저장)
+        </label>
+        <button class="cli-btn" id="btnRunSetup">run setup</button>
+        <div id="modalSetupOut" class="check-detail" style="margin-top:6px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      projects: [],
+      conversations: [],
+      expandedDirs: new Set(),
+      dirCache: new Map(),
+      activeConversationId: null,
+      activeProjectId: null,
+      activeScopePath: null,
+      isStreaming: false,
+      currentAssistantEl: null,
+      currentAssistantText: "",
+      models: [],
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    // Crisp monochrome inline SVG icons
+    const SVG_DIR = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M1.5 3.5h4.5l1.5 1.5h7v7.5h-13z"/></svg>`;
+    const SVG_FILE = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/></svg>`;
+    const SVG_IMG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2.5" width="12" height="11"/><circle cx="6" cy="6" r="1"/><path d="M2.5 11.5l3-3 2.5 2.5 2-2 3.5 3"/></svg>`;
+    const SVG_PDF = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 1.5h7l3 3v10H3z"/><path d="M5.5 9h5M5.5 11.5h3.5"/></svg>`;
+    const SVG_CHAT = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 3h12v8.5H6.5L3 14v-2.5H2z"/></svg>`;
+
+    const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]);
+
+    function fileIconSvg(name, isDir) {
+      if (isDir) return SVG_DIR;
+      const ext = (name.includes(".") ? "." + name.split(".").pop() : "").toLowerCase();
+      if (IMAGE_EXTS.has(ext)) return SVG_IMG;
+      if (ext === ".pdf") return SVG_PDF;
+      return SVG_FILE;
+    }
+
+    (function initResizers() {
+      const sb = $("sidebar");
+      const vp = $("viewerPane");
+      const savedSb = Number(localStorage.getItem("pidev.sidebarWidth"));
+      const savedVp = Number(localStorage.getItem("pidev.viewerWidth"));
+      if (savedSb >= 180 && savedSb <= 520) sb.style.width = savedSb + "px";
+      if (savedVp >= 260 && savedVp <= window.innerWidth * 0.65) vp.style.width = savedVp + "px";
+
+      function bindResizer(el, onDrag, onEnd) {
+        el.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          document.body.classList.add("resizing");
+          el.classList.add("active");
+          const onMove = (ev) => onDrag(ev.clientX);
+          const onUp = () => {
+            document.body.classList.remove("resizing");
+            el.classList.remove("active");
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            if (onEnd) onEnd();
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+      }
+
+      bindResizer(
+        $("resizerLeft"),
+        (x) => { sb.style.width = Math.max(180, Math.min(520, x)) + "px"; },
+        () => localStorage.setItem("pidev.sidebarWidth", parseInt(sb.style.width, 10))
+      );
+      bindResizer(
+        $("resizerViewer"),
+        (x) => {
+          const maxW = Math.floor(window.innerWidth * 0.65);
+          vp.style.width = Math.max(260, Math.min(maxW, window.innerWidth - x)) + "px";
+        },
+        () => localStorage.setItem("pidev.viewerWidth", parseInt(vp.style.width, 10))
+      );
+    })();
+
+    function fmtBytes(n) {
+      if (n < 1024) return `${n}B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
+      return `${(n / (1024 * 1024)).toFixed(1)}MB`;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function renderMarkdown(text) {
+      const blocks = [];
+      let safe = escapeHtml(text || "");
+      safe = safe.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        const idx = blocks.length;
+        blocks.push(`<pre><code>${code}</code></pre>`);
+        return `@@BLOCK_${idx}@@`;
+      });
+      safe = safe.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+      safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      safe = safe.replace(/\n\n+/g, "</p><p>").replace(/\n/g, "<br/>");
+      safe = `<p>${safe}</p>`;
+      for (let i = 0; i < blocks.length; i++) {
+        safe = safe.replace(`@@BLOCK_${i}@@`, blocks[i]);
+      }
+      return safe;
+    }
+
+    function closeViewer() {
+      $("viewerPane").classList.add("hidden");
+      $("resizerViewer").classList.add("hidden");
+      $("vpBody").innerHTML = "";
+    }
+    $("btnVpClose").onclick = closeViewer;
+
+    async function openFileViewer(projectRoot, relPath, fullPath) {
+      const vp = $("viewerPane");
+      const body = $("vpBody");
+      const btnMode = $("btnVpMode");
+      const btnExt = $("btnVpExternal");
+      const btnEdit = $("btnVpEdit");
+      const btnSave = $("btnVpSave");
+      const zoomBar = $("vpZoomBar");
+      vp.classList.remove("hidden");
+      $("resizerViewer").classList.remove("hidden");
+
+      const name = relPath.split("/").pop();
+      const ext = (name.includes(".") ? "." + name.split(".").pop() : "").toLowerCase();
+      $("vpName").textContent = name;
+      $("vpMeta").textContent = relPath;
+      btnMode.style.display = "none";
+      btnMode.classList.remove("active");
+      btnEdit.style.display = "none";
+      btnEdit.classList.remove("active");
+      btnSave.style.display = "none";
+      zoomBar.style.display = "none";
+      body.innerHTML = `<div class="vp-fallback">loading...</div>`;
+
+      if (window.pidevDesktop?.openPath) {
+        btnExt.style.display = "inline-block";
+        btnExt.onclick = () => window.pidevDesktop.openPath(fullPath);
+      } else {
+        btnExt.style.display = "none";
+      }
+
+      const rawUrl = `/api/files/raw?root=${encodeURIComponent(projectRoot)}&path=${encodeURIComponent(relPath)}`;
+
+      if (IMAGE_EXTS.has(ext)) {
+        let zoom = null;
+        const wrap = document.createElement("div");
+        wrap.className = "vp-img-wrap";
+        const img = document.createElement("img");
+        img.className = "fit";
+        img.src = rawUrl;
+        img.alt = name;
+
+        const applyZoom = (newZoom) => {
+          zoom = newZoom;
+          if (zoom === null) {
+            wrap.classList.remove("zoomed");
+            img.className = "fit";
+            img.style.width = "";
+            img.style.height = "";
+            $("vpZoomPct").textContent = "fit";
+          } else {
+            zoom = Math.max(0.25, Math.min(5, Math.round(zoom * 100) / 100));
+            wrap.classList.add("zoomed");
+            img.className = "zoomed";
+            if (img.naturalWidth) {
+              img.style.width = Math.round(img.naturalWidth * zoom) + "px";
+              img.style.height = "auto";
+            }
+            $("vpZoomPct").textContent = Math.round(zoom * 100) + "%";
+          }
+        };
+
+        img.onload = () => {
+          $("vpMeta").textContent = `${relPath} · ${img.naturalWidth}x${img.naturalHeight}`;
+          if (zoom !== null) applyZoom(zoom);
+        };
+        wrap.addEventListener("wheel", (e) => {
+          e.preventDefault();
+          const cur = zoom === null ? 1.0 : zoom;
+          applyZoom(cur * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+        }, { passive: false });
+
+        wrap.appendChild(img);
+        body.innerHTML = "";
+        body.appendChild(wrap);
+
+        zoomBar.style.display = "inline-flex";
+        $("vpZoomPct").textContent = "fit";
+        $("btnZoomIn").onclick = () => applyZoom((zoom === null ? 1.0 : zoom) + 0.25);
+        $("btnZoomOut").onclick = () => applyZoom((zoom === null ? 1.0 : zoom) - 0.25);
+        $("btnZoomFit").onclick = () => applyZoom(null);
+        $("vpZoomPct").onclick = () => applyZoom(1.0);
+        return;
+      }
+
+      if (ext === ".pdf") {
+        body.innerHTML = "";
+        const iframe = document.createElement("iframe");
+        iframe.className = "vp-pdf";
+        iframe.src = rawUrl;
+        iframe.title = name;
+        body.appendChild(iframe);
+        return;
+      }
+
+      const res = await fetch(`/api/files/read?root=${encodeURIComponent(projectRoot)}&path=${encodeURIComponent(relPath)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        body.innerHTML = `<div class="vp-fallback" style="color:var(--err);">${escapeHtml(data.error || "failed")}</div>`;
+        return;
+      }
+
+      if (data.binary) {
+        body.innerHTML = `
+          <div class="vp-fallback">
+            <div><strong>${escapeHtml(name)}</strong> (${fmtBytes(data.size)})</div>
+            <div style="margin-top:6px;">binary file — preview unavailable</div>
+            ${window.pidevDesktop?.openPath ? `<button class="cli-btn primary" style="margin-top:12px;" id="btnFallbackOpen">open external</button>` : ""}
+          </div>
+        `;
+        const fbBtn = $("btnFallbackOpen");
+        if (fbBtn) fbBtn.onclick = () => window.pidevDesktop.openPath(data.fullPath);
+        return;
+      }
+
+      let currentText = data.content || "";
+      let currentSize = data.size;
+      let isEditing = false;
+      let isDirty = false;
+      let mdPreview = ext === ".md" || ext === ".markdown";
+      let editorEl = null;
+
+      const updateMeta = () => {
+        const lineCount = currentText.split("\n").length;
+        $("vpName").textContent = (isDirty ? "* " : "") + name;
+        $("vpMeta").textContent = `${relPath} · ${lineCount}L · ${fmtBytes(currentSize)}`;
+      };
+
+      const renderCodeView = () => {
+        const lines = currentText.split("\n");
+        const codeEl = document.createElement("div");
+        codeEl.className = "vp-code";
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < lines.length; i++) {
+          const row = document.createElement("div");
+          row.className = "code-line";
+          row.innerHTML = `<span class="ln">${i + 1}</span><span class="lc">${escapeHtml(lines[i])}</span>`;
+          frag.appendChild(row);
+        }
+        codeEl.appendChild(frag);
+        body.innerHTML = "";
+        body.appendChild(codeEl);
+      };
+
+      const renderMdView = () => {
+        const mdEl = document.createElement("div");
+        mdEl.className = "vp-md";
+        mdEl.innerHTML = renderMarkdown(currentText);
+        body.innerHTML = "";
+        body.appendChild(mdEl);
+      };
+
+      const saveCurrentFile = async () => {
+        if (!editorEl) return;
+        const nextContent = editorEl.value;
+        btnSave.disabled = true;
+        btnSave.textContent = "...";
+        const r = await fetch("/api/files/write", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ root: projectRoot, path: relPath, content: nextContent }),
+        });
+        const d = await r.json();
+        btnSave.disabled = false;
+        if (!r.ok) {
+          btnSave.textContent = "save";
+          return alert(d.error || "save failed");
+        }
+        currentText = nextContent;
+        currentSize = d.size;
+        isDirty = false;
+        btnSave.textContent = "saved";
+        updateMeta();
+        setTimeout(() => { if (isEditing) btnSave.textContent = "save"; }, 1000);
+      };
+
+      const renderEditorView = () => {
+        editorEl = document.createElement("textarea");
+        editorEl.className = "vp-editor";
+        editorEl.value = currentText;
+        editorEl.spellcheck = false;
+        editorEl.addEventListener("input", () => {
+          isDirty = editorEl.value !== currentText;
+          updateMeta();
+        });
+        editorEl.addEventListener("keydown", (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+            e.preventDefault();
+            saveCurrentFile();
+          }
+        });
+        body.innerHTML = "";
+        body.appendChild(editorEl);
+        editorEl.focus();
+      };
+
+      const renderActiveMode = () => {
+        if (isEditing) {
+          renderEditorView();
+          btnEdit.textContent = "view";
+          btnEdit.classList.add("active");
+          btnSave.style.display = "inline-block";
+          btnSave.textContent = "save";
+          btnMode.style.display = "none";
+        } else {
+          editorEl = null;
+          btnEdit.textContent = "edit";
+          btnEdit.classList.remove("active");
+          btnSave.style.display = "none";
+          if (ext === ".md" || ext === ".markdown") {
+            btnMode.style.display = "inline-block";
+            if (mdPreview) {
+              renderMdView();
+              btnMode.textContent = "raw";
+              btnMode.classList.add("active");
+            } else {
+              renderCodeView();
+              btnMode.textContent = "md";
+              btnMode.classList.remove("active");
+            }
+          } else {
+            btnMode.style.display = "none";
+            renderCodeView();
+          }
+        }
+        updateMeta();
+      };
+
+      if (!data.truncated) {
+        btnEdit.style.display = "inline-block";
+        btnEdit.onclick = () => {
+          if (isEditing && isDirty && !window.confirm("저장하지 않은 변경사항을 버릴까요?")) return;
+          isEditing = !isEditing;
+          isDirty = false;
+          renderActiveMode();
+        };
+        btnSave.onclick = saveCurrentFile;
+      }
+      if (ext === ".md" || ext === ".markdown") {
+        btnMode.onclick = () => { mdPreview = !mdPreview; renderActiveMode(); };
+      }
+      renderActiveMode();
+    }
+
+    function appendMsg(cls, content, isMarkdown = false) {
+      const log = $("chatLog");
+      const empty = log.querySelector(".empty-state");
+      if (empty) empty.remove();
+      const div = document.createElement("div");
+      div.className = "msg " + cls;
+      if (isMarkdown) div.innerHTML = renderMarkdown(content);
+      else div.textContent = content;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+      return div;
+    }
+
+    function clearChat() {
+      $("chatLog").innerHTML = "";
+      state.currentAssistantEl = null;
+      state.currentAssistantText = "";
+    }
+
+    function setComposerEnabled(enabled) {
+      $("promptInput").disabled = !enabled;
+      $("btnSend").disabled = !enabled;
+      $("modelSelect").disabled = !enabled;
+      $("thinkingSelect").disabled = !enabled;
+    }
+
+    function updateSendButton() {
+      const btn = $("btnSend");
+      if (state.isStreaming) {
+        btn.classList.add("stop");
+        btn.textContent = "ABORT";
+      } else {
+        btn.classList.remove("stop");
+        btn.textContent = "RUN";
+      }
+    }
+
+    function countConvsForScope(projectId, scopePath) {
+      return state.conversations.filter(
+        (c) => (c.projectId || null) === (projectId || null) && (c.scopePath || c.cwd) === scopePath
+      ).length;
+    }
+
+    async function fetchDirItems(projectRoot, relDir, fullPath) {
+      const res = await fetch(
+        `/api/files/tree?root=${encodeURIComponent(projectRoot)}&dir=${encodeURIComponent(relDir)}`
+      );
+      if (!res.ok) return [];
+      const data = await res.json();
+      const items = data.items || [];
+      state.dirCache.set(fullPath, items);
+      return items;
+    }
+
+    async function toggleExpandDir(projectRoot, relDir, fullPath) {
+      if (state.expandedDirs.has(fullPath)) {
+        state.expandedDirs.delete(fullPath);
+        renderSidebar();
+        return;
+      }
+      state.expandedDirs.add(fullPath);
+      if (!state.dirCache.has(fullPath)) {
+        await fetchDirItems(projectRoot, relDir, fullPath);
+      }
+      renderSidebar();
+    }
+
+    function renderDirChildren(container, proj, parentFullPath, depth) {
+      const items = state.dirCache.get(parentFullPath) || [];
+      for (const item of items) {
+        const row = document.createElement("div");
+        const isSelected = state.activeProjectId === proj.id && state.activeScopePath === item.fullPath;
+        row.className = "tree-row" + (isSelected ? " active" : "");
+        row.style.paddingLeft = `${6 + depth * 14}px`;
+
+        const isOpen = item.isDir && state.expandedDirs.has(item.fullPath);
+        const count = countConvsForScope(proj.id, item.fullPath);
+
+        row.innerHTML = `
+          <span class="tree-chev" data-act="${item.isDir ? "toggle" : ""}">${item.isDir ? (isOpen ? "v" : ">") : ""}</span>
+          <span class="tree-ico">${fileIconSvg(item.name, item.isDir)}</span>
+          <span class="tree-label" title="${escapeHtml(item.fullPath)}">${escapeHtml(item.name)}</span>
+          ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
+        `;
+
+        row.onclick = async (e) => {
+          if (e.target.closest("[data-act='toggle']") && item.isDir) {
+            e.stopPropagation();
+            await toggleExpandDir(proj.path, item.relPath, item.fullPath);
+            return;
+          }
+          if (item.isDir) {
+            if (!state.expandedDirs.has(item.fullPath)) {
+              state.expandedDirs.add(item.fullPath);
+              if (!state.dirCache.has(item.fullPath)) {
+                await fetchDirItems(proj.path, item.relPath, item.fullPath);
+              }
+            }
+            await selectScope(proj.id, item.fullPath);
+          } else {
+            openFileViewer(proj.path, item.relPath, item.fullPath);
+            await selectScope(proj.id, item.fullPath);
+          }
+        };
+
+        container.appendChild(row);
+        if (item.isDir && isOpen) {
+          renderDirChildren(container, proj, item.fullPath, depth + 1);
+        }
+      }
+    }
+
+    function renderSidebar() {
+      const treeEl = $("projectsTree");
+      treeEl.innerHTML = "";
+
+      for (const proj of state.projects) {
+        const isOpen = state.expandedDirs.has(proj.path);
+        const isSelected = state.activeProjectId === proj.id && state.activeScopePath === proj.path;
+        const count = countConvsForScope(proj.id, proj.path);
+
+        const row = document.createElement("div");
+        row.className = "tree-row" + (isSelected ? " active" : "");
+        row.style.paddingLeft = "4px";
+        row.innerHTML = `
+          <span class="tree-chev" data-act="toggle">${isOpen ? "v" : ">"}</span>
+          <span class="tree-ico">${SVG_DIR}</span>
+          <span class="tree-label proj-root" title="${escapeHtml(proj.path)}">${escapeHtml(proj.name)}</span>
+          ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
+          <span class="row-actions">
+            <button class="mini-btn" data-act="refresh" title="새로고침">r</button>
+            <button class="mini-btn" data-act="del" title="제거">×</button>
+          </span>
+        `;
+
+        row.onclick = async (e) => {
+          const act = e.target.closest("[data-act]")?.dataset.act;
+          if (act === "toggle") {
+            e.stopPropagation();
+            await toggleExpandDir(proj.path, "", proj.path);
+            return;
+          }
+          if (act === "refresh") {
+            e.stopPropagation();
+            await fetchDirItems(proj.path, "", proj.path);
+            renderSidebar();
+            return;
+          }
+          if (act === "del") {
+            e.stopPropagation();
+            await removeProjectById(proj.id);
+            return;
+          }
+          if (!state.expandedDirs.has(proj.path)) {
+            state.expandedDirs.add(proj.path);
+            if (!state.dirCache.has(proj.path)) {
+              await fetchDirItems(proj.path, "", proj.path);
+            }
+          }
+          await selectScope(proj.id, proj.path);
+        };
+
+        treeEl.appendChild(row);
+        if (isOpen) renderDirChildren(treeEl, proj, proj.path, 1);
+      }
+
+      const sList = $("standaloneList");
+      sList.innerHTML = "";
+      const standalone = state.conversations.filter((c) => !c.projectId);
+      for (const c of standalone) {
+        const row = document.createElement("div");
+        row.className = "tree-row" + (c.id === state.activeConversationId ? " active" : "");
+        row.style.paddingLeft = "8px";
+        row.innerHTML = `
+          <span class="tree-ico">${SVG_CHAT}</span>
+          <span class="tree-label" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>
+          <span class="row-actions">
+            <button class="mini-btn" data-act="del" title="삭제">×</button>
+          </span>
+        `;
+        row.onclick = (e) => {
+          if (e.target.closest("[data-act='del']")) {
+            e.stopPropagation();
+            deleteConvById(c.id);
+            return;
+          }
+          openConversation(c.id);
+        };
+        sList.appendChild(row);
+      }
+    }
+
+    function renderScopeTabs() {
+      const bar = $("scopeTabs");
+      if (!state.activeConversationId || !state.activeProjectId) {
+        bar.classList.remove("visible");
+        bar.innerHTML = "";
+        return;
+      }
+      const list = state.conversations.filter(
+        (c) => c.projectId === state.activeProjectId && (c.scopePath || c.cwd) === state.activeScopePath
+      );
+      bar.classList.add("visible");
+      bar.innerHTML = "";
+
+      for (const c of list) {
+        const tab = document.createElement("div");
+        tab.className = "scope-tab" + (c.id === state.activeConversationId ? " active" : "");
+        tab.innerHTML = `
+          <span class="scope-tab-title" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>
+          <button class="scope-tab-x" title="삭제">×</button>
+        `;
+        tab.onclick = (e) => {
+          if (e.target.closest(".scope-tab-x")) {
+            e.stopPropagation();
+            deleteConvById(c.id);
+            return;
+          }
+          if (c.id !== state.activeConversationId) openConversation(c.id);
+        };
+        bar.appendChild(tab);
+      }
+
+      const newBtn = document.createElement("button");
+      newBtn.className = "scope-tab-new";
+      newBtn.textContent = "+ new";
+      newBtn.onclick = () => createAndOpenConversation(state.activeProjectId, state.activeScopePath);
+      bar.appendChild(newBtn);
+    }
+
+    async function loadWorkspace() {
+      const res = await fetch("/api/workspace");
+      const data = await res.json();
+      state.projects = data.projects || [];
+      state.conversations = data.conversations || [];
+      renderSidebar();
+    }
+
+    async function addProjectFlow() {
+      let picked = null;
+      if (window.pidevDesktop?.pickFolder) {
+        picked = await window.pidevDesktop.pickFolder();
+      } else {
+        picked = window.prompt("추가할 프로젝트 폴더의 절대 경로를 입력하세요:");
+      }
+      if (!picked) return;
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: picked }),
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "프로젝트 추가 실패");
+      state.projects = data.projects;
+      state.conversations = data.conversations;
+      state.expandedDirs.add(data.project.path);
+      await fetchDirItems(data.project.path, "", data.project.path);
+      renderSidebar();
+      await selectScope(data.project.id, data.project.path);
+    }
+
+    async function removeProjectById(id) {
+      const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const data = await res.json();
+      state.projects = data.projects;
+      state.conversations = data.conversations;
+      if (state.activeProjectId === id) {
+        state.activeProjectId = null;
+        state.activeScopePath = null;
+        state.activeConversationId = null;
+        clearChat();
+        setComposerEnabled(false);
+        $("activeScopePath").textContent = "no scope selected";
+        renderScopeTabs();
+      }
+      renderSidebar();
+    }
+
+    async function selectScope(projectId, scopePath) {
+      clearChat();
+      appendMsg("sys", `[scope] ${scopePath}`);
+      appendMsg("sys", "[init] attaching pi --mode rpc...");
+      const res = await fetch("/api/scope/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, scopePath }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        clearChat();
+        appendMsg("sys", `[error] ${data.error}`);
+        return;
+      }
+      state.projects = data.projects;
+      state.conversations = data.conversations;
+      applyOpenedSession(data.conversation, data);
+    }
+
+    async function createAndOpenConversation(projectId = null, scopePath = null) {
+      clearChat();
+      appendMsg("sys", "[init] creating new session...");
+      const res = await fetch("/api/conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, scopePath }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        clearChat();
+        appendMsg("sys", `[error] ${data.error}`);
+        return;
+      }
+      state.projects = data.projects;
+      state.conversations = data.conversations;
+      applyOpenedSession(data.conversation, data);
+    }
+
+    async function openConversation(convId) {
+      clearChat();
+      appendMsg("sys", "[load] attaching session...");
+      const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/open`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        clearChat();
+        appendMsg("sys", `[error] ${data.error}`);
+        return;
+      }
+      applyOpenedSession(data.conversation, data);
+    }
+
+    async function deleteConvById(convId) {
+      const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}`, { method: "DELETE" });
+      const data = await res.json();
+      state.conversations = data.conversations;
+      if (state.activeConversationId === convId) {
+        state.activeConversationId = null;
+        clearChat();
+        setComposerEnabled(false);
+        $("activeScopePath").textContent = "no scope selected";
+      }
+      renderSidebar();
+      renderScopeTabs();
+    }
+
+    function extractTextFromPiMessage(m) {
+      if (!m) return "";
+      if (typeof m.content === "string") return m.content;
+      if (Array.isArray(m.content)) {
+        return m.content.filter((b) => b.type === "text" && b.text).map((b) => b.text).join("\n");
+      }
+      return "";
+    }
+
+    function applyOpenedSession(conv, data) {
+      state.activeConversationId = conv.id;
+      state.activeProjectId = conv.projectId || null;
+      state.activeScopePath = conv.scopePath || conv.cwd || null;
+      state.isStreaming = Boolean(data.state?.isStreaming);
+      clearChat();
+
+      const proj = state.projects.find((p) => p.id === conv.projectId);
+      if (proj && conv.scopePath) {
+        const rel = conv.scopePath === proj.path ? proj.name : `${proj.name}/${conv.scopePath.slice(proj.path.length + 1)}`;
+        $("activeScopePath").textContent = rel;
+        $("activeScopePath").title = conv.scopePath;
+        appendMsg("sys", `[cwd] ${conv.cwd}${conv.isFile ? `  (focus: ${conv.scopePath})` : ""}`);
+      } else {
+        $("activeScopePath").textContent = conv.title || "standalone";
+        appendMsg("sys", "[cwd] standalone (isolated empty-workspace)");
+      }
+
+      for (const m of data.messages || []) {
+        const text = extractTextFromPiMessage(m);
+        if (!text) continue;
+        if (m.role === "user") appendMsg("user", text);
+        else if (m.role === "assistant") appendMsg("assistant", text, true);
+      }
+
+      state.models = data.models || [];
+      const sel = $("modelSelect");
+      sel.innerHTML = "";
+      if (state.models.length === 0) {
+        sel.innerHTML = `<option value="">model: login required</option>`;
+      } else {
+        for (const m of state.models) {
+          const opt = document.createElement("option");
+          opt.value = `${m.provider}::${m.id}`;
+          opt.textContent = m.name || m.id;
+          if (data.state?.model && data.state.model.id === m.id && data.state.model.provider === m.provider) {
+            opt.selected = true;
+          }
+          sel.appendChild(opt);
+        }
+      }
+      if (data.state?.thinkingLevel) $("thinkingSelect").value = data.state.thinkingLevel;
+
+      setComposerEnabled(true);
+      updateSendButton();
+      renderSidebar();
+      renderScopeTabs();
+      $("promptInput").focus();
+    }
+
+    let authLoggedIn = false;
+
+    async function loadAuthStatus(refresh = false) {
+      try {
+        const res = await fetch("/api/auth/status" + (refresh ? "?refresh=1" : ""));
+        if (!res.ok) return;
+        const a = await res.json();
+        authLoggedIn = Boolean(a.loggedIn);
+        if (authLoggedIn) {
+          $("authDot").className = "dot ok";
+          const display = a.email || a.name || "google-ai-ultra";
+          $("authLabel").textContent = display;
+          $("btnGoogleLogin").title = a.name && a.email ? `${a.name} (${a.email})` : display;
+          $("btnGoogleLogout").style.display = "inline-block";
+        } else {
+          $("authDot").className = "dot warn";
+          $("authLabel").textContent = "google login";
+          $("btnGoogleLogin").title = "클릭하여 Google 계정 로그인";
+          $("btnGoogleLogout").style.display = "none";
+        }
+      } catch {}
+    }
+
+    async function runDoctorCheck(handshake = false) {
+      const list = $("modalDoctorList");
+      list.innerHTML = `<div class="check-detail">checking...</div>`;
+      const res = await fetch("/api/doctor" + (handshake ? "?handshake=1" : ""));
+      const data = await res.json();
+      list.innerHTML = "";
+      for (const c of data.checks || []) {
+        const row = document.createElement("div");
+        row.className = "check-row";
+        row.innerHTML = `<div><strong>${escapeHtml(c.name)}</strong><div class="check-detail">${escapeHtml(c.detail)}</div></div><span class="${c.ok ? "tag-ok" : "tag-err"}">${c.ok ? "OK" : "FAIL"}</span>`;
+        list.appendChild(row);
+      }
+      await loadAuthStatus(true);
+    }
+
+    async function triggerGoogleLogin() {
+      if (authLoggedIn && !window.confirm("이미 로그인되어 있습니다. 다른 Google 계정으로 다시 로그인할까요?")) {
+        return;
+      }
+      $("authLabel").textContent = "logging in...";
+      await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "google-ai-ultra" }),
+      });
+    }
+
+    async function triggerGoogleLogout() {
+      if (!window.confirm("Google 계정에서 로그아웃할까요?")) return;
+      $("authLabel").textContent = "logging out...";
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "google-ai-ultra" }),
+      });
+      await loadAuthStatus(true);
+    }
+
+    async function sendPrompt() {
+      if (state.isStreaming) {
+        await fetch("/api/session/abort", { method: "POST" });
+        return;
+      }
+      const input = $("promptInput");
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = "";
+      appendMsg("user", msg);
+      state.currentAssistantEl = null;
+      state.currentAssistantText = "";
+      state.isStreaming = true;
+      updateSendButton();
+
+      const res = await fetch("/api/session/prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: msg }),
+      });
+      if (!res.ok) {
+        const d = await res.json();
+        appendMsg("sys", `[error] ${d.error}`);
+        state.isStreaming = false;
+        updateSendButton();
+      }
+    }
+
+    $("btnHideSidebar").onclick = () => {
+      $("sidebar").classList.add("collapsed");
+      $("resizerLeft").classList.add("hidden");
+      $("btnShowSidebar").style.display = "inline-flex";
+    };
+    $("btnShowSidebar").onclick = () => {
+      $("sidebar").classList.remove("collapsed");
+      $("resizerLeft").classList.remove("hidden");
+      $("btnShowSidebar").style.display = "none";
+    };
+
+    $("btnAddProject").onclick = addProjectFlow;
+    $("btnEmptyAddProj").onclick = addProjectFlow;
+    $("btnNewStandalone").onclick = () => createAndOpenConversation(null, null);
+    $("btnEmptyNewConv").onclick = () => createAndOpenConversation(null, null);
+
+    $("btnGoogleLogin").onclick = triggerGoogleLogin;
+    $("btnGoogleLogout").onclick = triggerGoogleLogout;
+    $("btnModalLogin").onclick = triggerGoogleLogin;
+    $("btnModalLogout").onclick = triggerGoogleLogout;
+    $("btnOpenSettings").onclick = () => {
+      $("settingsModal").classList.add("open");
+      runDoctorCheck(false);
+    };
+    $("btnCloseSettings").onclick = () => $("settingsModal").classList.remove("open");
+    $("settingsModal").onclick = (e) => {
+      if (e.target === $("settingsModal")) $("settingsModal").classList.remove("open");
+    };
+    $("btnDocQuick").onclick = () => runDoctorCheck(false);
+    $("btnDocHs").onclick = () => runDoctorCheck(true);
+    $("btnRunSetup").onclick = async () => {
+      const centralSerena = $("chkCentralSerena").checked;
+      const res = await fetch("/api/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ centralSerena }),
+      });
+      const data = await res.json();
+      $("modalSetupOut").textContent = (data.actions || [data.error]).join(" · ");
+      runDoctorCheck(false);
+    };
+
+    $("btnSend").onclick = sendPrompt;
+    $("promptInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendPrompt();
+      }
+    });
+
+    $("modelSelect").onchange = async (e) => {
+      const val = e.target.value;
+      if (!val.includes("::")) return;
+      const [provider, modelId] = val.split("::");
+      await fetch("/api/session/model", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider, modelId }),
+      });
+    };
+    $("thinkingSelect").onchange = async (e) => {
+      await fetch("/api/session/thinking", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ level: e.target.value }),
+      });
+    };
+
+    const es = new EventSource("/api/events");
+    es.addEventListener("workspace", (e) => {
+      const d = JSON.parse(e.data);
+      state.projects = d.projects || state.projects;
+      state.conversations = d.conversations || state.conversations;
+      renderSidebar();
+      renderScopeTabs();
+    });
+    es.addEventListener("auth-done", () => runDoctorCheck(false));
+    es.addEventListener("stderr", (e) => {
+      const d = JSON.parse(e.data);
+      if (d.text && d.text.trim()) appendMsg("sys", d.text.trim());
+    });
+    es.addEventListener("rpc", (e) => {
+      const payload = JSON.parse(e.data);
+      const ev = payload.event || payload;
+      if (ev.type === "message_update" && ev.assistantMessageEvent) {
+        const ae = ev.assistantMessageEvent;
+        if (ae.type === "text_delta") {
+          if (!state.currentAssistantEl) {
+            state.currentAssistantEl = appendMsg("assistant", "", true);
+            state.currentAssistantText = "";
+          }
+          state.currentAssistantText += ae.delta || "";
+          state.currentAssistantEl.innerHTML = renderMarkdown(state.currentAssistantText);
+          $("chatLog").scrollTop = $("chatLog").scrollHeight;
+        }
+      } else if (ev.type === "tool_execution_start") {
+        appendMsg("tool", `[tool] ${ev.toolName}`);
+      } else if (ev.type === "agent_end") {
+        state.currentAssistantEl = null;
+        state.currentAssistantText = "";
+        state.isStreaming = false;
+        updateSendButton();
+        loadUsage();
+      }
+    });
+
+    function fmtTokens(n) {
+      if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+      if (n >= 1000) return (n / 1000).toFixed(1) + "K";
+      return String(n || 0);
+    }
+
+    async function loadUsage() {
+      try {
+        const res = await fetch("/api/usage");
+        if (!res.ok) return;
+        const u = await res.json();
+        const setBar = (barId, txtId, info) => {
+          const pct = Number(info.percent || 0);
+          $(txtId).innerHTML = `<strong>${pct}%</strong> · ${fmtTokens(info.tokens)}/${fmtTokens(info.limit)}`;
+          const bar = $(barId);
+          bar.style.width = `${Math.min(100, pct)}%`;
+          bar.className = "usage-fill" + (pct >= 90 ? " err" : pct >= 70 ? " warn" : "");
+        };
+        setBar("u5hBar", "u5hText", u.fiveHour);
+        setBar("u7dBar", "u7dText", u.weekly);
+        if ($("inp5hLimit")) $("inp5hLimit").value = u.fiveHour.limit;
+        if ($("inp7dLimit")) $("inp7dLimit").value = u.weekly.limit;
+      } catch {}
+    }
+
+    $("btnSaveLimits").onclick = async () => {
+      const fiveHourTokens = Number($("inp5hLimit").value);
+      const weeklyTokens = Number($("inp7dLimit").value);
+      await fetch("/api/usage/limits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fiveHourTokens, weeklyTokens }),
+      });
+      await loadUsage();
+    };
+
+    loadWorkspace();
+    loadAuthStatus(true);
+    runDoctorCheck(false);
+    loadUsage();
+    setInterval(loadUsage, 30000);
+  </script>
+</body>
+</html>

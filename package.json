@@ -1,0 +1,54 @@
+{
+  "name": "pidev-app",
+  "version": "0.2.0",
+  "description": "Cross-platform Pi + Serena + RTK + context-mode desktop app and CLI",
+  "author": "pidev <pidev@local.dev>",
+  "homepage": "https://github.com/earendil-works/pi",
+  "main": "./electron/main.mjs",
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "bin": {
+    "pidev-app": "./src/cli.mjs",
+    "pidev-serena-mcp": "./src/serena-safe.mjs"
+  },
+  "scripts": {
+    "start": "node ./src/cli.mjs ui",
+    "desktop": "electron .",
+    "doctor": "node ./src/cli.mjs doctor",
+    "build:linux": "electron-builder --linux dir AppImage deb",
+    "build:win": "electron-builder --win nsis",
+    "build:installer": "bash ./build-installer.sh"
+  },
+  "build": {
+    "appId": "dev.pidev.desktop",
+    "productName": "pidev",
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "public/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "target": [
+        "dir",
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development",
+      "executableName": "pidev-desktop",
+      "maintainer": "pidev <pidev@local.dev>"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    }
+  },
+  "devDependencies": {
+    "electron": "^41.1.1",
+    "electron-builder": "^26.8.1"
+  }
+}
