@@ -40,9 +40,6 @@
       "category": "Development",
       "executableName": "pidev-desktop",
       "icon": "assets/icon.png",
-      "desktop": {
-        "StartupWMClass": "pidev"
-      },
       "maintainer": "pidev <pidev@local.dev>"
     },
     "win": {
