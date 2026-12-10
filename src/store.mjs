@@ -80,8 +80,8 @@ export function computeUsageSummary() {
   ];
 
   const seen = new Set();
-  const w5h = { tokens: 0, requests: 0 };
-  const w7d = { tokens: 0, requests: 0 };
+  const w5h = { tokens: 0, requests: 0, oldestTs: null };
+  const w7d = { tokens: 0, requests: 0, oldestTs: null };
 
   for (const file of files) {
     let stat;
@@ -124,12 +124,17 @@ export function computeUsageSummary() {
 
       w7d.tokens += total;
       w7d.requests += 1;
+      if (w7d.oldestTs === null || ts < w7d.oldestTs) w7d.oldestTs = ts;
       if (ts >= cut5h) {
         w5h.tokens += total;
         w5h.requests += 1;
+        if (w5h.oldestTs === null || ts < w5h.oldestTs) w5h.oldestTs = ts;
       }
     }
   }
+
+  const resetInMs5h = w5h.oldestTs ? Math.max(0, w5h.oldestTs + 5 * 3600 * 1000 - now) : 0;
+  const resetInMs7d = w7d.oldestTs ? Math.max(0, w7d.oldestTs + 7 * 86400 * 1000 - now) : 0;
 
   return {
     fiveHour: {
@@ -137,12 +142,14 @@ export function computeUsageSummary() {
       requests: w5h.requests,
       limit: store.limits.fiveHourTokens,
       percent: Math.min(100, Math.round((w5h.tokens / store.limits.fiveHourTokens) * 1000) / 10),
+      resetInMs: resetInMs5h,
     },
     weekly: {
       tokens: w7d.tokens,
       requests: w7d.requests,
       limit: store.limits.weeklyTokens,
       percent: Math.min(100, Math.round((w7d.tokens / store.limits.weeklyTokens) * 1000) / 10),
+      resetInMs: resetInMs7d,
     },
     source: "local-sessions",
   };

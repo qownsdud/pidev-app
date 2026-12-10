@@ -404,17 +404,17 @@
       </div>
 
       <div class="sb-footer">
-        <div class="usage-box" id="usageBox" title="세션 기록 기반 5시간 / 7일 사용량 (Settings에서 한도 조정 가능)">
+        <div class="usage-box" id="usageBox" title="세션 기록 기반 5시간 / 7일 사용량 및 리셋 남은 시간 (Settings에서 한도 조정 가능)">
           <div class="usage-row">
             <div class="usage-meta">
-              <span>5H LIMIT</span>
+              <span id="u5hLabel">5H · --</span>
               <span id="u5hText"><strong>0%</strong> · 0</span>
             </div>
             <div class="usage-bar"><div class="usage-fill" id="u5hBar"></div></div>
           </div>
           <div class="usage-row">
             <div class="usage-meta">
-              <span>7D LIMIT</span>
+              <span id="u7dLabel">7D · --</span>
               <span id="u7dText"><strong>0%</strong> · 0</span>
             </div>
             <div class="usage-bar"><div class="usage-fill" id="u7dBar"></div></div>
@@ -1500,20 +1500,32 @@
       return String(n || 0);
     }
 
+    function fmtRemaining(ms) {
+      if (!ms || ms <= 0) return "--";
+      const totalMin = Math.ceil(ms / 60000);
+      const days = Math.floor(totalMin / 1440);
+      const hours = Math.floor((totalMin % 1440) / 60);
+      const mins = totalMin % 60;
+      if (days > 0) return `${days}d ${hours}h`;
+      if (hours > 0) return `${hours}h ${mins}m`;
+      return `${mins}m`;
+    }
+
     async function loadUsage() {
       try {
         const res = await fetch("/api/usage");
         if (!res.ok) return;
         const u = await res.json();
-        const setBar = (barId, txtId, info) => {
+        const setBar = (labelId, prefix, barId, txtId, info) => {
           const pct = Number(info.percent || 0);
+          $(labelId).textContent = `${prefix} · ${fmtRemaining(info.resetInMs)}`;
           $(txtId).innerHTML = `<strong>${pct}%</strong> · ${fmtTokens(info.tokens)}/${fmtTokens(info.limit)}`;
           const bar = $(barId);
           bar.style.width = `${Math.min(100, pct)}%`;
           bar.className = "usage-fill" + (pct >= 90 ? " err" : pct >= 70 ? " warn" : "");
         };
-        setBar("u5hBar", "u5hText", u.fiveHour);
-        setBar("u7dBar", "u7dText", u.weekly);
+        setBar("u5hLabel", "5H", "u5hBar", "u5hText", u.fiveHour);
+        setBar("u7dLabel", "7D", "u7dBar", "u7dText", u.weekly);
         if ($("inp5hLimit")) $("inp5hLimit").value = u.fiveHour.limit;
         if ($("inp7dLimit")) $("inp7dLimit").value = u.weekly.limit;
       } catch {}
