@@ -98,24 +98,48 @@ fi
 echo "[3/6] Running pidev setup (MCP, Serena central storage, RTK hook, AGENTS.md)..."
 "$NODE24_BIN/node" "$SCRIPT_DIR/src/cli.mjs" setup --central-serena
 
-# 4. Build standalone Electron desktop app if needed
+# 4. Build standalone Electron desktop app if missing or outdated compared to sources
 SRC_APP="$SCRIPT_DIR/dist/linux-unpacked"
+NEED_BUILD=0
 if [ ! -x "$SRC_APP/pidev-desktop" ]; then
+  NEED_BUILD=1
+elif [ -f "$SRC_APP/resources/app.asar" ]; then
+  if find "$SCRIPT_DIR/src" "$SCRIPT_DIR/public" "$SCRIPT_DIR/electron" "$SCRIPT_DIR/package.json" \
+      -type f -newer "$SRC_APP/resources/app.asar" 2>/dev/null | grep -q .; then
+    NEED_BUILD=1
+  fi
+fi
+
+if [ "$NEED_BUILD" -eq 1 ]; then
   echo "[4/6] Building standalone desktop app..."
   (cd "$SCRIPT_DIR" && "$NODE24_BIN/npm" install --no-audit --no-fund && "$NODE24_BIN/npm" run build:linux)
 else
-  echo "[4/6] Using prebuilt standalone desktop app at $SRC_APP"
+  echo "[4/6] Using up-to-date prebuilt desktop app at $SRC_APP"
 fi
 
-# 5. Install standalone desktop app into ~/.local/opt/pidev-desktop & register launcher
+# 5. Install or cleanly upgrade standalone desktop app into ~/.local/opt/pidev-desktop
 INSTALL_DIR="$REAL_HOME/.local/opt/pidev-desktop"
 BIN_LINK="$REAL_HOME/.local/bin/pidev-desktop"
 APPS_DIR="$REAL_HOME/.local/share/applications"
 
-echo "[5/6] Installing standalone desktop app to $INSTALL_DIR..."
+if [ -d "$INSTALL_DIR" ] || [ -x "$BIN_LINK" ]; then
+  echo "[5/6] Existing pidev installation detected — upgrading in place (preserving login, projects, chats, and attachments)..."
+  # Gracefully stop any running pidev-desktop instance before replacing binaries
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -TERM -f "$INSTALL_DIR/pidev-desktop" >/dev/null 2>&1 || true
+    sleep 1
+    pkill -KILL -f "$INSTALL_DIR/pidev-desktop" >/dev/null 2>&1 || true
+  fi
+else
+  echo "[5/6] Installing standalone desktop app to $INSTALL_DIR..."
+fi
+
+STAGE_INSTALL_DIR="${INSTALL_DIR}.new.$$"
+rm -rf "$STAGE_INSTALL_DIR"
+mkdir -p "$STAGE_INSTALL_DIR" "$APPS_DIR"
+cp -a "$SRC_APP/." "$STAGE_INSTALL_DIR/"
 rm -rf "$INSTALL_DIR"
-mkdir -p "$INSTALL_DIR" "$APPS_DIR"
-cp -a "$SRC_APP/." "$INSTALL_DIR/"
+mv "$STAGE_INSTALL_DIR" "$INSTALL_DIR"
 
 cat > "$BIN_LINK" <<EOF
 #!/usr/bin/env bash

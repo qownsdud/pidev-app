@@ -7,20 +7,31 @@ import { runSetup } from "./setup.mjs";
 import { isUnsafeRootOrHome, getPaths } from "./paths.mjs";
 import { PiRpcClient } from "./rpc-client.mjs";
 import {
+  registerLocalAttachment,
+  saveUploadedAttachment,
+  buildPromptWithAttachments,
+  resolveViewerRootAndRel,
+} from "./attachments.mjs";
+import {
   loadStore,
   addProject,
   removeProject,
   resolveScope,
   createConversation,
   touchConversation,
+  renameConversation,
+  moveConversation,
   deleteConversation,
   getSessionsDir,
+  assertAllowedRoot,
   listProjectDir,
   resolveProjectFile,
   readProjectFile,
   writeProjectFile,
+  indexWorkspaceFiles,
+  resolveCandidatePaths,
+  buildWorkspaceSystemPrompt,
   computeUsageSummary,
-  saveLimits,
 } from "./store.mjs";
 
 const MIME_MAP = {
@@ -35,13 +46,89 @@ const MIME_MAP = {
   ".pdf": "application/pdf",
   ".txt": "text/plain; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".tsv": "text/tab-separated-values; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".yaml": "text/yaml; charset=utf-8",
+  ".yml": "text/yaml; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
+  ".ts": "text/plain; charset=utf-8",
+  ".tsx": "text/plain; charset=utf-8",
+  ".jsx": "text/plain; charset=utf-8",
   ".py": "text/plain; charset=utf-8",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".flac": "audio/flac",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
 };
+
+const FILE_MODIFY_TOOLS = new Set([
+  "write",
+  "edit",
+  "mcp__serena__replace_symbol_body",
+  "mcp__serena__replace_content",
+  "mcp__serena__insert_after_symbol",
+  "mcp__serena__insert_before_symbol",
+  "mcp__serena__rename_symbol",
+  "mcp__serena__replace_in_files",
+]);
+
+function extractToolTargetFile(toolName, args) {
+  if (!args || typeof args !== "object") return null;
+  if (toolName === "write" || toolName === "edit") return args.path || null;
+  if (toolName && toolName.startsWith("mcp__serena__")) {
+    return args.relative_path || null;
+  }
+  return null;
+}
+
+function summarizeToolActivity(toolName, args) {
+  const shortName = String(toolName || "").replace(/^mcp__(?:serena|context_mode)__/, "");
+  if (!args || typeof args !== "object") return `${shortName} 실행 중`;
+  if (toolName === "read" && args.path) return `파일 읽는 중: ${args.path}`;
+  if (toolName === "write" && args.path) return `파일 작성 중: ${args.path}`;
+  if (toolName === "edit" && args.path) return `파일 수정 중: ${args.path}`;
+  if (toolName === "bash" && args.command) {
+    const cmd = String(args.command).replace(/\s+/g, " ").trim();
+    return `명령 실행 중: ${cmd.length > 72 ? cmd.slice(0, 72) + "…" : cmd}`;
+  }
+  if (shortName === "ctx_execute" && args.code) {
+    const first = String(args.code).trim().split("\n")[0] || "";
+    return `샌드박스 실행 중: ${first.slice(0, 64)}`;
+  }
+  if (args.relative_path) {
+    const sym = args.name_path || args.name_path_pattern || "";
+    return `${shortName}: ${args.relative_path}${sym ? ` (${sym})` : ""}`;
+  }
+  if (args.name_path_pattern) return `심볼 탐색 중: ${args.name_path_pattern}`;
+  return `${shortName} 실행 중`;
+}
+
+function readRawBuffer(req, maxBytes = 52 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("파일 업로드 용량 제한(50MB)을 초과했습니다."));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
 
 const PUBLIC_HTML_PATH = path.join(
   path.dirname(new URL(import.meta.url).pathname),
@@ -71,7 +158,8 @@ function sendJson(res, status, obj) {
 }
 
 export function startUiServer({ port = 3742 } = {}) {
-  let rpc = null;
+  // Multi-session map: conversationId -> { client, cwd, conversationId, isStreaming, queue, liveAssistantText, noSession }
+  const sessions = new Map();
   let activeCwd = null;
   let activeConversationId = null;
   let cachedAuthProfile = null;
@@ -136,40 +224,454 @@ export function startUiServer({ port = 3742 } = {}) {
     }
   };
 
-  async function openRpcSession({ cwd, conversationId = null, noSession = false }) {
-    if (rpc) {
-      rpc.stop();
-      rpc = null;
+  function getRunningConvs() {
+    const ids = [];
+    for (const [id, s] of sessions.entries()) {
+      if (s.isStreaming) ids.push(id);
     }
+    return ids;
+  }
+
+  function getRunningActivities() {
+    const out = {};
+    for (const [id, s] of sessions.entries()) {
+      if (s.isStreaming && s.activity) {
+        out[id] = {
+          phase: s.activity.phase,
+          detail: s.activity.detail,
+          startedAt: s.activity.startedAt,
+          lastEventAt: s.activity.lastEventAt,
+        };
+      }
+    }
+    return out;
+  }
+
+  function broadcastStatus(extra = {}) {
+    const activeSess = activeConversationId ? sessions.get(activeConversationId) : null;
+    broadcast("status", {
+      activeCwd,
+      activeConversationId,
+      running: Boolean(activeSess?.client?.proc),
+      isStreaming: Boolean(activeSess?.isStreaming),
+      runningConvs: getRunningConvs(),
+      runningActivities: getRunningActivities(),
+      activity: activeSess?.activity || null,
+      ...extra,
+    });
+  }
+
+  function broadcastActivity(sess) {
+    broadcast("activity", {
+      conversationId: sess.conversationId,
+      isStreaming: sess.isStreaming,
+      activity: sess.activity,
+      runningActivities: getRunningActivities(),
+    });
+  }
+
+  function getConvProjectRoot(convId) {
+    if (!convId) return null;
+    const store = loadStore();
+    const conv = store.conversations.find((c) => c.id === convId);
+    if (!conv?.projectId) return null;
+    const proj = store.projects.find((p) => p.id === conv.projectId);
+    return proj?.path || null;
+  }
+
+  function recordTouchedFile(sess, targetRawPath, actionHint = "modified") {
+    if (!targetRawPath) return null;
+    const projectRoot = getConvProjectRoot(sess.conversationId);
+    const full = path.isAbsolute(targetRawPath)
+      ? path.resolve(targetRawPath)
+      : path.resolve(sess.cwd, targetRawPath);
+    if (!fs.existsSync(full)) return null;
+    let stat;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      return null;
+    }
+    if (!stat.isFile()) return null;
+
+    const viewerInfo = resolveViewerRootAndRel(full, [projectRoot, sess.cwd]);
+    const entry = {
+      root: viewerInfo.root,
+      relPath: viewerInfo.relPath,
+      fullPath: viewerInfo.fullPath,
+      name: path.basename(viewerInfo.fullPath),
+      action: actionHint,
+      updatedAt: Date.now(),
+    };
+    sess.touchedFiles.set(entry.fullPath, entry);
+    return entry;
+  }
+
+  function restoreTouchedFilesFromMessages(sess, messages = []) {
+    for (const m of messages) {
+      if (!m || !Array.isArray(m.content)) continue;
+      for (const blk of m.content) {
+        if (blk && (blk.type === "toolCall" || blk.type === "tool_use")) {
+          const tName = blk.name || blk.toolName;
+          const args = blk.arguments || blk.args || blk.input;
+          if (FILE_MODIFY_TOOLS.has(tName)) {
+            const p = extractToolTargetFile(tName, args);
+            if (p) recordTouchedFile(sess, p, tName === "write" ? "created" : "modified");
+          }
+        }
+      }
+    }
+  }
+
+  async function dispatchPromptNow(
+    sess,
+    message,
+    { steer = false, attachments = [] } = {}
+  ) {
+    const titleSeed =
+      message ||
+      (attachments.length > 0 ? `[파일 첨부] ${attachments.map((a) => a.name).join(", ")}` : "");
+    if (sess.conversationId && !sess.noSession && titleSeed) {
+      const updated = touchConversation(sess.conversationId, { title: titleSeed });
+      broadcast("workspace", updated);
+    }
+
+    const { promptText, images } = buildPromptWithAttachments(message, attachments);
+    const rpcPayload = images.length > 0 ? { message: promptText, images } : { message: promptText };
+
+    if (steer && sess.isStreaming) {
+      return await sess.client.send({ type: "steer", ...rpcPayload });
+    }
+    const now = Date.now();
+    sess.isStreaming = true;
+    sess.liveAssistantText = "";
+    sess.liveThinkingText = "";
+    sess.activity = {
+      phase: "waiting",
+      detail: "모델 응답 대기 중...",
+      startedAt: now,
+      lastEventAt: now,
+      thinkingPreview: "",
+      toolOutputPreview: "",
+      activeTools: [],
+    };
+    broadcastStatus();
+    broadcastActivity(sess);
+    try {
+      return await sess.client.send({ type: "prompt", ...rpcPayload });
+    } catch (e) {
+      sess.isStreaming = false;
+      sess.activity = null;
+      broadcastStatus();
+      broadcastActivity(sess);
+      throw e;
+    }
+  }
+
+  async function openRpcSession({ cwd, conversationId = null, noSession = false }) {
+    const key = conversationId || "__adhoc__";
     activeCwd = cwd;
     activeConversationId = conversationId;
+
+    const storeSnap = loadStore();
+    const convMeta = conversationId
+      ? storeSnap.conversations.find((c) => c.id === conversationId)
+      : null;
+
+    let sess = sessions.get(key);
+    if (sess && sess.client && sess.client.proc) {
+      // If cwd changed while idle, restart session with updated workspace prompt
+      if (!sess.isStreaming && sess.cwd !== cwd) {
+        sess.client.stop();
+        sessions.delete(key);
+        sess = null;
+      }
+    }
+
+    if (sess && sess.client && sess.client.proc) {
+      const stateResp = await sess.client.send({ type: "get_state" }, 20000);
+      let messages = [];
+      let models = [];
+      try {
+        const mResp = await sess.client.send({ type: "get_messages" }, 10000);
+        messages = mResp.data?.messages || [];
+      } catch {}
+      try {
+        const modResp = await sess.client.send({ type: "get_available_models" }, 10000);
+        models = modResp.data?.models || [];
+      } catch {}
+
+      if (sess.touchedFiles.size === 0 && messages.length > 0) {
+        restoreTouchedFilesFromMessages(sess, messages);
+      }
+
+      broadcastStatus({ state: stateResp.data });
+      return {
+        state: { ...stateResp.data, isStreaming: sess.isStreaming },
+        messages,
+        models,
+        queue: sess.queue,
+        liveAssistantText: sess.liveAssistantText,
+        liveThinkingText: sess.liveThinkingText,
+        activity: sess.activity,
+        touchedFiles: Array.from(sess.touchedFiles.values()),
+      };
+    }
+
+    const appendSystemPrompt = buildWorkspaceSystemPrompt({
+      projectId: convMeta?.projectId || null,
+      scopePath: convMeta?.scopePath || cwd,
+      cwd,
+      isFile: Boolean(convMeta?.isFile),
+    });
 
     const client = new PiRpcClient({
       cwd,
       sessionDir: noSession ? undefined : getSessionsDir(),
       sessionId: noSession ? undefined : conversationId || undefined,
       noSession,
+      appendSystemPrompt,
     });
-    rpc = client;
+
+    sess = {
+      client,
+      cwd,
+      conversationId,
+      noSession,
+      isStreaming: false,
+      pendingRestart: false,
+      queue: [],
+      liveAssistantText: "",
+      liveThinkingText: "",
+      activity: null,
+      activeToolMap: new Map(),
+      touchedFiles: new Map(),
+    };
+    sessions.set(key, sess);
+
+    const ensureActivity = () => {
+      const now = Date.now();
+      if (!sess.activity) {
+        sess.activity = {
+          phase: "working",
+          detail: "작업 준비 중...",
+          startedAt: now,
+          lastEventAt: now,
+          thinkingPreview: "",
+          toolOutputPreview: "",
+          activeTools: [],
+        };
+      } else {
+        sess.activity.lastEventAt = now;
+      }
+      return sess.activity;
+    };
 
     client.on("event", (ev) => {
-      if (rpc !== client) return;
-      broadcast("rpc", { conversationId: activeConversationId, event: ev });
+      if (sessions.get(key) !== sess) return;
+      let shouldBroadcastAct = false;
+
+      if (ev.type === "agent_start") {
+        sess.isStreaming = true;
+        const act = ensureActivity();
+        act.phase = "waiting";
+        act.detail = "에이전트 실행 시작 — 모델 응답 대기 중...";
+        shouldBroadcastAct = true;
+        broadcastStatus();
+      } else if (ev.type === "turn_start") {
+        const act = ensureActivity();
+        act.phase = "waiting";
+        act.detail = "새 응답 턴 생성 중...";
+        shouldBroadcastAct = true;
+      } else if (ev.type === "message_update" && ev.assistantMessageEvent) {
+        const ae = ev.assistantMessageEvent;
+        const act = ensureActivity();
+        if (ae.type === "thinking_start") {
+          sess.liveThinkingText = "";
+          act.phase = "thinking";
+          act.detail = "생각 중 (사고 과정 생성 시작)...";
+          shouldBroadcastAct = true;
+        } else if (ae.type === "thinking_delta") {
+          sess.liveThinkingText += ae.delta || "";
+          act.phase = "thinking";
+          const tail = sess.liveThinkingText.trim().split("\n").slice(-1)[0] || "";
+          act.thinkingPreview = sess.liveThinkingText.slice(-600);
+          act.detail = tail
+            ? `생각 중: ${tail.length > 80 ? "…" + tail.slice(-80) : tail}`
+            : "생각 중...";
+          const now = Date.now();
+          if (!sess._lastThinkBroadcast || now - sess._lastThinkBroadcast > 180) {
+            sess._lastThinkBroadcast = now;
+            shouldBroadcastAct = true;
+          }
+        } else if (ae.type === "thinking_end") {
+          act.phase = "generating";
+          act.detail = "사고 완료 — 응답/도구 호출 구성 중...";
+          shouldBroadcastAct = true;
+        } else if (ae.type === "text_delta") {
+          sess.liveAssistantText += ae.delta || "";
+          act.phase = "responding";
+          act.detail = `답변 작성 중 (${sess.liveAssistantText.length}자)...`;
+          const now = Date.now();
+          if (!sess._lastTextActBroadcast || now - sess._lastTextActBroadcast > 300) {
+            sess._lastTextActBroadcast = now;
+            shouldBroadcastAct = true;
+          }
+        } else if (ae.type === "toolcall_start") {
+          const shortT = String(ae.toolName || "tool").replace(/^mcp__(?:serena|context_mode)__/, "");
+          act.phase = "tool_preparing";
+          act.detail = `도구 호출 인자 구성 중: ${shortT}...`;
+          shouldBroadcastAct = true;
+        } else if (ae.type === "toolcall_end" && ae.toolCall) {
+          const summary = summarizeToolActivity(ae.toolCall.name, ae.toolCall.arguments);
+          act.phase = "tool_preparing";
+          act.detail = `도구 실행 준비 완료: ${summary}`;
+          shouldBroadcastAct = true;
+        }
+      } else if (ev.type === "tool_execution_start") {
+        const act = ensureActivity();
+        const targetPath = extractToolTargetFile(ev.toolName, ev.args);
+        let existedBefore = true;
+        if (targetPath && FILE_MODIFY_TOOLS.has(ev.toolName)) {
+          const full = path.isAbsolute(targetPath)
+            ? path.resolve(targetPath)
+            : path.resolve(sess.cwd, targetPath);
+          existedBefore = fs.existsSync(full);
+        }
+        const summary = summarizeToolActivity(ev.toolName, ev.args);
+        const toolInfo = {
+          toolCallId: ev.toolCallId,
+          toolName: ev.toolName,
+          args: ev.args,
+          targetPath,
+          existedBefore,
+          summary,
+          startedAt: Date.now(),
+        };
+        sess.activeToolMap.set(ev.toolCallId, toolInfo);
+        act.phase = "tool_running";
+        act.detail = summary;
+        act.toolOutputPreview = "";
+        act.activeTools = Array.from(sess.activeToolMap.values()).map((t) => ({
+          toolCallId: t.toolCallId,
+          toolName: t.toolName,
+          summary: t.summary,
+          startedAt: t.startedAt,
+        }));
+        shouldBroadcastAct = true;
+      } else if (ev.type === "tool_execution_update") {
+        const act = ensureActivity();
+        let preview = "";
+        const blocks = ev.partialResult?.content;
+        if (Array.isArray(blocks)) {
+          const txt = blocks
+            .filter((b) => b.type === "text" && b.text)
+            .map((b) => b.text)
+            .join("\n")
+            .trim();
+          if (txt) {
+            const lastLine = txt.split("\n").filter(Boolean).slice(-1)[0] || "";
+            preview = lastLine.slice(0, 120);
+          }
+        }
+        if (preview) {
+          act.toolOutputPreview = preview;
+          shouldBroadcastAct = true;
+        }
+      } else if (ev.type === "tool_execution_end") {
+        const act = ensureActivity();
+        const prev = sess.activeToolMap.get(ev.toolCallId);
+        sess.activeToolMap.delete(ev.toolCallId);
+        act.activeTools = Array.from(sess.activeToolMap.values()).map((t) => ({
+          toolCallId: t.toolCallId,
+          toolName: t.toolName,
+          summary: t.summary,
+          startedAt: t.startedAt,
+        }));
+        act.toolOutputPreview = "";
+        if (act.activeTools.length > 0) {
+          act.phase = "tool_running";
+          act.detail = act.activeTools[act.activeTools.length - 1].summary;
+        } else {
+          act.phase = "waiting";
+          act.detail = "도구 실행 완료 — 다음 단계 판단 중...";
+        }
+        shouldBroadcastAct = true;
+
+        if (!ev.isError && prev && FILE_MODIFY_TOOLS.has(prev.toolName) && prev.targetPath) {
+          const action = !prev.existedBefore ? "created" : "modified";
+          const touched = recordTouchedFile(sess, prev.targetPath, action);
+          if (touched) {
+            broadcast("file_touched", {
+              conversationId: sess.conversationId,
+              file: touched,
+            });
+          }
+        }
+      } else if (ev.type === "compaction_start") {
+        const act = ensureActivity();
+        act.phase = "compacting";
+        act.detail = `대화 컨텍스트 압축 중 (${ev.reason || "auto"})...`;
+        shouldBroadcastAct = true;
+      } else if (ev.type === "compaction_end") {
+        const act = ensureActivity();
+        act.phase = "waiting";
+        act.detail = "컨텍스트 압축 완료 — 계속 진행 중...";
+        shouldBroadcastAct = true;
+      } else if (ev.type === "auto_retry_start") {
+        const act = ensureActivity();
+        act.phase = "retrying";
+        act.detail = `일시적 오류로 재시도 대기 중 (${ev.attempt}/${ev.maxAttempts}): ${ev.errorMessage || ""}`;
+        shouldBroadcastAct = true;
+      } else if (ev.type === "message_end" && ev.message?.role === "assistant") {
+        sess.liveAssistantText = "";
+        sess.liveThinkingText = "";
+      } else if (ev.type === "agent_settled") {
+        sess.isStreaming = false;
+        sess.liveAssistantText = "";
+        sess.liveThinkingText = "";
+        sess.activeToolMap.clear();
+        sess.activity = null;
+        shouldBroadcastAct = true;
+        broadcastStatus();
+
+        if (sess.pendingRestart && sess.queue.length === 0) {
+          sess.client.stop();
+          sessions.delete(key);
+        } else if (sess.queue.length > 0) {
+          const next = sess.queue.shift();
+          broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+          broadcast("queue_dispatched", {
+            conversationId: sess.conversationId,
+            item: next,
+            mode: "prompt",
+          });
+          dispatchPromptNow(sess, next.message, { attachments: next.attachments || [] }).catch(
+            (err) => {
+              broadcast("stderr", { text: `[queue dispatch error] ${err.message}\n` });
+            }
+          );
+        }
+      }
+
+      if (shouldBroadcastAct) {
+        broadcastActivity(sess);
+      }
+      broadcast("rpc", { conversationId: sess.conversationId, event: ev });
     });
+
     client.on("stderr", (txt) => {
-      if (rpc !== client) return;
-      broadcast("stderr", { text: txt });
+      if (sessions.get(key) !== sess) return;
+      broadcast("stderr", { conversationId: sess.conversationId, text: txt });
     });
+
     client.on("exit", (info) => {
-      if (rpc !== client) return;
-      rpc = null;
-      activeCwd = null;
-      broadcast("status", {
-        activeCwd: null,
-        activeConversationId: null,
-        running: false,
-        exit: info,
-      });
+      if (sessions.get(key) !== sess) return;
+      sessions.delete(key);
+      if (activeConversationId === conversationId) {
+        activeCwd = null;
+      }
+      broadcastStatus({ exit: info });
     });
 
     client.start();
@@ -185,14 +687,22 @@ export function startUiServer({ port = 3742 } = {}) {
       models = modResp.data?.models || [];
     } catch {}
 
-    broadcast("status", {
-      activeCwd,
-      activeConversationId,
-      running: true,
-      state: stateResp.data,
-    });
+    if (messages.length > 0) {
+      restoreTouchedFilesFromMessages(sess, messages);
+    }
 
-    return { state: stateResp.data, messages, models };
+    broadcastStatus({ state: stateResp.data });
+
+    return {
+      state: stateResp.data,
+      messages,
+      models,
+      queue: sess.queue,
+      liveAssistantText: sess.liveAssistantText,
+      liveThinkingText: sess.liveThinkingText,
+      activity: sess.activity,
+      touchedFiles: Array.from(sess.touchedFiles.values()),
+    };
   }
 
   const server = http.createServer(async (req, res) => {
@@ -211,11 +721,16 @@ export function startUiServer({ port = 3742 } = {}) {
         "Cache-Control": "no-cache",
         Connection: "keep-alive",
       });
+      const activeSess = activeConversationId ? sessions.get(activeConversationId) : null;
       res.write(
         `event: status\ndata: ${JSON.stringify({
           activeCwd,
           activeConversationId,
-          running: Boolean(rpc),
+          running: Boolean(activeSess?.client?.proc),
+          isStreaming: Boolean(activeSess?.isStreaming),
+          runningConvs: getRunningConvs(),
+          runningActivities: getRunningActivities(),
+          activity: activeSess?.activity || null,
         })}\n\n`
       );
       sseClients.add(res);
@@ -226,11 +741,14 @@ export function startUiServer({ port = 3742 } = {}) {
     // --- Workspace (Projects & Scoped Conversations) ---
     if (req.method === "GET" && pathname === "/api/workspace") {
       const store = loadStore();
+      const activeSess = activeConversationId ? sessions.get(activeConversationId) : null;
       sendJson(res, 200, {
         ...store,
         activeConversationId,
         activeCwd,
-        running: Boolean(rpc),
+        running: Boolean(activeSess?.client?.proc),
+        runningConvs: getRunningConvs(),
+        runningActivities: getRunningActivities(),
       });
       return;
     }
@@ -250,14 +768,21 @@ export function startUiServer({ port = 3742 } = {}) {
     if (delProjMatch) {
       const delId = decodeURIComponent(delProjMatch[1]);
       const prevStore = loadStore();
-      const activeConv = prevStore.conversations.find((c) => c.id === activeConversationId);
-      if (activeConv && activeConv.projectId === delId && rpc) {
-        rpc.stop();
-        rpc = null;
-        activeConversationId = null;
-        activeCwd = null;
+      for (const c of prevStore.conversations) {
+        if (c.projectId === delId) {
+          const s = sessions.get(c.id);
+          if (s) {
+            s.client.stop();
+            sessions.delete(c.id);
+          }
+          if (activeConversationId === c.id) {
+            activeConversationId = null;
+            activeCwd = null;
+          }
+        }
       }
       const store = removeProject(delId);
+      broadcastStatus();
       sendJson(res, 200, { ok: true, ...store });
       return;
     }
@@ -325,17 +850,80 @@ export function startUiServer({ port = 3742 } = {}) {
       return;
     }
 
+    const renameConvMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/rename$/);
+    if (renameConvMatch) {
+      try {
+        const convId = decodeURIComponent(renameConvMatch[1]);
+        const body = await readBody(req);
+        const { conversation, store } = renameConversation(convId, body.title);
+        const sess = sessions.get(convId);
+        if (sess?.client?.proc) {
+          sess.client.send({ type: "set_session_name", name: conversation.title }).catch(() => {});
+        }
+        broadcast("workspace", store);
+        sendJson(res, 200, { ok: true, conversation, ...store });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return;
+    }
+
+    const moveConvMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/move$/);
+    if (moveConvMatch) {
+      try {
+        const convId = decodeURIComponent(moveConvMatch[1]);
+        const body = await readBody(req);
+        const { conversation, store, cwdChanged } = moveConversation(convId, {
+          projectId: body.projectId || null,
+          scopePath: body.scopePath || null,
+        });
+        const sess = sessions.get(convId);
+        let session = null;
+        if (sess) {
+          if (!sess.isStreaming) {
+            sess.client.stop();
+            sessions.delete(convId);
+          } else if (cwdChanged) {
+            sess.pendingRestart = true;
+          }
+        }
+        if (activeConversationId === convId) {
+          activeCwd = conversation.cwd;
+          if (!sessions.has(convId)) {
+            session = await openRpcSession({ cwd: conversation.cwd, conversationId: convId });
+          }
+        }
+        broadcast("workspace", store);
+        sendJson(res, 200, {
+          ok: true,
+          conversation,
+          cwdChanged,
+          ...store,
+          ...(session || {}),
+        });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return;
+    }
+
     const delConvMatch =
       req.method === "DELETE" && pathname.match(/^\/api\/conversations\/([^/]+)$/);
     if (delConvMatch) {
       const convId = decodeURIComponent(delConvMatch[1]);
-      if (activeConversationId === convId && rpc) {
-        rpc.stop();
-        rpc = null;
+      const sess = sessions.get(convId);
+      if (sess) {
+        sess.client.stop();
+        sessions.delete(convId);
+      }
+      if (activeConversationId === convId) {
         activeConversationId = null;
         activeCwd = null;
       }
       const store = deleteConversation(convId);
+      broadcastStatus();
       sendJson(res, 200, { ok: true, ...store });
       return;
     }
@@ -348,8 +936,41 @@ export function startUiServer({ port = 3742 } = {}) {
         if (!root || !fs.existsSync(root)) {
           return sendJson(res, 400, { error: "프로젝트 경로가 선택되지 않았습니다." });
         }
-        const items = listProjectDir(root, dir);
-        sendJson(res, 200, { root, dir, items });
+        const safeRoot = assertAllowedRoot(root);
+        const items = listProjectDir(safeRoot, dir);
+        sendJson(res, 200, { root: safeRoot, dir, items });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/files/index") {
+      try {
+        const root = url.searchParams.get("root") || activeCwd;
+        if (!root || !fs.existsSync(root)) {
+          return sendJson(res, 200, { root: null, files: [], truncated: false });
+        }
+        const safeRoot = assertAllowedRoot(root);
+        const result = indexWorkspaceFiles(safeRoot);
+        sendJson(res, 200, result);
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/files/resolve-batch") {
+      try {
+        const body = await readBody(req);
+        const resolved = resolveCandidatePaths(
+          {
+            projectRoot: body.projectRoot || null,
+            cwd: body.cwd || activeCwd || null,
+          },
+          Array.isArray(body.candidates) ? body.candidates : []
+        );
+        sendJson(res, 200, { ok: true, resolved });
       } catch (e) {
         sendJson(res, 400, { error: e.message });
       }
@@ -363,7 +984,8 @@ export function startUiServer({ port = 3742 } = {}) {
         if (!root || !filePath) {
           return sendJson(res, 400, { error: "root와 path 파라미터가 필요합니다." });
         }
-        const data = readProjectFile(root, filePath);
+        const safeRoot = assertAllowedRoot(root);
+        const data = readProjectFile(safeRoot, filePath);
         sendJson(res, 200, data);
       } catch (e) {
         sendJson(res, 400, { error: e.message });
@@ -379,7 +1001,8 @@ export function startUiServer({ port = 3742 } = {}) {
         if (!root || !filePath) {
           return sendJson(res, 400, { error: "root와 path가 필요합니다." });
         }
-        const result = writeProjectFile(root, filePath, body.content);
+        const safeRoot = assertAllowedRoot(root);
+        const result = writeProjectFile(safeRoot, filePath, body.content);
         sendJson(res, 200, result);
       } catch (e) {
         sendJson(res, 400, { error: e.message });
@@ -394,7 +1017,8 @@ export function startUiServer({ port = 3742 } = {}) {
         if (!root || !filePath) {
           return sendJson(res, 400, { error: "root와 path 파라미터가 필요합니다." });
         }
-        const info = resolveProjectFile(root, filePath);
+        const safeRoot = assertAllowedRoot(root);
+        const info = resolveProjectFile(safeRoot, filePath);
         const mime = MIME_MAP[info.ext] || "application/octet-stream";
         res.writeHead(200, {
           "Content-Type": mime,
@@ -403,6 +1027,59 @@ export function startUiServer({ port = 3742 } = {}) {
           "Cache-Control": "no-store",
         });
         fs.createReadStream(info.fullPath).pipe(res);
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return;
+    }
+
+    // --- File Attachments (Drag & Drop / Paste / Picker) ---
+    if (req.method === "POST" && pathname === "/api/attachments/from-path") {
+      try {
+        const body = await readBody(req);
+        const convId = body.conversationId || activeConversationId || null;
+        const projectRoot = body.projectRoot || getConvProjectRoot(convId) || null;
+        const sess = convId ? sessions.get(convId) : null;
+        const cwd = sess?.cwd || activeCwd || null;
+        const pathsList = Array.isArray(body.paths)
+          ? body.paths
+          : body.path
+            ? [body.path]
+            : [];
+        if (pathsList.length === 0) {
+          return sendJson(res, 400, { error: "첨부할 파일 경로가 없습니다." });
+        }
+        const items = pathsList.map((p) =>
+          registerLocalAttachment({
+            sourcePath: p,
+            conversationId: convId,
+            projectRoot,
+            cwd,
+          })
+        );
+        sendJson(res, 200, { ok: true, attachments: items });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/attachments/upload") {
+      try {
+        const convId = url.searchParams.get("conversationId") || activeConversationId || null;
+        const fileName = url.searchParams.get("name") || "attachment.bin";
+        const projectRoot = url.searchParams.get("projectRoot") || getConvProjectRoot(convId) || null;
+        const sess = convId ? sessions.get(convId) : null;
+        const cwd = sess?.cwd || activeCwd || null;
+        const buffer = await readRawBuffer(req);
+        const item = saveUploadedAttachment({
+          buffer,
+          fileName,
+          conversationId: convId,
+          projectRoot,
+          cwd,
+        });
+        sendJson(res, 200, { ok: true, attachment: item });
       } catch (e) {
         sendJson(res, 400, { error: e.message });
       }
@@ -431,28 +1108,95 @@ export function startUiServer({ port = 3742 } = {}) {
     }
 
     if (req.method === "POST" && pathname === "/api/session/prompt") {
-      if (!rpc) return sendJson(res, 400, { error: "먼저 좌측에서 폴더나 대화를 선택하세요." });
       try {
         const body = await readBody(req);
-        const message = String(body.message || "").trim();
-        if (!message) return sendJson(res, 400, { error: "메시지를 입력하세요." });
-        if (activeConversationId) {
-          const updated = touchConversation(activeConversationId, { title: message });
-          broadcast("workspace", updated);
+        const targetId = body.conversationId || activeConversationId || "__adhoc__";
+        const sess = sessions.get(targetId);
+        if (!sess || !sess.client?.proc) {
+          return sendJson(res, 400, { error: "먼저 좌측에서 폴더나 대화를 선택하세요." });
         }
-        const resp = await rpc.send({ type: "prompt", message });
-        sendJson(res, 200, { ok: true, resp });
+        const message = String(body.message || "").trim();
+        const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+        if (!message && attachments.length === 0) {
+          return sendJson(res, 400, { error: "메시지나 첨부 파일을 입력하세요." });
+        }
+
+        const mode = body.mode || (sess.isStreaming ? "queue" : "prompt");
+        if (sess.isStreaming && mode === "queue") {
+          const item = {
+            id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            message,
+            attachments,
+            createdAt: Date.now(),
+          };
+          sess.queue.push(item);
+          broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+          return sendJson(res, 200, { ok: true, queued: true, item, queue: sess.queue });
+        }
+
+        const resp = await dispatchPromptNow(sess, message, {
+          steer: mode === "steer",
+          attachments,
+        });
+        sendJson(res, 200, { ok: true, queued: false, resp });
       } catch (e) {
         sendJson(res, 500, { error: e.message });
       }
       return;
     }
 
+    const sendQueuedMatch =
+      req.method === "POST" && pathname.match(/^\/api\/session\/queue\/([^/]+)\/send$/);
+    if (sendQueuedMatch) {
+      try {
+        const itemId = decodeURIComponent(sendQueuedMatch[1]);
+        const body = await readBody(req);
+        const targetId = body.conversationId || activeConversationId || "__adhoc__";
+        const sess = sessions.get(targetId);
+        if (!sess || !sess.client?.proc) {
+          return sendJson(res, 400, { error: "실행 중인 세션이 없습니다." });
+        }
+        const idx = sess.queue.findIndex((q) => q.id === itemId);
+        if (idx === -1) return sendJson(res, 404, { error: "큐 항목을 찾을 수 없습니다." });
+        const [item] = sess.queue.splice(idx, 1);
+        const wasStreaming = sess.isStreaming;
+        broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+        broadcast("queue_dispatched", {
+          conversationId: sess.conversationId,
+          item,
+          mode: wasStreaming ? "steer" : "prompt",
+        });
+        const resp = await dispatchPromptNow(sess, item.message, {
+          steer: wasStreaming,
+          attachments: item.attachments || [],
+        });
+        sendJson(res, 200, { ok: true, item, queue: sess.queue, resp });
+      } catch (e) {
+        sendJson(res, 500, { error: e.message });
+      }
+      return;
+    }
+
+    const delQueuedMatch =
+      req.method === "DELETE" && pathname.match(/^\/api\/session\/queue\/([^/]+)$/);
+    if (delQueuedMatch) {
+      const itemId = decodeURIComponent(delQueuedMatch[1]);
+      const targetId = url.searchParams.get("conversationId") || activeConversationId || "__adhoc__";
+      const sess = sessions.get(targetId);
+      if (!sess) return sendJson(res, 404, { error: "세션을 찾을 수 없습니다." });
+      sess.queue = sess.queue.filter((q) => q.id !== itemId);
+      broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+      sendJson(res, 200, { ok: true, queue: sess.queue });
+      return;
+    }
+
     if (req.method === "POST" && pathname === "/api/session/model") {
-      if (!rpc) return sendJson(res, 400, { error: "실행 중인 세션이 없습니다." });
       try {
         const body = await readBody(req);
-        const resp = await rpc.send({
+        const targetId = body.conversationId || activeConversationId || "__adhoc__";
+        const sess = sessions.get(targetId);
+        if (!sess?.client?.proc) return sendJson(res, 400, { error: "실행 중인 세션이 없습니다." });
+        const resp = await sess.client.send({
           type: "set_model",
           provider: body.provider,
           modelId: body.modelId,
@@ -465,10 +1209,12 @@ export function startUiServer({ port = 3742 } = {}) {
     }
 
     if (req.method === "POST" && pathname === "/api/session/thinking") {
-      if (!rpc) return sendJson(res, 400, { error: "실행 중인 세션이 없습니다." });
       try {
         const body = await readBody(req);
-        const resp = await rpc.send({ type: "set_thinking_level", level: body.level });
+        const targetId = body.conversationId || activeConversationId || "__adhoc__";
+        const sess = sessions.get(targetId);
+        if (!sess?.client?.proc) return sendJson(res, 400, { error: "실행 중인 세션이 없습니다." });
+        const resp = await sess.client.send({ type: "set_thinking_level", level: body.level });
         sendJson(res, 200, { ok: true, resp });
       } catch (e) {
         sendJson(res, 500, { error: e.message });
@@ -477,9 +1223,12 @@ export function startUiServer({ port = 3742 } = {}) {
     }
 
     if (req.method === "POST" && pathname === "/api/session/abort") {
-      if (!rpc) return sendJson(res, 400, { error: "실행 중인 세션이 없습니다." });
       try {
-        await rpc.send({ type: "abort" });
+        const body = await readBody(req);
+        const targetId = body.conversationId || activeConversationId || "__adhoc__";
+        const sess = sessions.get(targetId);
+        if (!sess?.client?.proc) return sendJson(res, 400, { error: "실행 중인 세션이 없습니다." });
+        await sess.client.send({ type: "abort" });
         sendJson(res, 200, { ok: true });
       } catch (e) {
         sendJson(res, 500, { error: e.message });
@@ -488,13 +1237,18 @@ export function startUiServer({ port = 3742 } = {}) {
     }
 
     if (req.method === "POST" && pathname === "/api/session/stop") {
-      if (rpc) {
-        rpc.stop();
-        rpc = null;
+      const body = await readBody(req).catch(() => ({}));
+      const targetId = body.conversationId || activeConversationId || "__adhoc__";
+      const sess = sessions.get(targetId);
+      if (sess) {
+        sess.client.stop();
+        sessions.delete(targetId);
+      }
+      if (activeConversationId === targetId) {
         activeCwd = null;
         activeConversationId = null;
       }
-      broadcast("status", { activeCwd: null, activeConversationId: null, running: false });
+      broadcastStatus();
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -536,16 +1290,6 @@ export function startUiServer({ port = 3742 } = {}) {
       return;
     }
 
-    if (req.method === "POST" && pathname === "/api/usage/limits") {
-      try {
-        const body = await readBody(req);
-        const limits = saveLimits(body);
-        sendJson(res, 200, { ok: true, limits, usage: computeUsageSummary() });
-      } catch (e) {
-        sendJson(res, 400, { error: e.message });
-      }
-      return;
-    }
 
     if (req.method === "GET" && pathname === "/api/auth/status") {
       try {

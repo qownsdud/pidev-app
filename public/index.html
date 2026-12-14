@@ -110,6 +110,23 @@
     }
     .row-actions { display: none; gap: 2px; flex-shrink: 0; }
     .tree-row:hover .row-actions { display: flex; }
+    .tree-row.drag-over, .sb-section-hdr.drag-over {
+      background: var(--bg-active);
+      outline: 1px dashed var(--text-strong);
+    }
+    .conv-sub {
+      font-family: var(--mono); font-size: 9.5px; color: var(--subtle);
+      max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
+    }
+    .conv-run-dot {
+      width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex-shrink: 0;
+      animation: pulseDot 1.2s infinite ease-in-out;
+    }
+    @keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+    .rename-input {
+      flex: 1; min-width: 0; border: 1px solid var(--text-strong); background: var(--bg);
+      color: var(--text-strong); font-family: var(--mono); font-size: 11.5px; padding: 1px 4px; outline: none;
+    }
 
     .sb-footer {
       border-top: 1px solid var(--border); padding: 8px; display: flex; flex-direction: column; gap: 6px;
@@ -275,6 +292,32 @@
     .send-btn:hover { opacity: 0.88; }
     .send-btn:disabled { opacity: 0.3; cursor: not-allowed; }
     .send-btn.stop { border-color: var(--err); color: var(--err); background: transparent; }
+    .send-btn.queue { border-color: var(--border-strong); color: var(--text-strong); background: var(--bg-elev); }
+    .send-btn.queue:hover { border-color: var(--text-strong); }
+    .composer-right { display: flex; align-items: center; gap: 6px; }
+
+    /* Command Queue Bar */
+    .queue-bar {
+      max-width: 1040px; margin: 0 auto 6px; display: none; flex-direction: column; gap: 4px;
+    }
+    .queue-bar.visible { display: flex; }
+    .queue-hdr {
+      font-family: var(--mono); font-size: 10px; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.06em;
+    }
+    .queue-item {
+      display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+      border: 1px solid var(--border-strong); background: var(--bg); font-family: var(--mono); font-size: 11.5px;
+    }
+    .queue-msg {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text);
+    }
+    .queue-btn {
+      border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--text-strong);
+      padding: 1px 6px; font-family: var(--mono); font-size: 10px; cursor: pointer; flex-shrink: 0;
+    }
+    .queue-btn:hover { border-color: var(--text-strong); background: var(--bg-active); }
+    .queue-btn.del:hover { border-color: var(--err); color: var(--err); }
 
     /* On-demand File Viewer Pane (Monochrome) */
     .viewer-pane {
@@ -376,6 +419,184 @@
     .check-detail { font-size: 10.5px; color: var(--muted); }
     .tag-ok { color: var(--ok); font-weight: 600; font-size: 11px; }
     .tag-err { color: var(--err); font-weight: 600; font-size: 11px; }
+
+    /* Center drop overlay */
+    .center { position: relative; }
+    .drop-overlay {
+      position: absolute; inset: 8px; z-index: 60;
+      display: none; align-items: center; justify-content: center; flex-direction: column; gap: 6px;
+      background: rgba(9, 9, 11, 0.86); border: 1px dashed var(--text-strong);
+      color: var(--text-strong); font-family: var(--mono); font-size: 13px; pointer-events: none;
+    }
+    .drop-overlay.visible { display: flex; }
+    .drop-overlay-sub { font-size: 11px; color: var(--muted); }
+
+    /* Attachment chips (composer & user message) */
+    .attach-bar {
+      display: none; flex-wrap: wrap; gap: 6px; padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .attach-bar.visible { display: flex; }
+    .attach-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 7px; border: 1px solid var(--border-strong); background: var(--bg-elev);
+      color: var(--text-strong); font-family: var(--mono); font-size: 11px; max-width: 260px;
+      cursor: pointer;
+    }
+    .attach-chip:hover { border-color: var(--text-strong); background: var(--bg-active); }
+    .attach-thumb {
+      width: 18px; height: 18px; object-fit: cover; border: 1px solid var(--border); flex-shrink: 0;
+    }
+    .attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .attach-meta { color: var(--muted); font-size: 10px; flex-shrink: 0; }
+    .attach-rm {
+      border: none; background: transparent; color: var(--muted); cursor: pointer;
+      padding: 0 2px; font-size: 12px; line-height: 1; flex-shrink: 0;
+    }
+    .attach-rm:hover { color: var(--err); }
+    .msg-attachments {
+      display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;
+    }
+    .attach-btn {
+      border: 1px solid var(--border); background: var(--bg-elev); color: var(--text);
+      padding: 2px 7px; font-family: var(--mono); font-size: 11px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .attach-btn:hover:not(:disabled) { border-color: var(--text-strong); color: var(--text-strong); }
+    .attach-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    /* Clickable file references in AI messages */
+    .file-ref {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-family: var(--mono); font-size: 11.5px; line-height: 1.35;
+      padding: 1px 5px; margin: 0 1px; cursor: pointer; vertical-align: baseline;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      background: rgba(56, 189, 248, 0.10);
+      color: #7dd3fc;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .file-ref:hover {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: #7dd3fc;
+      color: #e0f2fe;
+      text-decoration: underline;
+    }
+    .file-ref.touched {
+      border-color: rgba(34, 197, 94, 0.55);
+      background: rgba(34, 197, 94, 0.14);
+      color: #86efac;
+      font-weight: 600;
+    }
+    .file-ref.touched:hover {
+      background: rgba(34, 197, 94, 0.26);
+      border-color: #4ade80;
+      color: #dcfce7;
+    }
+    .file-ref.created {
+      border-color: rgba(16, 185, 129, 0.65);
+      background: rgba(16, 185, 129, 0.18);
+      color: #6ee7b7;
+      font-weight: 600;
+    }
+    .file-ref-badge {
+      font-size: 9px; text-transform: uppercase; letter-spacing: 0.04em;
+      padding: 0 3px; background: rgba(0, 0, 0, 0.35); color: inherit; opacity: 0.9;
+    }
+
+    /* Viewer target line highlight */
+    .code-line.hl-line {
+      background: rgba(234, 179, 8, 0.20) !important;
+      outline: 1px solid rgba(234, 179, 8, 0.55);
+    }
+
+    /* Live Activity Status Bar & Inline Thinking/Tool Cards */
+    .activity-bar {
+      max-width: 1040px; margin: 0 auto 6px; display: none; flex-direction: column;
+      border: 1px solid var(--border-strong); background: var(--bg);
+      font-family: var(--mono); font-size: 11.5px;
+    }
+    .activity-bar.visible { display: flex; }
+    .activity-bar.stale { border-color: var(--warn); }
+    .activity-main {
+      display: flex; align-items: center; gap: 8px; padding: 5px 10px; cursor: pointer;
+    }
+    .activity-spin {
+      color: var(--ok); font-weight: 700; width: 12px; text-align: center; flex-shrink: 0;
+    }
+    .activity-bar.stale .activity-spin { color: var(--warn); }
+    .activity-phase {
+      font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em;
+      padding: 1px 5px; border: 1px solid var(--border-strong); background: var(--bg-elev);
+      color: var(--text-strong); flex-shrink: 0;
+    }
+    .activity-detail {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: var(--text-strong);
+    }
+    .activity-bar.stale .activity-detail { color: var(--warn); }
+    .activity-time {
+      color: var(--muted); font-size: 10.5px; flex-shrink: 0;
+    }
+    .activity-drawer {
+      display: none; padding: 6px 10px 8px; border-top: 1px solid var(--border);
+      background: var(--bg-elev); color: var(--muted); font-size: 11px;
+      max-height: 150px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+    }
+    .activity-drawer.open { display: block; }
+
+    .thought-card, .tool-card {
+      width: 100%; max-width: 1040px; margin: 0 auto;
+      border: 1px solid var(--border); background: var(--bg-elev);
+      font-family: var(--mono); font-size: 11.5px;
+    }
+    .thought-hdr, .tool-hdr {
+      display: flex; align-items: center; gap: 8px; padding: 4px 10px;
+      cursor: pointer; color: var(--muted); user-select: none;
+    }
+    .thought-hdr:hover, .tool-hdr:hover { background: var(--bg-hover); color: var(--text); }
+    .tool-status { flex-shrink: 0; font-size: 11px; }
+    .tool-status.run { color: var(--warn); }
+    .tool-status.ok { color: var(--ok); }
+    .tool-status.err { color: var(--err); }
+    .tool-summary {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .tool-dur { color: var(--subtle); font-size: 10.5px; flex-shrink: 0; }
+    .thought-body, .tool-body {
+      display: none; padding: 8px 10px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 11px; white-space: pre-wrap; word-break: break-word;
+      max-height: 220px; overflow-y: auto; background: var(--bg);
+    }
+    .thought-card.open .thought-body, .tool-card.open .tool-body { display: block; }
+
+    /* Scope tab action buttons & drag highlight */
+    .scope-tab { max-width: 240px; }
+    .scope-tab-act {
+      border: none; background: transparent; color: var(--subtle); cursor: pointer;
+      padding: 0 2px; font-size: 10.5px; line-height: 1; display: none;
+    }
+    .scope-tab:hover .scope-tab-act { display: inline-block; }
+    .scope-tab-act:hover { color: var(--text-strong); }
+    .standalone-empty {
+      padding: 6px 10px; font-size: 11px; color: var(--subtle); font-style: italic;
+    }
+    #standaloneList.drag-over {
+      outline: 1px dashed var(--text-strong); background: var(--bg-active);
+    }
+
+    /* Disambiguation popover for duplicate basenames */
+    .file-pick-pop {
+      position: fixed; z-index: 150; background: var(--bg-elev);
+      border: 1px solid var(--border-strong); padding: 6px;
+      display: none; flex-direction: column; gap: 3px; min-width: 220px; max-width: 420px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.6); font-family: var(--mono); font-size: 11.5px;
+    }
+    .file-pick-pop.open { display: flex; }
+    .file-pick-item {
+      border: none; background: transparent; color: var(--text); text-align: left;
+      padding: 4px 8px; cursor: pointer; font-family: var(--mono); font-size: 11.5px;
+    }
+    .file-pick-item:hover { background: var(--bg-active); color: var(--text-strong); }
   </style>
 </head>
 <body>
@@ -404,20 +625,15 @@
       </div>
 
       <div class="sb-footer">
-        <div class="usage-box" id="usageBox" title="세션 기록 기반 5시간 / 7일 사용량 및 리셋 남은 시간 (Settings에서 한도 조정 가능)">
+        <div class="usage-box" id="usageBox" title="로컬 세션 기록 기반 누적 토큰 사용량">
           <div class="usage-row">
             <div class="usage-meta">
-              <span id="u5hLabel">5H · --</span>
-              <span id="u5hText"><strong>0%</strong> · 0</span>
+              <span>TOTAL TOKENS</span>
+              <strong id="uTotalTokens">0</strong>
             </div>
-            <div class="usage-bar"><div class="usage-fill" id="u5hBar"></div></div>
-          </div>
-          <div class="usage-row">
-            <div class="usage-meta">
-              <span id="u7dLabel">7D · --</span>
-              <span id="u7dText"><strong>0%</strong> · 0</span>
+            <div class="usage-meta" id="uTotalDetail" style="font-size:10px; color:var(--subtle);">
+              in 0 · out 0 · 0 reqs
             </div>
-            <div class="usage-bar"><div class="usage-fill" id="u7dBar"></div></div>
           </div>
         </div>
         <div class="auth-row">
@@ -436,7 +652,12 @@
 
     <div class="resizer" id="resizerLeft" title="사이드바 너비 조절"></div>
 
-    <section class="center">
+    <section class="center" id="centerPane">
+      <div class="drop-overlay" id="dropOverlay">
+        <div>DROP FILES TO ATTACH</div>
+        <div class="drop-overlay-sub">이미지, PDF, 문서, 코드, 텍스트 등 모든 파일을 대화에 첨부합니다</div>
+      </div>
+
       <header class="center-hdr">
         <div class="hdr-left">
           <button class="icon-btn" id="btnShowSidebar" style="display:none;" title="사이드바 열기">»</button>
@@ -450,7 +671,7 @@
       <div class="chat-scroll" id="chatLog">
         <div class="empty-state">
           <h2>pidev // open-harness</h2>
-          <div>좌측 탐색기에서 폴더 또는 파일을 선택하면 해당 위치 권한으로 CLI 세션이 시작됩니다.</div>
+          <div>좌측 탐색기에서 폴더를 선택하면 해당 폴더(및 하위 폴더·파일)를 워크스페이스로 인식해 작업이 시작되며, 파일 클릭 시 우측 뷰어에서 열람됩니다.</div>
           <div class="empty-actions">
             <button class="cli-btn primary" id="btnEmptyAddProj">+ add project</button>
             <button class="cli-btn" id="btnEmptyNewConv">+ standalone chat</button>
@@ -459,13 +680,26 @@
       </div>
 
       <div class="composer-wrap">
+        <div class="activity-bar" id="liveActivityBar">
+          <div class="activity-main" id="liveActivityHdr" title="클릭하여 실시간 세부 로그 펼치기/접기">
+            <span class="activity-spin" id="actSpin">⠋</span>
+            <span class="activity-phase" id="actPhase">WORKING</span>
+            <span class="activity-detail" id="actDetail">작업 중...</span>
+            <span class="activity-time" id="actTime">0s</span>
+          </div>
+          <div class="activity-drawer" id="actDrawer"></div>
+        </div>
+        <div class="queue-bar" id="queueBar"></div>
         <div class="composer">
+          <div class="attach-bar" id="attachBar"></div>
           <div class="cli-input-row">
             <span class="cli-caret">&gt;</span>
-            <textarea id="promptInput" rows="2" placeholder="enter prompt... (Enter: run, Shift+Enter: newline)" disabled></textarea>
+            <textarea id="promptInput" rows="2" placeholder="enter prompt or drop files here... (Enter: run/queue, Shift+Enter: newline)" disabled></textarea>
           </div>
           <div class="composer-bar">
             <div class="composer-left">
+              <button class="attach-btn" id="btnAttachFile" title="파일 첨부 (드래그앤드롭 또는 클립보드 붙여넣기도 가능)" disabled>+ file</button>
+              <input type="file" id="hiddenFileInput" multiple style="display:none;" />
               <select class="sel" id="modelSelect" title="모델 선택" disabled>
                 <option value="">model: waiting</option>
               </select>
@@ -476,7 +710,10 @@
                 <option value="high">thinking: high</option>
               </select>
             </div>
-            <button class="send-btn" id="btnSend" title="전송" disabled>RUN</button>
+            <div class="composer-right">
+              <button class="send-btn queue" id="btnQueue" style="display:none;" title="명령 큐에 추가">QUEUE</button>
+              <button class="send-btn" id="btnSend" title="전송" disabled>RUN</button>
+            </div>
           </div>
         </div>
       </div>
@@ -523,15 +760,6 @@
       </div>
       <div id="modalDoctorList" style="margin-bottom:14px;"></div>
 
-      <div style="border-top:1px solid var(--border); padding-top:12px; margin-bottom:14px;">
-        <div style="font-size:11px; color:var(--text-strong); margin-bottom:6px;">USAGE BUDGET (LOCAL TRACKING)</div>
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          <label style="font-size:11px; color:var(--muted);">5H <input id="inp5hLimit" type="number" class="sel" style="width:110px;" /></label>
-          <label style="font-size:11px; color:var(--muted);">7D <input id="inp7dLimit" type="number" class="sel" style="width:120px;" /></label>
-          <button class="cli-btn" id="btnSaveLimits">save limits</button>
-        </div>
-      </div>
-
       <div style="border-top:1px solid var(--border); padding-top:12px;">
         <label style="display:flex; align-items:center; gap:8px; font-size:11.5px; margin-bottom:8px; color:var(--muted);">
           <input type="checkbox" id="chkCentralSerena" checked />
@@ -543,6 +771,18 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="moveConvModal">
+    <div class="modal" style="width:440px;">
+      <div class="modal-hdr">
+        <h3>MOVE CONVERSATION</h3>
+        <button class="icon-btn" id="btnCloseMoveModal">×</button>
+      </div>
+      <div id="moveConvList" style="display:flex; flex-direction:column; gap:4px; max-height:55vh; overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <div class="file-pick-pop" id="filePickPopover"></div>
+
   <script>
     const state = {
       projects: [],
@@ -552,9 +792,29 @@
       activeConversationId: null,
       activeProjectId: null,
       activeScopePath: null,
+      activeCwd: null,
       isStreaming: false,
+      runningConvs: new Set(),
+      runningActivities: {},
+      activity: null,
+      activityDrawerOpen: false,
+      queue: [],
+      pendingAttachments: [],
+      editingConvId: null,
       currentAssistantEl: null,
       currentAssistantText: "",
+      currentThoughtEl: null,
+      currentThoughtText: "",
+      currentThoughtStart: 0,
+      toolCards: new Map(),
+      touchedFiles: new Map(),
+      fileIndex: {
+        root: null,
+        byRelPath: new Map(),
+        byBasename: new Map(),
+        extraResolved: new Map(),
+      },
+      viewerState: null,
       models: [],
     };
 
@@ -568,6 +828,8 @@
     const SVG_CHAT = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 3h12v8.5H6.5L3 14v-2.5H2z"/></svg>`;
 
     const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]);
+    const AUDIO_EXTS = new Set([".mp3", ".wav", ".ogg", ".m4a", ".flac"]);
+    const VIDEO_EXTS = new Set([".mp4", ".webm", ".mov"]);
 
     function fileIconSvg(name, isDir) {
       if (isDir) return SVG_DIR;
@@ -628,15 +890,238 @@
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
-    function renderMarkdown(text) {
+    function escapeAttr(s) {
+      return escapeHtml(s).replace(/"/g, "&quot;");
+    }
+
+    // --- Workspace File Index & Mention Resolution ---
+    function registerFileInIndex(entry, defaultRoot = null) {
+      if (!entry || !entry.relPath) return;
+      const root = entry.root || defaultRoot || state.fileIndex.root;
+      if (!root) return;
+      const rel = String(entry.relPath).replace(/\\/g, "/");
+      const name = entry.name || rel.split("/").pop();
+      const item = {
+        root,
+        relPath: rel,
+        fullPath: entry.fullPath || `${root}/${rel}`,
+        name,
+      };
+      state.fileIndex.byRelPath.set(rel, item);
+      const list = state.fileIndex.byBasename.get(name) || [];
+      if (!list.some((x) => x.fullPath === item.fullPath)) {
+        list.push(item);
+        state.fileIndex.byBasename.set(name, list);
+      }
+    }
+
+    async function loadFileIndex(rootDir) {
+      state.fileIndex.root = rootDir || null;
+      state.fileIndex.byRelPath.clear();
+      state.fileIndex.byBasename.clear();
+      state.fileIndex.extraResolved.clear();
+      if (!rootDir) return;
+      try {
+        const res = await fetch(`/api/files/index?root=${encodeURIComponent(rootDir)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        state.fileIndex.root = data.root || rootDir;
+        for (const f of data.files || []) {
+          registerFileInIndex(f, state.fileIndex.root);
+        }
+        // Re-render assistant messages so file highlights pick up freshly indexed files
+        refreshAllAssistantMarkdown();
+      } catch {}
+    }
+
+    function parseFileTokenAndLine(rawToken) {
+      let tok = String(rawToken || "").trim();
+      let line = null;
+      const hashMatch = tok.match(/^(.*?)#L(\d+)(?:-L?\d+)?$/i);
+      if (hashMatch) {
+        tok = hashMatch[1];
+        line = Number(hashMatch[2]);
+      } else {
+        const colonMatch = tok.match(/^(.*?):(\d+)(?::\d+)?$/);
+        if (colonMatch) {
+          tok = colonMatch[1];
+          line = Number(colonMatch[2]);
+        }
+      }
+      const normalized = tok.replace(/^\.\//, "").replace(/\\/g, "/");
+      return { cleanPath: normalized, rawPath: tok, line };
+    }
+
+    function resolveFileMention(rawToken) {
+      const { cleanPath, rawPath, line } = parseFileTokenAndLine(rawToken);
+      if (!cleanPath || cleanPath.includes("://") || cleanPath.startsWith("http")) return null;
+      if (/^\d+\.\d+/.test(cleanPath)) return null;
+
+      // 1. Check touchedFiles first (exact fullPath, relPath, or cwd-relative)
+      const touchedMatches = [];
+      for (const tf of state.touchedFiles.values()) {
+        if (
+          tf.fullPath === rawPath ||
+          tf.relPath === cleanPath ||
+          tf.relPath.endsWith("/" + cleanPath) ||
+          (!cleanPath.includes("/") && tf.name === cleanPath)
+        ) {
+          touchedMatches.push(tf);
+        }
+      }
+      if (touchedMatches.length === 1) {
+        const tf = touchedMatches[0];
+        return {
+          candidates: [tf],
+          primary: tf,
+          touchedAction: tf.action || "modified",
+          line,
+        };
+      }
+
+      // 2. Check extraResolved cache (from batch resolve)
+      if (state.fileIndex.extraResolved.has(cleanPath)) {
+        const hit = state.fileIndex.extraResolved.get(cleanPath);
+        const tf = state.touchedFiles.get(hit.fullPath);
+        return {
+          candidates: [hit],
+          primary: hit,
+          touchedAction: tf ? tf.action : null,
+          line,
+        };
+      }
+
+      // 3. Exact relative path from project root or activeCwd
+      if (state.fileIndex.byRelPath.has(cleanPath)) {
+        const hit = state.fileIndex.byRelPath.get(cleanPath);
+        const tf = state.touchedFiles.get(hit.fullPath);
+        return {
+          candidates: [hit],
+          primary: hit,
+          touchedAction: tf ? tf.action : null,
+          line,
+        };
+      }
+
+      // 3b. If activeCwd is a subfolder of project root, check cwdPrefix + cleanPath
+      if (state.fileIndex.root && state.activeCwd && state.activeCwd.startsWith(state.fileIndex.root + "/")) {
+        const subRel = state.activeCwd.slice(state.fileIndex.root.length + 1) + "/" + cleanPath;
+        if (state.fileIndex.byRelPath.has(subRel)) {
+          const hit = state.fileIndex.byRelPath.get(subRel);
+          const tf = state.touchedFiles.get(hit.fullPath);
+          return {
+            candidates: [hit],
+            primary: hit,
+            touchedAction: tf ? tf.action : null,
+            line,
+          };
+        }
+      }
+
+      // 3c. Suffix path match when cleanPath has a slash (e.g. "ui-server.mjs" or "sub/foo.js")
+      if (cleanPath.includes("/")) {
+        const suffixHits = [];
+        for (const [rel, item] of state.fileIndex.byRelPath.entries()) {
+          if (rel.endsWith("/" + cleanPath)) suffixHits.push(item);
+        }
+        if (suffixHits.length >= 1) {
+          const primary =
+            suffixHits.find((x) => state.touchedFiles.has(x.fullPath)) ||
+            suffixHits.find((x) => state.activeCwd && x.fullPath.startsWith(state.activeCwd + "/")) ||
+            suffixHits[0];
+          const tf = state.touchedFiles.get(primary.fullPath);
+          return {
+            candidates: suffixHits,
+            primary,
+            touchedAction: tf ? tf.action : null,
+            line,
+          };
+        }
+      }
+
+      // 4. Basename match (only if filename has an extension or known dotfile/Makefile/Dockerfile)
+      if (!cleanPath.includes("/")) {
+        const list = state.fileIndex.byBasename.get(cleanPath);
+        if (list && list.length > 0) {
+          const touchedFirst = list.filter((x) => state.touchedFiles.has(x.fullPath));
+          const cwdFirst = list.filter(
+            (x) => state.activeCwd && x.fullPath.startsWith(state.activeCwd + "/")
+          );
+          const primary = touchedFirst[0] || cwdFirst[0] || list[0];
+          const tf = state.touchedFiles.get(primary.fullPath);
+          return {
+            candidates: touchedFirst.length === 1 ? touchedFirst : cwdFirst.length === 1 ? cwdFirst : list,
+            primary,
+            touchedAction: tf ? tf.action : null,
+            line,
+          };
+        }
+      }
+
+      return null;
+    }
+
+    function buildFileRefHtml(displayLabel, resolved) {
+      const p = resolved.primary;
+      const cls = ["file-ref"];
+      let badge = "";
+      if (resolved.touchedAction === "created") {
+        cls.push("touched", "created");
+        badge = `<span class="file-ref-badge">new</span>`;
+      } else if (resolved.touchedAction) {
+        cls.push("touched");
+        badge = `<span class="file-ref-badge">edited</span>`;
+      }
+      const candsAttr =
+        resolved.candidates.length > 1
+          ? ` data-candidates="${escapeAttr(JSON.stringify(resolved.candidates))}"`
+          : "";
+      const lineAttr = resolved.line ? ` data-line="${resolved.line}"` : "";
+      const tip =
+        resolved.candidates.length > 1
+          ? `클릭하여 파일 선택 (${resolved.candidates.length}개 일치)`
+          : `클릭하여 우측 뷰어로 열기: ${p.relPath}${resolved.line ? `:${resolved.line}` : ""}`;
+      return `<span class="${cls.join(" ")}" data-root="${escapeAttr(p.root)}" data-rel="${escapeAttr(p.relPath)}" data-full="${escapeAttr(p.fullPath)}"${lineAttr}${candsAttr} title="${escapeAttr(tip)}">${badge}<span>${displayLabel}</span></span>`;
+    }
+
+    function renderMarkdown(text, { enableFileLinks = true } = {}) {
       const blocks = [];
-      let safe = escapeHtml(text || "");
-      safe = safe.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const pushToken = (html) => {
         const idx = blocks.length;
-        blocks.push(`<pre><code>${code}</code></pre>`);
+        blocks.push(html);
         return `@@BLOCK_${idx}@@`;
+      };
+
+      let safe = escapeHtml(text || "");
+
+      // 1. Protect fenced code blocks
+      safe = safe.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        return pushToken(`<pre><code>${code}</code></pre>`);
       });
-      safe = safe.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+
+      // 2. Inline code `...` -> check if it references a file
+      safe = safe.replace(/`([^`\n]+)`/g, (_, inner) => {
+        const trimmed = inner.trim();
+        if (enableFileLinks) {
+          const hit = resolveFileMention(trimmed);
+          if (hit) return pushToken(buildFileRefHtml(inner, hit));
+        }
+        return pushToken(`<code>${inner}</code>`);
+      });
+
+      // 3. Protect URLs from bare filename matching
+      safe = safe.replace(/\bhttps?:\/\/[^\s<)]+/g, (url) => pushToken(url));
+
+      // 4. Bare file paths / filenames in plain text (only verified against workspace index / touchedFiles)
+      if (enableFileLinks && (state.fileIndex.byRelPath.size > 0 || state.touchedFiles.size > 0)) {
+        const bareRe = /(^|[\s(["'‘“>])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w.-]+\.[a-zA-Z0-9]{1,10}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)(?=$|[\s)\]"'’”,.;:!?<])/gm;
+        safe = safe.replace(bareRe, (full, lead, candidate) => {
+          const hit = resolveFileMention(candidate);
+          if (!hit) return full;
+          return lead + pushToken(buildFileRefHtml(candidate, hit));
+        });
+      }
+
       safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
       safe = safe.replace(/\n\n+/g, "</p><p>").replace(/\n/g, "<br/>");
       safe = `<p>${safe}</p>`;
@@ -646,14 +1131,60 @@
       return safe;
     }
 
+    function refreshAllAssistantMarkdown() {
+      const nodes = $("chatLog").querySelectorAll(".msg.assistant[data-raw-md]");
+      for (const el of nodes) {
+        el.innerHTML = renderMarkdown(el.dataset.rawMd || "");
+      }
+    }
+
+    async function verifyUnindexedMentionsInText(rawText) {
+      if (!rawText) return;
+      const re = /`([^`\n]+)`|(?:^|[\s(["'])((?:\/|\.\/|\.\.\/)?(?:[\w.-]+\/)+[\w.-]+\.[a-zA-Z0-9]{1,10})/gm;
+      const unknowns = new Set();
+      let m;
+      while ((m = re.exec(rawText)) !== null) {
+        const tok = (m[1] || m[2] || "").trim();
+        if (!tok || tok.includes(" ") || tok.includes("://")) continue;
+        const { cleanPath } = parseFileTokenAndLine(tok);
+        if (!cleanPath || (!cleanPath.includes("/") && !cleanPath.includes("."))) continue;
+        if (!resolveFileMention(tok)) {
+          unknowns.add(cleanPath);
+        }
+      }
+      if (unknowns.size === 0) return;
+      const proj = state.projects.find((p) => p.id === state.activeProjectId);
+      try {
+        const res = await fetch("/api/files/resolve-batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectRoot: proj?.path || state.fileIndex.root || null,
+            cwd: state.activeCwd || null,
+            candidates: Array.from(unknowns).slice(0, 60),
+          }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        let added = 0;
+        for (const [cand, info] of Object.entries(data.resolved || {})) {
+          state.fileIndex.extraResolved.set(cand, info);
+          registerFileInIndex(info, info.root);
+          added++;
+        }
+        if (added > 0) refreshAllAssistantMarkdown();
+      } catch {}
+    }
+
     function closeViewer() {
       $("viewerPane").classList.add("hidden");
       $("resizerViewer").classList.add("hidden");
       $("vpBody").innerHTML = "";
+      state.viewerState = null;
     }
     $("btnVpClose").onclick = closeViewer;
 
-    async function openFileViewer(projectRoot, relPath, fullPath) {
+    async function openFileViewer(projectRoot, relPath, fullPath, opts = {}) {
       const vp = $("viewerPane");
       const body = $("vpBody");
       const btnMode = $("btnVpMode");
@@ -675,6 +1206,14 @@
       btnSave.style.display = "none";
       zoomBar.style.display = "none";
       body.innerHTML = `<div class="vp-fallback">loading...</div>`;
+
+      state.viewerState = {
+        root: projectRoot,
+        relPath,
+        fullPath,
+        isEditing: false,
+        isDirty: false,
+      };
 
       if (window.pidevDesktop?.openPath) {
         btnExt.style.display = "inline-block";
@@ -747,6 +1286,34 @@
         return;
       }
 
+      if (AUDIO_EXTS.has(ext)) {
+        body.innerHTML = "";
+        const wrap = document.createElement("div");
+        wrap.className = "vp-fallback";
+        wrap.innerHTML = `<div style="margin-bottom:12px;"><strong>${escapeHtml(name)}</strong></div>`;
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.src = rawUrl;
+        audio.style.width = "100%";
+        wrap.appendChild(audio);
+        body.appendChild(wrap);
+        return;
+      }
+
+      if (VIDEO_EXTS.has(ext)) {
+        body.innerHTML = "";
+        const wrap = document.createElement("div");
+        wrap.className = "vp-img-wrap";
+        const video = document.createElement("video");
+        video.controls = true;
+        video.src = rawUrl;
+        video.style.maxWidth = "100%";
+        video.style.maxHeight = "100%";
+        wrap.appendChild(video);
+        body.appendChild(wrap);
+        return;
+      }
+
       const res = await fetch(`/api/files/read?root=${encodeURIComponent(projectRoot)}&path=${encodeURIComponent(relPath)}`);
       const data = await res.json();
       if (!res.ok) {
@@ -780,20 +1347,25 @@
         $("vpMeta").textContent = `${relPath} · ${lineCount}L · ${fmtBytes(currentSize)}`;
       };
 
-      const renderCodeView = () => {
+      const renderCodeView = (scrollLine = null) => {
         const lines = currentText.split("\n");
         const codeEl = document.createElement("div");
         codeEl.className = "vp-code";
         const frag = document.createDocumentFragment();
+        let targetRow = null;
         for (let i = 0; i < lines.length; i++) {
           const row = document.createElement("div");
-          row.className = "code-line";
+          row.className = "code-line" + (scrollLine === i + 1 ? " hl-line" : "");
           row.innerHTML = `<span class="ln">${i + 1}</span><span class="lc">${escapeHtml(lines[i])}</span>`;
+          if (scrollLine === i + 1) targetRow = row;
           frag.appendChild(row);
         }
         codeEl.appendChild(frag);
         body.innerHTML = "";
         body.appendChild(codeEl);
+        if (targetRow) {
+          setTimeout(() => targetRow.scrollIntoView({ block: "center", behavior: "smooth" }), 30);
+        }
       };
 
       const renderMdView = () => {
@@ -823,6 +1395,7 @@
         currentText = nextContent;
         currentSize = d.size;
         isDirty = false;
+        if (state.viewerState) state.viewerState.isDirty = false;
         btnSave.textContent = "saved";
         updateMeta();
         setTimeout(() => { if (isEditing) btnSave.textContent = "save"; }, 1000);
@@ -835,6 +1408,7 @@
         editorEl.spellcheck = false;
         editorEl.addEventListener("input", () => {
           isDirty = editorEl.value !== currentText;
+          if (state.viewerState) state.viewerState.isDirty = isDirty;
           updateMeta();
         });
         editorEl.addEventListener("keydown", (e) => {
@@ -848,7 +1422,16 @@
         editorEl.focus();
       };
 
+      let targetLine = opts.line ? Number(opts.line) : null;
+      if (targetLine && (ext === ".md" || ext === ".markdown")) {
+        mdPreview = false;
+      }
+
       const renderActiveMode = () => {
+        if (state.viewerState) {
+          state.viewerState.isEditing = isEditing;
+          state.viewerState.isDirty = isDirty;
+        }
         if (isEditing) {
           renderEditorView();
           btnEdit.textContent = "view";
@@ -868,14 +1451,15 @@
               btnMode.textContent = "raw";
               btnMode.classList.add("active");
             } else {
-              renderCodeView();
+              renderCodeView(targetLine);
               btnMode.textContent = "md";
               btnMode.classList.remove("active");
             }
           } else {
             btnMode.style.display = "none";
-            renderCodeView();
+            renderCodeView(targetLine);
           }
+          targetLine = null;
         }
         updateMeta();
       };
@@ -896,40 +1480,366 @@
       renderActiveMode();
     }
 
-    function appendMsg(cls, content, isMarkdown = false) {
+    function parseUserContentWithAttachments(rawText) {
+      const str = String(rawText || "");
+      const m = str.match(/^<!-- pidev-attachments: (\[.*?\]) -->\n/);
+      if (!m) return { attachments: [], cleanText: str };
+      let attachments = [];
+      try {
+        attachments = JSON.parse(m[1]);
+      } catch {}
+      let rest = str.slice(m[0].length);
+      // Strip <attached_file ...>...</attached_file> and <attached_image ...>...</attached_image>
+      rest = rest
+        .replace(/<attached_(?:file|image)\b[^>]*>[\s\S]*?<\/attached_(?:file|image)>\s*/g, "")
+        .replace(/<attached_(?:file|image)\b[^>]*\/>\s*/g, "")
+        .trim();
+      return { attachments, cleanText: rest };
+    }
+
+    function buildAttachmentChipsEl(attachments = [], { removable = false, onRemove = null } = {}) {
+      const wrap = document.createElement("div");
+      wrap.className = "msg-attachments";
+      for (const att of attachments) {
+        const chip = document.createElement("div");
+        chip.className = "attach-chip";
+        chip.title = `${att.name} (${fmtBytes(att.size || 0)}) — 클릭하여 우측 뷰어로 열기`;
+        const rawUrl =
+          att.root && att.relPath
+            ? `/api/files/raw?root=${encodeURIComponent(att.root)}&path=${encodeURIComponent(att.relPath)}`
+            : "";
+        const iconHtml =
+          att.isImage && rawUrl
+            ? `<img class="attach-thumb" src="${rawUrl}" alt="" />`
+            : `<span class="tree-ico">${fileIconSvg(att.name || "", false)}</span>`;
+        chip.innerHTML = `
+          ${iconHtml}
+          <span class="attach-name">${escapeHtml(att.name || "file")}</span>
+          <span class="attach-meta">${fmtBytes(att.size || 0)}</span>
+          ${removable ? `<button class="attach-rm" title="첨부 제거">×</button>` : ""}
+        `;
+        chip.onclick = (e) => {
+          if (e.target.closest(".attach-rm")) {
+            e.stopPropagation();
+            if (onRemove) onRemove(att);
+            return;
+          }
+          if (att.root && att.relPath) {
+            openFileViewer(att.root, att.relPath, att.fullPath || `${att.root}/${att.relPath}`);
+          }
+        };
+        wrap.appendChild(chip);
+      }
+      return wrap;
+    }
+
+    function appendMsg(cls, content, isMarkdown = false, attachments = []) {
       const log = $("chatLog");
       const empty = log.querySelector(".empty-state");
       if (empty) empty.remove();
       const div = document.createElement("div");
       div.className = "msg " + cls;
-      if (isMarkdown) div.innerHTML = renderMarkdown(content);
-      else div.textContent = content;
+      if (cls === "user") {
+        let finalText = content;
+        let finalAtts = Array.isArray(attachments) ? attachments : [];
+        if (finalAtts.length === 0 && typeof content === "string" && content.startsWith("<!-- pidev-attachments:")) {
+          const parsed = parseUserContentWithAttachments(content);
+          finalAtts = parsed.attachments;
+          finalText = parsed.cleanText;
+        }
+        for (const a of finalAtts) registerFileInIndex(a, a.root);
+        if (finalAtts.length > 0) {
+          div.appendChild(buildAttachmentChipsEl(finalAtts));
+        }
+        const txtSpan = document.createElement("span");
+        txtSpan.textContent = finalText;
+        div.appendChild(txtSpan);
+      } else if (isMarkdown) {
+        div.dataset.rawMd = content;
+        div.innerHTML = renderMarkdown(content);
+      } else {
+        div.textContent = content;
+      }
       log.appendChild(div);
       log.scrollTop = log.scrollHeight;
       return div;
+    }
+
+    function appendThoughtCard(initialText = "", { collapsed = true, durationSec = null } = {}) {
+      const log = $("chatLog");
+      const empty = log.querySelector(".empty-state");
+      if (empty) empty.remove();
+      const card = document.createElement("div");
+      card.className = "thought-card" + (collapsed ? "" : " open");
+      const label = durationSec != null ? `thought (${durationSec.toFixed(1)}s)` : "thinking...";
+      card.innerHTML = `
+        <div class="thought-hdr">
+          <span class="thought-chev">${collapsed ? "▸" : "▾"}</span>
+          <span class="thought-title">${escapeHtml(label)}</span>
+        </div>
+        <div class="thought-body"></div>
+      `;
+      card.querySelector(".thought-body").textContent = initialText;
+      card.querySelector(".thought-hdr").onclick = () => {
+        card.classList.toggle("open");
+        card.querySelector(".thought-chev").textContent = card.classList.contains("open") ? "▾" : "▸";
+      };
+      log.appendChild(card);
+      log.scrollTop = log.scrollHeight;
+      return card;
+    }
+
+    function formatClientToolSummary(toolName, args) {
+      const shortName = String(toolName || "tool").replace(/^mcp__(?:serena|context_mode)__/, "");
+      if (!args || typeof args !== "object") return shortName;
+      if ((toolName === "read" || toolName === "write" || toolName === "edit") && args.path) {
+        return `${shortName}  ${args.path}`;
+      }
+      if (toolName === "bash" && args.command) {
+        const cmd = String(args.command).replace(/\s+/g, " ").trim();
+        return `bash  ${cmd.length > 80 ? cmd.slice(0, 80) + "…" : cmd}`;
+      }
+      if (shortName === "ctx_execute" && args.code) {
+        const first = String(args.code).trim().split("\n")[0] || "";
+        return `ctx_execute  ${first.slice(0, 70)}`;
+      }
+      if (args.relative_path) {
+        const sym = args.name_path || args.name_path_pattern || "";
+        return `${shortName}  ${args.relative_path}${sym ? ` :: ${sym}` : ""}`;
+      }
+      if (args.name_path_pattern) return `${shortName}  ${args.name_path_pattern}`;
+      return shortName;
+    }
+
+    function extractToolFileArg(toolName, args) {
+      if (!args || typeof args !== "object") return null;
+      if (toolName === "read" || toolName === "write" || toolName === "edit") return args.path || null;
+      if (args.relative_path) return args.relative_path;
+      return null;
+    }
+
+    function appendOrUpdateToolCard({
+      toolCallId,
+      toolName,
+      args,
+      status = "run",
+      outputText = "",
+      durationMs = null,
+    }) {
+      const log = $("chatLog");
+      const empty = log.querySelector(".empty-state");
+      if (empty) empty.remove();
+
+      let card = toolCallId ? state.toolCards.get(toolCallId) : null;
+      if (!card) {
+        card = document.createElement("div");
+        card.className = "tool-card";
+        card.innerHTML = `
+          <div class="tool-hdr">
+            <span class="tool-status run">⠋</span>
+            <span class="tool-summary"></span>
+            <span class="tool-dur"></span>
+          </div>
+          <div class="tool-body"></div>
+        `;
+        card.querySelector(".tool-hdr").onclick = (e) => {
+          if (e.target.closest(".file-ref")) return;
+          card.classList.toggle("open");
+        };
+        log.appendChild(card);
+        if (toolCallId) state.toolCards.set(toolCallId, card);
+      }
+
+      const stEl = card.querySelector(".tool-status");
+      stEl.className = "tool-status " + status;
+      stEl.textContent = status === "run" ? "⠋" : status === "ok" ? "✓" : "✗";
+
+      const sumEl = card.querySelector(".tool-summary");
+      const rawSummary = formatClientToolSummary(toolName, args);
+      const fileArg = extractToolFileArg(toolName, args);
+      const resolvedFile = fileArg ? resolveFileMention(fileArg) : null;
+      if (resolvedFile) {
+        const shortName = String(toolName || "tool").replace(/^mcp__(?:serena|context_mode)__/, "");
+        sumEl.innerHTML = `<span>[${escapeHtml(shortName)}] </span>${buildFileRefHtml(escapeHtml(fileArg), resolvedFile)}`;
+      } else {
+        sumEl.textContent = `[tool] ${rawSummary}`;
+      }
+
+      const durEl = card.querySelector(".tool-dur");
+      if (durationMs != null) {
+        durEl.textContent = durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${Math.round(durationMs)}ms`;
+      } else if (status === "run") {
+        durEl.textContent = "running";
+      }
+
+      const bodyEl = card.querySelector(".tool-body");
+      const parts = [];
+      if (args && Object.keys(args).length > 0) {
+        parts.push("args: " + JSON.stringify(args, null, 2));
+      }
+      if (outputText) {
+        parts.push("output:\n" + outputText.slice(0, 3000));
+      }
+      bodyEl.textContent = parts.join("\n\n") || "(no details)";
+      log.scrollTop = log.scrollHeight;
+      return card;
     }
 
     function clearChat() {
       $("chatLog").innerHTML = "";
       state.currentAssistantEl = null;
       state.currentAssistantText = "";
+      state.currentThoughtEl = null;
+      state.currentThoughtText = "";
+      state.toolCards.clear();
     }
 
     function setComposerEnabled(enabled) {
       $("promptInput").disabled = !enabled;
       $("btnSend").disabled = !enabled;
+      $("btnQueue").disabled = !enabled;
+      $("btnAttachFile").disabled = !enabled;
       $("modelSelect").disabled = !enabled;
       $("thinkingSelect").disabled = !enabled;
     }
 
+    function renderAttachBar() {
+      const bar = $("attachBar");
+      bar.innerHTML = "";
+      if (!state.pendingAttachments.length) {
+        bar.classList.remove("visible");
+        return;
+      }
+      bar.classList.add("visible");
+      const chips = buildAttachmentChipsEl(state.pendingAttachments, {
+        removable: true,
+        onRemove: (att) => {
+          state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== att.id);
+          renderAttachBar();
+        },
+      });
+      while (chips.firstChild) bar.appendChild(chips.firstChild);
+    }
+
+    const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let spinnerTick = 0;
+
+    function phaseKoreanLabel(phase) {
+      switch (phase) {
+        case "waiting": return "WAITING";
+        case "thinking": return "THINKING";
+        case "generating": return "PLANNING";
+        case "responding": return "WRITING";
+        case "tool_preparing": return "PREP TOOL";
+        case "tool_running": return "EXEC TOOL";
+        case "compacting": return "COMPACT";
+        case "retrying": return "RETRY";
+        default: return "WORKING";
+      }
+    }
+
+    function renderActivityBar() {
+      const bar = $("liveActivityBar");
+      if (!state.isStreaming && !state.activity) {
+        bar.classList.remove("visible", "stale");
+        return;
+      }
+      bar.classList.add("visible");
+      const act = state.activity || {
+        phase: "working",
+        detail: "작업 진행 중...",
+        startedAt: Date.now(),
+        lastEventAt: Date.now(),
+      };
+      const now = Date.now();
+      const elapsedSec = Math.max(0, Math.floor((now - (act.startedAt || now)) / 1000));
+      const idleSec = Math.max(0, Math.floor((now - (act.lastEventAt || now)) / 1000));
+      const isStale = idleSec >= 20;
+      bar.classList.toggle("stale", isStale);
+
+      $("actSpin").textContent = isStale ? "!" : SPINNER_FRAMES[spinnerTick % SPINNER_FRAMES.length];
+      $("actPhase").textContent = phaseKoreanLabel(act.phase);
+      $("actDetail").textContent = isStale
+        ? `${idleSec}초째 스트림 대기 중 (${act.detail || "모델 연산/외부 명령 대기"} — 우측 ABORT로 중단 가능)`
+        : act.detail || "작업 중...";
+      $("actTime").textContent = `${elapsedSec}s`;
+
+      const drawer = $("actDrawer");
+      drawer.classList.toggle("open", state.activityDrawerOpen);
+      if (state.activityDrawerOpen) {
+        const lines = [];
+        lines.push(`단계: ${act.phase || "working"} · 총 경과: ${elapsedSec}s · 마지막 이벤트 수신: ${idleSec}s 전`);
+        if (Array.isArray(act.activeTools) && act.activeTools.length > 0) {
+          lines.push("실행 중인 도구: " + act.activeTools.map((t) => t.summary).join(" | "));
+        }
+        if (act.toolOutputPreview) {
+          lines.push("최근 도구 출력: " + act.toolOutputPreview);
+        }
+        if (act.thinkingPreview) {
+          lines.push("실시간 생각 미리보기:\n" + act.thinkingPreview);
+        }
+        drawer.textContent = lines.join("\n");
+      }
+    }
+
+    setInterval(() => {
+      if (state.isStreaming || state.activity) {
+        spinnerTick++;
+        renderActivityBar();
+      }
+    }, 250);
+
     function updateSendButton() {
       const btn = $("btnSend");
+      const qBtn = $("btnQueue");
       if (state.isStreaming) {
         btn.classList.add("stop");
         btn.textContent = "ABORT";
+        btn.title = "현재 작업 중단";
+        qBtn.style.display = "inline-block";
       } else {
         btn.classList.remove("stop");
         btn.textContent = "RUN";
+        btn.title = "전송";
+        qBtn.style.display = "none";
+      }
+    }
+
+    function renderQueueBar() {
+      const bar = $("queueBar");
+      const items = state.queue || [];
+      if (!items.length) {
+        bar.classList.remove("visible");
+        bar.innerHTML = "";
+        return;
+      }
+      bar.classList.add("visible");
+      bar.innerHTML = `<div class="queue-hdr">queued (${items.length})</div>`;
+      for (const item of items) {
+        const row = document.createElement("div");
+        row.className = "queue-item";
+        const attCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
+        const attTag = attCount > 0 ? `[+${attCount} file${attCount > 1 ? "s" : ""}] ` : "";
+        const label = `${attTag}${item.message || "(파일 첨부)"}`;
+        row.innerHTML = `
+          <span class="queue-msg" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+          <button class="queue-btn" data-act="send-now" title="즉시 전송 (steer)">즉시 전송</button>
+          <button class="queue-btn del" data-act="del" title="큐에서 제거">×</button>
+        `;
+        row.querySelector("[data-act='send-now']").onclick = async () => {
+          await fetch(`/api/session/queue/${encodeURIComponent(item.id)}/send`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ conversationId: state.activeConversationId }),
+          });
+        };
+        row.querySelector("[data-act='del']").onclick = async () => {
+          await fetch(
+            `/api/session/queue/${encodeURIComponent(item.id)}?conversationId=${encodeURIComponent(state.activeConversationId || "")}`,
+            { method: "DELETE" }
+          );
+        };
+        bar.appendChild(row);
       }
     }
 
@@ -937,6 +1847,20 @@
       return state.conversations.filter(
         (c) => (c.projectId || null) === (projectId || null) && (c.scopePath || c.cwd) === scopePath
       ).length;
+    }
+
+    function getScopeRunningDetail(projectId, scopePath) {
+      for (const c of state.conversations) {
+        if (c.projectId !== projectId) continue;
+        const sp = c.scopePath || c.cwd || "";
+        if (sp === scopePath || sp.startsWith(scopePath + "/")) {
+          if (state.runningConvs.has(c.id)) {
+            const act = state.runningActivities[c.id];
+            return act?.detail || "실행 중...";
+          }
+        }
+      }
+      return null;
     }
 
     async function fetchDirItems(projectRoot, relDir, fullPath) {
@@ -963,23 +1887,69 @@
       renderSidebar();
     }
 
+    function bindDropTarget(el, onDropConv) {
+      el.addEventListener("dragover", (e) => {
+        if (e.dataTransfer?.types?.includes("text/pidev-conv-id")) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          el.classList.add("drag-over");
+        }
+      });
+      el.addEventListener("dragleave", () => el.classList.remove("drag-over"));
+      el.addEventListener("drop", async (e) => {
+        el.classList.remove("drag-over");
+        const convId = e.dataTransfer?.getData("text/pidev-conv-id");
+        if (!convId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        await onDropConv(convId);
+      });
+    }
+
+    function formatConvScopeLabel(c) {
+      if (!c.projectId) return "standalone";
+      const proj = state.projects.find((p) => p.id === c.projectId);
+      if (!proj) return "project";
+      const sp = c.scopePath || c.cwd || proj.path;
+      if (sp === proj.path) return proj.name;
+      if (sp.startsWith(proj.path + "/") || sp.startsWith(proj.path + "\\")) {
+        return `${proj.name}/${sp.slice(proj.path.length + 1)}`;
+      }
+      return proj.name;
+    }
+
     function renderDirChildren(container, proj, parentFullPath, depth) {
       const items = state.dirCache.get(parentFullPath) || [];
       for (const item of items) {
         const row = document.createElement("div");
-        const isSelected = state.activeProjectId === proj.id && state.activeScopePath === item.fullPath;
+        const isViewerOpen = !item.isDir && state.viewerState?.fullPath === item.fullPath;
+        const isSelected =
+          (item.isDir && state.activeProjectId === proj.id && state.activeScopePath === item.fullPath) ||
+          isViewerOpen;
         row.className = "tree-row" + (isSelected ? " active" : "");
         row.style.paddingLeft = `${6 + depth * 14}px`;
 
         const isOpen = item.isDir && state.expandedDirs.has(item.fullPath);
-        const count = countConvsForScope(proj.id, item.fullPath);
+        const count = item.isDir ? countConvsForScope(proj.id, item.fullPath) : 0;
+        const runDetail = item.isDir ? getScopeRunningDetail(proj.id, item.fullPath) : null;
 
         row.innerHTML = `
           <span class="tree-chev" data-act="${item.isDir ? "toggle" : ""}">${item.isDir ? (isOpen ? "v" : ">") : ""}</span>
           <span class="tree-ico">${fileIconSvg(item.name, item.isDir)}</span>
+          ${runDetail ? `<span class="conv-run-dot" title="${escapeAttr(runDetail)}"></span>` : ""}
           <span class="tree-label" title="${escapeHtml(item.fullPath)}">${escapeHtml(item.name)}</span>
           ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
         `;
+
+        if (item.isDir) {
+          bindDropTarget(row, (convId) => moveConvTo(convId, proj.id, item.fullPath));
+        } else {
+          row.draggable = true;
+          row.addEventListener("dragstart", (e) => {
+            e.dataTransfer.setData("text/pidev-file-path", item.fullPath);
+            e.dataTransfer.effectAllowed = "copy";
+          });
+        }
 
         row.onclick = async (e) => {
           if (e.target.closest("[data-act='toggle']") && item.isDir) {
@@ -996,8 +1966,9 @@
             }
             await selectScope(proj.id, item.fullPath);
           } else {
-            openFileViewer(proj.path, item.relPath, item.fullPath);
-            await selectScope(proj.id, item.fullPath);
+            // File click: open viewer only, keep current folder conversation intact
+            await openFileViewer(proj.path, item.relPath, item.fullPath);
+            renderSidebar();
           }
         };
 
@@ -1016,6 +1987,7 @@
         const isOpen = state.expandedDirs.has(proj.path);
         const isSelected = state.activeProjectId === proj.id && state.activeScopePath === proj.path;
         const count = countConvsForScope(proj.id, proj.path);
+        const runDetail = getScopeRunningDetail(proj.id, proj.path);
 
         const row = document.createElement("div");
         row.className = "tree-row" + (isSelected ? " active" : "");
@@ -1023,6 +1995,7 @@
         row.innerHTML = `
           <span class="tree-chev" data-act="toggle">${isOpen ? "v" : ">"}</span>
           <span class="tree-ico">${SVG_DIR}</span>
+          ${runDetail ? `<span class="conv-run-dot" title="${escapeAttr(runDetail)}"></span>` : ""}
           <span class="tree-label proj-root" title="${escapeHtml(proj.path)}">${escapeHtml(proj.name)}</span>
           ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
           <span class="row-actions">
@@ -1030,6 +2003,8 @@
             <button class="mini-btn" data-act="del" title="제거">×</button>
           </span>
         `;
+
+        bindDropTarget(row, (convId) => moveConvTo(convId, proj.id, proj.path));
 
         row.onclick = async (e) => {
           const act = e.target.closest("[data-act]")?.dataset.act;
@@ -1041,6 +2016,7 @@
           if (act === "refresh") {
             e.stopPropagation();
             await fetchDirItems(proj.path, "", proj.path);
+            loadFileIndex(proj.path);
             renderSidebar();
             return;
           }
@@ -1064,20 +2040,106 @@
 
       const sList = $("standaloneList");
       sList.innerHTML = "";
-      const standalone = state.conversations.filter((c) => !c.projectId);
-      for (const c of standalone) {
+      const convHdr = sList.previousElementSibling;
+      if (convHdr && !convHdr.dataset.dropBound) {
+        convHdr.dataset.dropBound = "1";
+        bindDropTarget(convHdr, (convId) => moveConvTo(convId, null, null));
+      }
+      if (!sList.dataset.dropBound) {
+        sList.dataset.dropBound = "1";
+        bindDropTarget(sList, (convId) => moveConvTo(convId, null, null));
+      }
+
+      // Only standalone conversations (not belonging to any project folder)
+      const standaloneConvs = state.conversations.filter((c) => !c.projectId);
+      if (standaloneConvs.length === 0) {
+        const emptyEl = document.createElement("div");
+        emptyEl.className = "standalone-empty";
+        emptyEl.textContent = "no standalone chats";
+        sList.appendChild(emptyEl);
+      }
+
+      for (const c of standaloneConvs) {
         const row = document.createElement("div");
+        const isRunning = state.runningConvs.has(c.id);
+        const runAct = state.runningActivities[c.id];
         row.className = "tree-row" + (c.id === state.activeConversationId ? " active" : "");
         row.style.paddingLeft = "8px";
+        row.draggable = state.editingConvId !== c.id;
+
+        row.addEventListener("dragstart", (e) => {
+          e.dataTransfer.setData("text/pidev-conv-id", c.id);
+          e.dataTransfer.effectAllowed = "move";
+        });
+
+        if (state.editingConvId === c.id) {
+          row.innerHTML = `<span class="tree-ico">${SVG_CHAT}</span>`;
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.className = "rename-input";
+          inp.value = c.title || "";
+          let done = false;
+          const commit = async (save) => {
+            if (done) return;
+            done = true;
+            state.editingConvId = null;
+            const nextTitle = inp.value.trim();
+            if (save && nextTitle && nextTitle !== c.title) {
+              await renameConvById(c.id, nextTitle);
+            } else {
+              renderSidebar();
+            }
+          };
+          inp.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit(true);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              commit(false);
+            }
+          });
+          inp.addEventListener("blur", () => commit(true));
+          row.appendChild(inp);
+          sList.appendChild(row);
+          setTimeout(() => {
+            inp.focus();
+            inp.select();
+          }, 0);
+          continue;
+        }
+
         row.innerHTML = `
           <span class="tree-ico">${SVG_CHAT}</span>
+          ${isRunning ? `<span class="conv-run-dot" title="${escapeAttr(runAct?.detail || "백그라운드 실행 중")}"></span>` : ""}
           <span class="tree-label" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>
           <span class="row-actions">
+            <button class="mini-btn" data-act="ren" title="이름 변경">✎</button>
+            <button class="mini-btn" data-act="mv" title="폴더로 이동">→</button>
             <button class="mini-btn" data-act="del" title="삭제">×</button>
           </span>
         `;
+
+        row.ondblclick = (e) => {
+          e.stopPropagation();
+          state.editingConvId = c.id;
+          renderSidebar();
+        };
+
         row.onclick = (e) => {
-          if (e.target.closest("[data-act='del']")) {
+          const act = e.target.closest("[data-act]")?.dataset.act;
+          if (act === "ren") {
+            e.stopPropagation();
+            state.editingConvId = c.id;
+            renderSidebar();
+            return;
+          }
+          if (act === "mv") {
+            e.stopPropagation();
+            openMoveConvModal(c.id);
+            return;
+          }
+          if (act === "del") {
             e.stopPropagation();
             deleteConvById(c.id);
             return;
@@ -1103,13 +2165,78 @@
 
       for (const c of list) {
         const tab = document.createElement("div");
+        const isRunning = state.runningConvs.has(c.id);
+        const runAct = state.runningActivities[c.id];
         tab.className = "scope-tab" + (c.id === state.activeConversationId ? " active" : "");
+        tab.draggable = state.editingConvId !== c.id;
+        tab.addEventListener("dragstart", (e) => {
+          e.dataTransfer.setData("text/pidev-conv-id", c.id);
+          e.dataTransfer.effectAllowed = "move";
+        });
+
+        if (state.editingConvId === c.id) {
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.className = "rename-input";
+          inp.style.width = "130px";
+          inp.value = c.title || "";
+          let done = false;
+          const commit = async (save) => {
+            if (done) return;
+            done = true;
+            state.editingConvId = null;
+            const nextTitle = inp.value.trim();
+            if (save && nextTitle && nextTitle !== c.title) {
+              await renameConvById(c.id, nextTitle);
+            } else {
+              renderScopeTabs();
+            }
+          };
+          inp.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit(true);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              commit(false);
+            }
+          });
+          inp.addEventListener("blur", () => commit(true));
+          tab.appendChild(inp);
+          bar.appendChild(tab);
+          setTimeout(() => {
+            inp.focus();
+            inp.select();
+          }, 0);
+          continue;
+        }
+
         tab.innerHTML = `
-          <span class="scope-tab-title" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>
-          <button class="scope-tab-x" title="삭제">×</button>
+          ${isRunning ? `<span class="conv-run-dot" title="${escapeAttr(runAct?.detail || "실행 중")}"></span>` : ""}
+          <span class="scope-tab-title" title="${escapeHtml(c.title)} (더블클릭: 이름 변경, 드래그: 폴더 이동)">${escapeHtml(c.title)}</span>
+          <button class="scope-tab-act" data-act="ren" title="이름 변경">✎</button>
+          <button class="scope-tab-act" data-act="mv" title="다른 폴더/독립 대화로 이동">→</button>
+          <button class="scope-tab-x" data-act="del" title="삭제">×</button>
         `;
+        tab.ondblclick = (e) => {
+          e.stopPropagation();
+          state.editingConvId = c.id;
+          renderScopeTabs();
+        };
         tab.onclick = (e) => {
-          if (e.target.closest(".scope-tab-x")) {
+          const act = e.target.closest("[data-act]")?.dataset.act;
+          if (act === "ren") {
+            e.stopPropagation();
+            state.editingConvId = c.id;
+            renderScopeTabs();
+            return;
+          }
+          if (act === "mv") {
+            e.stopPropagation();
+            openMoveConvModal(c.id);
+            return;
+          }
+          if (act === "del") {
             e.stopPropagation();
             deleteConvById(c.id);
             return;
@@ -1131,6 +2258,8 @@
       const data = await res.json();
       state.projects = data.projects || [];
       state.conversations = data.conversations || [];
+      if (Array.isArray(data.runningConvs)) state.runningConvs = new Set(data.runningConvs);
+      if (data.runningActivities) state.runningActivities = data.runningActivities;
       renderSidebar();
     }
 
@@ -1226,12 +2355,97 @@
       applyOpenedSession(data.conversation, data);
     }
 
+    async function renameConvById(convId, title) {
+      const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "이름 변경 실패");
+      state.conversations = data.conversations;
+      renderSidebar();
+      renderScopeTabs();
+    }
+
+    async function moveConvTo(convId, projectId, scopePath) {
+      const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/move`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, scopePath }),
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "폴더 이동 실패");
+      state.conversations = data.conversations;
+      if (state.activeConversationId === convId && data.conversation) {
+        state.activeProjectId = data.conversation.projectId || null;
+        state.activeScopePath = data.conversation.scopePath || data.conversation.cwd || null;
+        state.activeCwd = data.conversation.cwd || null;
+        const proj = state.projects.find((p) => p.id === state.activeProjectId);
+        if (proj && data.conversation.scopePath) {
+          const rel =
+            data.conversation.scopePath === proj.path
+              ? proj.name
+              : `${proj.name}/${data.conversation.scopePath.slice(proj.path.length + 1)}`;
+          $("activeScopePath").textContent = rel;
+          loadFileIndex(proj.path);
+          appendMsg("sys", `[workspace moved] 활성 폴더 워크스페이스가 ${data.conversation.cwd} 로 변경되었습니다.`);
+        } else {
+          $("activeScopePath").textContent = data.conversation.title || "standalone";
+          loadFileIndex(data.conversation.cwd || null);
+          appendMsg("sys", `[workspace moved] 독립 대화(standalone)로 전환되었습니다.`);
+        }
+      }
+      renderSidebar();
+      renderScopeTabs();
+    }
+
+    function openMoveConvModal(convId) {
+      const list = $("moveConvList");
+      list.innerHTML = "";
+      const addTarget = (label, projectId, scopePath) => {
+        const btn = document.createElement("button");
+        btn.className = "cli-btn";
+        btn.style.textAlign = "left";
+        btn.textContent = label;
+        btn.onclick = async () => {
+          $("moveConvModal").classList.remove("open");
+          await moveConvTo(convId, projectId, scopePath);
+        };
+        list.appendChild(btn);
+      };
+
+      addTarget("standalone (독립 대화)", null, null);
+      for (const proj of state.projects) {
+        addTarget(`[project] ${proj.name}`, proj.id, proj.path);
+        const walk = (parentPath, prefix) => {
+          const items = state.dirCache.get(parentPath) || [];
+          for (const it of items) {
+            if (!it.isDir) continue;
+            addTarget(`  └ ${prefix}/${it.name}`, proj.id, it.fullPath);
+            walk(it.fullPath, `${prefix}/${it.name}`);
+          }
+        };
+        walk(proj.path, proj.name);
+      }
+      $("moveConvModal").classList.add("open");
+    }
+
     async function deleteConvById(convId) {
       const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}`, { method: "DELETE" });
       const data = await res.json();
       state.conversations = data.conversations;
+      state.runningConvs.delete(convId);
       if (state.activeConversationId === convId) {
         state.activeConversationId = null;
+        state.activeCwd = null;
+        state.isStreaming = false;
+        state.activity = null;
+        state.queue = [];
+        state.pendingAttachments = [];
+        renderAttachBar();
+        renderActivityBar();
+        renderQueueBar();
         clearChat();
         setComposerEnabled(false);
         $("activeScopePath").textContent = "no scope selected";
@@ -1253,25 +2467,75 @@
       state.activeConversationId = conv.id;
       state.activeProjectId = conv.projectId || null;
       state.activeScopePath = conv.scopePath || conv.cwd || null;
+      state.activeCwd = conv.cwd || null;
       state.isStreaming = Boolean(data.state?.isStreaming);
+      state.activity = data.activity || null;
+      state.queue = data.queue || [];
+      state.pendingAttachments = [];
+      state.touchedFiles.clear();
+      for (const tf of data.touchedFiles || []) {
+        state.touchedFiles.set(tf.fullPath, tf);
+      }
       clearChat();
+      renderAttachBar();
 
       const proj = state.projects.find((p) => p.id === conv.projectId);
+      const indexRoot = proj ? proj.path : conv.cwd;
+      loadFileIndex(indexRoot);
+
       if (proj && conv.scopePath) {
         const rel = conv.scopePath === proj.path ? proj.name : `${proj.name}/${conv.scopePath.slice(proj.path.length + 1)}`;
         $("activeScopePath").textContent = rel;
         $("activeScopePath").title = conv.scopePath;
-        appendMsg("sys", `[cwd] ${conv.cwd}${conv.isFile ? `  (focus: ${conv.scopePath})` : ""}`);
+        appendMsg("sys", `[workspace] ${conv.cwd}${conv.isFile ? `  (focus: ${conv.scopePath})` : ""} — 하위 폴더·파일 작업 활성화`);
       } else {
         $("activeScopePath").textContent = conv.title || "standalone";
         appendMsg("sys", "[cwd] standalone (isolated empty-workspace)");
       }
 
+      const historyTexts = [];
       for (const m of data.messages || []) {
-        const text = extractTextFromPiMessage(m);
-        if (!text) continue;
-        if (m.role === "user") appendMsg("user", text);
-        else if (m.role === "assistant") appendMsg("assistant", text, true);
+        if (m.role === "user") {
+          const text = extractTextFromPiMessage(m);
+          if (text) appendMsg("user", text);
+        } else if (m.role === "assistant") {
+          if (Array.isArray(m.content)) {
+            for (const blk of m.content) {
+              if (blk.type === "thinking" && blk.thinking) {
+                appendThoughtCard(blk.thinking, { collapsed: true });
+              } else if (blk.type === "toolCall" || blk.type === "tool_use") {
+                const tcId = blk.id || blk.toolCallId || `hist-${Math.random().toString(36).slice(2, 8)}`;
+                appendOrUpdateToolCard({
+                  toolCallId: tcId,
+                  toolName: blk.name || blk.toolName,
+                  args: blk.arguments || blk.args || blk.input,
+                  status: "ok",
+                });
+              }
+            }
+          }
+          const text = extractTextFromPiMessage(m);
+          if (text) {
+            appendMsg("assistant", text, true);
+            historyTexts.push(text);
+          }
+        } else if (m.role === "toolResult" && m.toolCallId && state.toolCards.has(m.toolCallId)) {
+          const outTxt = extractTextFromPiMessage(m);
+          const prevCard = state.toolCards.get(m.toolCallId);
+          if (prevCard && outTxt) {
+            const bodyEl = prevCard.querySelector(".tool-body");
+            bodyEl.textContent = (bodyEl.textContent ? bodyEl.textContent + "\n\n" : "") + "output:\n" + outTxt.slice(0, 3000);
+            if (m.isError) {
+              const stEl = prevCard.querySelector(".tool-status");
+              stEl.className = "tool-status err";
+              stEl.textContent = "✗";
+            }
+          }
+        }
+      }
+
+      if (historyTexts.length > 0) {
+        setTimeout(() => verifyUnindexedMentionsInText(historyTexts.join("\n")), 120);
       }
 
       state.models = data.models || [];
@@ -1292,8 +2556,20 @@
       }
       if (data.state?.thinkingLevel) $("thinkingSelect").value = data.state.thinkingLevel;
 
+      if (data.liveThinkingText) {
+        state.currentThoughtText = data.liveThinkingText;
+        state.currentThoughtStart = Date.now();
+        state.currentThoughtEl = appendThoughtCard(data.liveThinkingText, { collapsed: false });
+      }
+      if (data.liveAssistantText) {
+        state.currentAssistantEl = appendMsg("assistant", data.liveAssistantText, true);
+        state.currentAssistantText = data.liveAssistantText;
+      }
+
       setComposerEnabled(true);
       updateSendButton();
+      renderActivityBar();
+      renderQueueBar();
       renderSidebar();
       renderScopeTabs();
       $("promptInput").focus();
@@ -1360,31 +2636,150 @@
       await loadAuthStatus(true);
     }
 
-    async function sendPrompt() {
-      if (state.isStreaming) {
-        await fetch("/api/session/abort", { method: "POST" });
+    // --- File Attachment Upload / Path Registration / Drag & Drop / Paste ---
+    async function attachLocalPaths(pathsList) {
+      if (!pathsList || !pathsList.length) return;
+      if (!state.activeConversationId) {
+        appendMsg("sys", "[warn] 파일을 첨부하려면 먼저 폴더나 대화를 선택하세요.");
         return;
       }
+      const proj = state.projects.find((p) => p.id === state.activeProjectId);
+      const res = await fetch("/api/attachments/from-path", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: state.activeConversationId,
+          projectRoot: proj?.path || null,
+          paths: pathsList,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        appendMsg("sys", `[attach error] ${data.error || "파일 첨부 실패"}`);
+        return;
+      }
+      for (const att of data.attachments || []) {
+        state.pendingAttachments.push(att);
+        registerFileInIndex(att, att.root);
+      }
+      renderAttachBar();
+      $("promptInput").focus();
+    }
+
+    async function attachFileObjects(fileList) {
+      if (!fileList || !fileList.length) return;
+      if (!state.activeConversationId) {
+        appendMsg("sys", "[warn] 파일을 첨부하려면 먼저 폴더나 대화를 선택하세요.");
+        return;
+      }
+      const proj = state.projects.find((p) => p.id === state.activeProjectId);
+      const localPaths = [];
+      const uploadFiles = [];
+
+      for (const f of Array.from(fileList)) {
+        const p = window.pidevDesktop?.getFilePath ? window.pidevDesktop.getFilePath(f) : "";
+        if (p) localPaths.push(p);
+        else uploadFiles.push(f);
+      }
+
+      if (localPaths.length > 0) {
+        await attachLocalPaths(localPaths);
+      }
+
+      for (const f of uploadFiles) {
+        const qs = new URLSearchParams({
+          conversationId: state.activeConversationId || "",
+          name: f.name || "attachment.bin",
+          projectRoot: proj?.path || "",
+        });
+        const res = await fetch(`/api/attachments/upload?${qs.toString()}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: f,
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          appendMsg("sys", `[upload error] ${data.error || f.name}`);
+          continue;
+        }
+        if (data.attachment) {
+          state.pendingAttachments.push(data.attachment);
+          registerFileInIndex(data.attachment, data.attachment.root);
+        }
+      }
+      renderAttachBar();
+      $("promptInput").focus();
+    }
+
+    async function sendPrompt({ forceQueue = false } = {}) {
       const input = $("promptInput");
       const msg = input.value.trim();
-      if (!msg) return;
+      const attachments = [...state.pendingAttachments];
+
+      if (state.isStreaming && !msg && attachments.length === 0 && !forceQueue) {
+        await fetch("/api/session/abort", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversationId: state.activeConversationId }),
+        });
+        return;
+      }
+
+      if (!msg && attachments.length === 0) return;
       input.value = "";
-      appendMsg("user", msg);
+      state.pendingAttachments = [];
+      renderAttachBar();
+
+      if (state.isStreaming || forceQueue) {
+        const res = await fetch("/api/session/prompt", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            conversationId: state.activeConversationId,
+            message: msg,
+            attachments,
+            mode: "queue",
+          }),
+        });
+        if (!res.ok) {
+          const d = await res.json();
+          appendMsg("sys", `[error] ${d.error}`);
+        }
+        return;
+      }
+
+      appendMsg("user", msg, false, attachments);
       state.currentAssistantEl = null;
       state.currentAssistantText = "";
+      state.currentThoughtEl = null;
+      state.currentThoughtText = "";
       state.isStreaming = true;
+      state.activity = {
+        phase: "waiting",
+        detail: "모델 응답 대기 중...",
+        startedAt: Date.now(),
+        lastEventAt: Date.now(),
+      };
       updateSendButton();
+      renderActivityBar();
 
       const res = await fetch("/api/session/prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: msg }),
+        body: JSON.stringify({
+          conversationId: state.activeConversationId,
+          message: msg,
+          attachments,
+          mode: "prompt",
+        }),
       });
       if (!res.ok) {
         const d = await res.json();
         appendMsg("sys", `[error] ${d.error}`);
         state.isStreaming = false;
+        state.activity = null;
         updateSendButton();
+        renderActivityBar();
       }
     }
 
@@ -1430,13 +2825,151 @@
       runDoctorCheck(false);
     };
 
-    $("btnSend").onclick = sendPrompt;
+    $("btnCloseMoveModal").onclick = () => $("moveConvModal").classList.remove("open");
+    $("moveConvModal").onclick = (e) => {
+      if (e.target === $("moveConvModal")) $("moveConvModal").classList.remove("open");
+    };
+    $("btnQueue").onclick = () => sendPrompt({ forceQueue: true });
+    $("btnSend").onclick = () => sendPrompt({ forceQueue: false });
     $("promptInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         sendPrompt();
       }
     });
+
+    // Live activity bar drawer toggle
+    $("liveActivityHdr").onclick = () => {
+      state.activityDrawerOpen = !state.activityDrawerOpen;
+      renderActivityBar();
+    };
+
+    // File attachment button + hidden input + clipboard paste + center pane drag & drop
+    $("btnAttachFile").onclick = async () => {
+      if (window.pidevDesktop?.pickFiles) {
+        const picked = await window.pidevDesktop.pickFiles();
+        if (picked && picked.length) await attachLocalPaths(picked);
+      } else {
+        $("hiddenFileInput").click();
+      }
+    };
+    $("hiddenFileInput").onchange = async (e) => {
+      if (e.target.files?.length) {
+        await attachFileObjects(e.target.files);
+      }
+      e.target.value = "";
+    };
+    $("promptInput").addEventListener("paste", async (e) => {
+      const files = e.clipboardData?.files;
+      if (files && files.length > 0) {
+        e.preventDefault();
+        await attachFileObjects(files);
+      }
+    });
+
+    (function bindCenterFileDrop() {
+      const pane = $("centerPane");
+      const overlay = $("dropOverlay");
+      let dragDepth = 0;
+
+      const isFileDrag = (e) => {
+        const types = Array.from(e.dataTransfer?.types || []);
+        if (types.includes("text/pidev-conv-id")) return false;
+        return types.includes("Files") || types.includes("text/pidev-file-path");
+      };
+
+      pane.addEventListener("dragenter", (e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        dragDepth++;
+        overlay.classList.add("visible");
+      });
+      pane.addEventListener("dragover", (e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        overlay.classList.add("visible");
+      });
+      pane.addEventListener("dragleave", (e) => {
+        if (!isFileDrag(e)) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) overlay.classList.remove("visible");
+      });
+      pane.addEventListener("drop", async (e) => {
+        dragDepth = 0;
+        overlay.classList.remove("visible");
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        const treeFilePath = e.dataTransfer?.getData("text/pidev-file-path");
+        if (treeFilePath) {
+          await attachLocalPaths([treeFilePath]);
+          return;
+        }
+        if (e.dataTransfer?.files?.length) {
+          await attachFileObjects(e.dataTransfer.files);
+        }
+      });
+    })();
+
+    // Delegated click handler for highlighted file references (.file-ref) inside chatLog & viewer markdown
+    function closeFilePickPopover() {
+      const pop = $("filePickPopover");
+      pop.classList.remove("open");
+      pop.innerHTML = "";
+    }
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#filePickPopover") && !e.target.closest(".file-ref")) {
+        closeFilePickPopover();
+      }
+    });
+
+    function handleFileRefClick(e) {
+      const ref = e.target.closest(".file-ref");
+      if (!ref) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const line = ref.dataset.line ? Number(ref.dataset.line) : null;
+      const candsJson = ref.dataset.candidates;
+      if (candsJson) {
+        let cands = [];
+        try {
+          cands = JSON.parse(candsJson);
+        } catch {}
+        if (cands.length > 1) {
+          const pop = $("filePickPopover");
+          pop.innerHTML = "";
+          for (const c of cands) {
+            const btn = document.createElement("button");
+            btn.className = "file-pick-item";
+            btn.textContent = c.relPath;
+            btn.onclick = () => {
+              closeFilePickPopover();
+              openFileViewer(c.root, c.relPath, c.fullPath, { line });
+              renderSidebar();
+            };
+            pop.appendChild(btn);
+          }
+          const rect = ref.getBoundingClientRect();
+          pop.style.left = Math.min(window.innerWidth - 260, Math.max(8, rect.left)) + "px";
+          pop.style.top = Math.min(window.innerHeight - 180, rect.bottom + 4) + "px";
+          pop.classList.add("open");
+          return;
+        }
+      }
+
+      const root = ref.dataset.root;
+      const rel = ref.dataset.rel;
+      const full = ref.dataset.full;
+      if (root && rel) {
+        openFileViewer(root, rel, full || `${root}/${rel}`, { line });
+        renderSidebar();
+      }
+    }
+    $("chatLog").addEventListener("click", handleFileRefClick);
+    $("vpBody").addEventListener("click", handleFileRefClick);
 
     $("modelSelect").onchange = async (e) => {
       const val = e.target.value;
@@ -1457,6 +2990,72 @@
     };
 
     const es = new EventSource("/api/events");
+    es.addEventListener("status", (e) => {
+      const d = JSON.parse(e.data);
+      if (d.runningActivities) state.runningActivities = d.runningActivities;
+      if (Array.isArray(d.runningConvs)) {
+        state.runningConvs = new Set(d.runningConvs);
+        renderSidebar();
+        renderScopeTabs();
+      }
+      if (d.activeConversationId === state.activeConversationId) {
+        if (typeof d.isStreaming === "boolean") {
+          state.isStreaming = d.isStreaming;
+          updateSendButton();
+        }
+        if ("activity" in d) {
+          state.activity = d.activity || null;
+        }
+        renderActivityBar();
+      }
+    });
+    es.addEventListener("activity", (e) => {
+      const d = JSON.parse(e.data);
+      if (d.runningActivities) {
+        state.runningActivities = d.runningActivities;
+        renderSidebar();
+        renderScopeTabs();
+      }
+      if (d.conversationId === state.activeConversationId) {
+        if (typeof d.isStreaming === "boolean") {
+          state.isStreaming = d.isStreaming;
+          updateSendButton();
+        }
+        state.activity = d.activity || null;
+        renderActivityBar();
+      }
+    });
+    es.addEventListener("file_touched", async (e) => {
+      const d = JSON.parse(e.data);
+      const f = d.file;
+      if (!f) return;
+      if (d.conversationId === state.activeConversationId) {
+        state.touchedFiles.set(f.fullPath, f);
+        registerFileInIndex(f, f.root);
+        refreshAllAssistantMarkdown();
+
+        // Auto-refresh open viewer if viewing the same file and user isn't editing dirty text
+        if (
+          state.viewerState &&
+          state.viewerState.fullPath === f.fullPath &&
+          !state.viewerState.isEditing &&
+          !state.viewerState.isDirty
+        ) {
+          openFileViewer(f.root, f.relPath, f.fullPath);
+        }
+      }
+      // Refresh directory cache for the parent directory if cached
+      const lastSlash = f.fullPath.lastIndexOf("/");
+      const parentDir = lastSlash > 0 ? f.fullPath.slice(0, lastSlash) : "";
+      if (parentDir && state.dirCache.has(parentDir)) {
+        const proj = state.projects.find((p) => f.fullPath === p.path || f.fullPath.startsWith(p.path + "/"));
+        if (proj) {
+          const relDir = parentDir === proj.path ? "" : parentDir.slice(proj.path.length + 1);
+          await fetchDirItems(proj.path, relDir, parentDir);
+          renderSidebar();
+        }
+      }
+    });
     es.addEventListener("workspace", (e) => {
       const d = JSON.parse(e.data);
       state.projects = d.projects || state.projects;
@@ -1464,32 +3063,126 @@
       renderSidebar();
       renderScopeTabs();
     });
+    es.addEventListener("queue", (e) => {
+      const d = JSON.parse(e.data);
+      if (d.conversationId === state.activeConversationId) {
+        state.queue = d.queue || [];
+        renderQueueBar();
+      }
+    });
+    es.addEventListener("queue_dispatched", (e) => {
+      const d = JSON.parse(e.data);
+      if (d.conversationId === state.activeConversationId && d.item) {
+        appendMsg("user", d.item.message || "", false, d.item.attachments || []);
+        state.currentAssistantEl = null;
+        state.currentAssistantText = "";
+        state.currentThoughtEl = null;
+        state.currentThoughtText = "";
+      }
+    });
     es.addEventListener("auth-done", () => runDoctorCheck(false));
     es.addEventListener("stderr", (e) => {
       const d = JSON.parse(e.data);
+      if (d.conversationId && d.conversationId !== state.activeConversationId) return;
       if (d.text && d.text.trim()) appendMsg("sys", d.text.trim());
     });
     es.addEventListener("rpc", (e) => {
       const payload = JSON.parse(e.data);
       const ev = payload.event || payload;
+      if (payload.conversationId !== state.activeConversationId) {
+        if (ev.type === "agent_settled" || ev.type === "agent_end") loadUsage();
+        return;
+      }
       if (ev.type === "message_update" && ev.assistantMessageEvent) {
         const ae = ev.assistantMessageEvent;
-        if (ae.type === "text_delta") {
+        if (ae.type === "thinking_start") {
+          state.currentThoughtText = "";
+          state.currentThoughtStart = Date.now();
+          state.currentThoughtEl = appendThoughtCard("", { collapsed: false });
+        } else if (ae.type === "thinking_delta") {
+          if (!state.currentThoughtEl) {
+            state.currentThoughtStart = Date.now();
+            state.currentThoughtEl = appendThoughtCard("", { collapsed: false });
+          }
+          state.currentThoughtText += ae.delta || "";
+          const bodyEl = state.currentThoughtEl.querySelector(".thought-body");
+          if (bodyEl) {
+            bodyEl.textContent = state.currentThoughtText;
+            bodyEl.scrollTop = bodyEl.scrollHeight;
+          }
+          $("chatLog").scrollTop = $("chatLog").scrollHeight;
+        } else if (ae.type === "thinking_end") {
+          if (state.currentThoughtEl) {
+            const sec = Math.max(0.1, (Date.now() - (state.currentThoughtStart || Date.now())) / 1000);
+            const titleEl = state.currentThoughtEl.querySelector(".thought-title");
+            const chevEl = state.currentThoughtEl.querySelector(".thought-chev");
+            if (titleEl) titleEl.textContent = `thought (${sec.toFixed(1)}s)`;
+            state.currentThoughtEl.classList.remove("open");
+            if (chevEl) chevEl.textContent = "▸";
+            state.currentThoughtEl = null;
+          }
+        } else if (ae.type === "text_delta") {
           if (!state.currentAssistantEl) {
             state.currentAssistantEl = appendMsg("assistant", "", true);
             state.currentAssistantText = "";
           }
           state.currentAssistantText += ae.delta || "";
+          state.currentAssistantEl.dataset.rawMd = state.currentAssistantText;
           state.currentAssistantEl.innerHTML = renderMarkdown(state.currentAssistantText);
           $("chatLog").scrollTop = $("chatLog").scrollHeight;
         }
       } else if (ev.type === "tool_execution_start") {
-        appendMsg("tool", `[tool] ${ev.toolName}`);
-      } else if (ev.type === "agent_end") {
+        // Close current assistant text stream block so post-tool text creates a fresh block below the tool card
         state.currentAssistantEl = null;
         state.currentAssistantText = "";
+        appendOrUpdateToolCard({
+          toolCallId: ev.toolCallId,
+          toolName: ev.toolName,
+          args: ev.args,
+          status: "run",
+        });
+      } else if (ev.type === "tool_execution_update") {
+        let out = "";
+        if (Array.isArray(ev.partialResult?.content)) {
+          out = ev.partialResult.content
+            .filter((b) => b.type === "text" && b.text)
+            .map((b) => b.text)
+            .join("\n");
+        }
+        appendOrUpdateToolCard({
+          toolCallId: ev.toolCallId,
+          toolName: ev.toolName,
+          args: ev.args,
+          status: "run",
+          outputText: out,
+        });
+      } else if (ev.type === "tool_execution_end") {
+        let out = "";
+        if (Array.isArray(ev.result?.content)) {
+          out = ev.result.content
+            .filter((b) => b.type === "text" && b.text)
+            .map((b) => b.text)
+            .join("\n");
+        }
+        appendOrUpdateToolCard({
+          toolCallId: ev.toolCallId,
+          toolName: ev.toolName,
+          status: ev.isError ? "err" : "ok",
+          outputText: out,
+          durationMs: ev.durationMs,
+        });
+      } else if (ev.type === "agent_settled") {
+        const finalTxt = state.currentAssistantText;
+        state.currentAssistantEl = null;
+        state.currentAssistantText = "";
+        state.currentThoughtEl = null;
+        state.currentThoughtText = "";
         state.isStreaming = false;
+        state.activity = null;
         updateSendButton();
+        renderActivityBar();
+        if (finalTxt) verifyUnindexedMentionsInText(finalTxt);
+        refreshAllAssistantMarkdown();
         loadUsage();
       }
     });
@@ -1500,47 +3193,15 @@
       return String(n || 0);
     }
 
-    function fmtRemaining(ms) {
-      if (!ms || ms <= 0) return "--";
-      const totalMin = Math.ceil(ms / 60000);
-      const days = Math.floor(totalMin / 1440);
-      const hours = Math.floor((totalMin % 1440) / 60);
-      const mins = totalMin % 60;
-      if (days > 0) return `${days}d ${hours}h`;
-      if (hours > 0) return `${hours}h ${mins}m`;
-      return `${mins}m`;
-    }
-
     async function loadUsage() {
       try {
         const res = await fetch("/api/usage");
         if (!res.ok) return;
         const u = await res.json();
-        const setBar = (labelId, prefix, barId, txtId, info) => {
-          const pct = Number(info.percent || 0);
-          $(labelId).textContent = `${prefix} · ${fmtRemaining(info.resetInMs)}`;
-          $(txtId).innerHTML = `<strong>${pct}%</strong> · ${fmtTokens(info.tokens)}/${fmtTokens(info.limit)}`;
-          const bar = $(barId);
-          bar.style.width = `${Math.min(100, pct)}%`;
-          bar.className = "usage-fill" + (pct >= 90 ? " err" : pct >= 70 ? " warn" : "");
-        };
-        setBar("u5hLabel", "5H", "u5hBar", "u5hText", u.fiveHour);
-        setBar("u7dLabel", "7D", "u7dBar", "u7dText", u.weekly);
-        if ($("inp5hLimit")) $("inp5hLimit").value = u.fiveHour.limit;
-        if ($("inp7dLimit")) $("inp7dLimit").value = u.weekly.limit;
+        $("uTotalTokens").textContent = fmtTokens(u.totalTokens || 0);
+        $("uTotalDetail").textContent = `in ${fmtTokens(u.inputTokens || 0)} · out ${fmtTokens(u.outputTokens || 0)} · ${u.requests || 0} reqs`;
       } catch {}
     }
-
-    $("btnSaveLimits").onclick = async () => {
-      const fiveHourTokens = Number($("inp5hLimit").value);
-      const weeklyTokens = Number($("inp7dLimit").value);
-      await fetch("/api/usage/limits", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fiveHourTokens, weeklyTokens }),
-      });
-      await loadUsage();
-    };
 
     loadWorkspace();
     loadAuthStatus(true);

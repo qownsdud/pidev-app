@@ -35,7 +35,11 @@ if (-not (Get-Command serena -ErrorAction SilentlyContinue)) {
 Write-Host "[3/5] Running pidev setup..."
 node "$ScriptDir\src\cli.mjs" setup --central-serena
 
-Write-Host "[4/5] Building Windows desktop installer..."
+Write-Host "[4/6] Stopping any running pidev instance (preserving login, projects, chats, and attachments)..."
+Get-Process -Name "pidev*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
+
+Write-Host "[5/6] Building and installing Windows desktop app..."
 Push-Location $ScriptDir
 try {
   npm install --no-audit --no-fund
@@ -44,8 +48,19 @@ try {
   Pop-Location
 }
 
-Write-Host "[5/5] Running pidev doctor..."
+$NsisInstaller = Get-ChildItem -Path (Join-Path $ScriptDir "dist") -Filter "*Setup*.exe" -ErrorAction SilentlyContinue |
+  Sort-Object LastWriteTime -Descending |
+  Select-Object -First 1
+
+if ($NsisInstaller) {
+  Write-Host "Running Windows installer/updater: $($NsisInstaller.FullName)"
+  Start-Process -FilePath $NsisInstaller.FullName -Wait
+} else {
+  Write-Warning "Could not locate generated NSIS Setup .exe in $ScriptDir\dist\"
+}
+
+Write-Host "[6/6] Running pidev doctor..."
 node "$ScriptDir\src\cli.mjs" doctor --handshake
 
 Write-Host ""
-Write-Host "pidev Windows setup complete! Run the generated NSIS installer in $ScriptDir\dist\"
+Write-Host "pidev Windows installation/update complete!"

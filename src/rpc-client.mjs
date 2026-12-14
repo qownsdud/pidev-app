@@ -2,7 +2,15 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 
 export class PiRpcClient extends EventEmitter {
-  constructor({ cwd, provider, model, sessionDir, sessionId, noSession = false } = {}) {
+  constructor({
+    cwd,
+    provider,
+    model,
+    sessionDir,
+    sessionId,
+    noSession = false,
+    appendSystemPrompt = "",
+  } = {}) {
     super();
     this.cwd = cwd;
     this.provider = provider;
@@ -10,6 +18,7 @@ export class PiRpcClient extends EventEmitter {
     this.sessionDir = sessionDir;
     this.sessionId = sessionId;
     this.noSession = noSession;
+    this.appendSystemPrompt = appendSystemPrompt;
     this.proc = null;
     this.buf = "";
     this.reqCounter = 0;
@@ -27,6 +36,9 @@ export class PiRpcClient extends EventEmitter {
     }
     if (this.provider) args.push("--provider", this.provider);
     if (this.model) args.push("--model", this.model);
+    if (this.appendSystemPrompt) {
+      args.push("--append-system-prompt", this.appendSystemPrompt);
+    }
 
     this.proc = spawn("pi", args, {
       cwd: this.cwd,

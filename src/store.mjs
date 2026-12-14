@@ -28,6 +28,57 @@ export function getSessionsDir() {
   return dir;
 }
 
+export function getAttachmentsDir(conversationId = null) {
+  const { attachmentsDir } = getPaths();
+  const safeId = conversationId
+    ? String(conversationId).replace(/[^a-zA-Z0-9_-]/g, "_")
+    : "shared";
+  const dir = path.join(attachmentsDir, safeId);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function getAllowedRoots() {
+  const store = loadStore();
+  const paths = getPaths();
+  const roots = new Set();
+  const addRoot = (p) => {
+    if (!p) return;
+    try {
+      if (fs.existsSync(p)) roots.add(fs.realpathSync(p));
+    } catch {}
+  };
+  fs.mkdirSync(paths.emptyWorkspace, { recursive: true });
+  fs.mkdirSync(paths.attachmentsDir, { recursive: true });
+  addRoot(paths.emptyWorkspace);
+  addRoot(paths.attachmentsDir);
+  for (const proj of store.projects) addRoot(proj.path);
+  for (const conv of store.conversations) {
+    addRoot(conv.cwd);
+    if (conv.scopePath) {
+      try {
+        const st = fs.statSync(conv.scopePath);
+        addRoot(st.isDirectory() ? conv.scopePath : path.dirname(conv.scopePath));
+      } catch {}
+    }
+  }
+  return Array.from(roots);
+}
+
+export function assertAllowedRoot(rootDir) {
+  if (!rootDir || !fs.existsSync(rootDir)) {
+    throw new Error(`존재하지 않는 루트 경로입니다: ${rootDir}`);
+  }
+  const realTarget = fs.realpathSync(rootDir);
+  const allowed = getAllowedRoots();
+  for (const ar of allowed) {
+    if (realTarget === ar || realTarget.startsWith(ar + path.sep)) {
+      return realTarget;
+    }
+  }
+  throw new Error(`허용되지 않은 루트 경로입니다: ${rootDir}`);
+}
+
 export function loadStore() {
   const p = getStorePath();
   const defaultLimits = { fiveHourTokens: 2000000, weeklyTokens: 20000000 };
@@ -68,30 +119,20 @@ function walkJsonlFiles(dir, out = []) {
 }
 
 export function computeUsageSummary() {
-  const store = loadStore();
   const paths = getPaths();
-  const now = Date.now();
-  const cut5h = now - 5 * 3600 * 1000;
-  const cut7d = now - 7 * 86400 * 1000;
-
   const files = [
     ...walkJsonlFiles(getSessionsDir()),
     ...walkJsonlFiles(path.join(paths.piAgentDir, "sessions")),
   ];
 
   const seen = new Set();
-  const w5h = { tokens: 0, requests: 0, oldestTs: null };
-  const w7d = { tokens: 0, requests: 0, oldestTs: null };
+  let totalTokens = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let requests = 0;
 
   for (const file of files) {
-    let stat;
-    try {
-      stat = fs.statSync(file);
-    } catch {
-      continue;
-    }
-    if (stat.mtimeMs < cut7d) continue;
-
     let text;
     try {
       text = fs.readFileSync(file, "utf8");
@@ -109,48 +150,31 @@ export function computeUsageSummary() {
       const msg = rec.message || rec;
       const usage = msg?.usage || rec.usage;
       if (!usage) continue;
-      const total =
-        Number(usage.totalTokens) ||
-        (Number(usage.input || 0) + Number(usage.output || 0) + Number(usage.cacheRead || 0));
+      const inp = Number(usage.input || 0);
+      const out = Number(usage.output || 0);
+      const cacheR = Number(usage.cacheRead || 0);
+      const total = Number(usage.totalTokens) || inp + out + cacheR;
       if (!total) continue;
 
-      const tsRaw = rec.timestamp || msg.timestamp || stat.mtimeMs;
-      const ts = typeof tsRaw === "string" ? Date.parse(tsRaw) : Number(tsRaw);
-      if (!Number.isFinite(ts) || ts < cut7d) continue;
-
-      const dedupKey = rec.id || `${file}:${ts}:${total}`;
+      const tsRaw = rec.timestamp || msg.timestamp || 0;
+      const dedupKey = rec.id || `${file}:${tsRaw}:${total}`;
       if (seen.has(dedupKey)) continue;
       seen.add(dedupKey);
 
-      w7d.tokens += total;
-      w7d.requests += 1;
-      if (w7d.oldestTs === null || ts < w7d.oldestTs) w7d.oldestTs = ts;
-      if (ts >= cut5h) {
-        w5h.tokens += total;
-        w5h.requests += 1;
-        if (w5h.oldestTs === null || ts < w5h.oldestTs) w5h.oldestTs = ts;
-      }
+      totalTokens += total;
+      inputTokens += inp;
+      outputTokens += out;
+      cacheReadTokens += cacheR;
+      requests += 1;
     }
   }
 
-  const resetInMs5h = w5h.oldestTs ? Math.max(0, w5h.oldestTs + 5 * 3600 * 1000 - now) : 0;
-  const resetInMs7d = w7d.oldestTs ? Math.max(0, w7d.oldestTs + 7 * 86400 * 1000 - now) : 0;
-
   return {
-    fiveHour: {
-      tokens: w5h.tokens,
-      requests: w5h.requests,
-      limit: store.limits.fiveHourTokens,
-      percent: Math.min(100, Math.round((w5h.tokens / store.limits.fiveHourTokens) * 1000) / 10),
-      resetInMs: resetInMs5h,
-    },
-    weekly: {
-      tokens: w7d.tokens,
-      requests: w7d.requests,
-      limit: store.limits.weeklyTokens,
-      percent: Math.min(100, Math.round((w7d.tokens / store.limits.weeklyTokens) * 1000) / 10),
-      resetInMs: resetInMs7d,
-    },
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    requests,
     source: "local-sessions",
   };
 }
@@ -244,7 +268,11 @@ export function touchConversation(convId, { title } = {}) {
   const conv = store.conversations.find((c) => c.id === convId);
   if (!conv) return store;
   conv.updatedAt = Date.now();
-  if (title && (conv.title === "New Conversation" || conv.title === path.basename(conv.scopePath || ""))) {
+  if (
+    title &&
+    !conv.customTitle &&
+    (conv.title === "New Conversation" || conv.title === path.basename(conv.scopePath || ""))
+  ) {
     conv.title = title.slice(0, 48);
   }
   store.conversations.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -257,6 +285,61 @@ export function deleteConversation(convId) {
   store.conversations = store.conversations.filter((c) => c.id !== convId);
   saveStore(store);
   return store;
+}
+
+function updateSessionFileCwd(convId, newCwd) {
+  const dir = getSessionsDir();
+  if (!fs.existsSync(dir)) return false;
+  let updated = false;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!ent.isFile() || !ent.name.endsWith(".jsonl")) continue;
+    if (!ent.name.includes(convId)) continue;
+    const full = path.join(dir, ent.name);
+    try {
+      const content = fs.readFileSync(full, "utf8");
+      const nl = content.indexOf("\n");
+      const firstLine = nl === -1 ? content : content.slice(0, nl);
+      const rest = nl === -1 ? "" : content.slice(nl);
+      const hdr = JSON.parse(firstLine);
+      if (hdr && hdr.type === "session" && hdr.id === convId) {
+        hdr.cwd = newCwd;
+        fs.writeFileSync(full, JSON.stringify(hdr) + rest, "utf8");
+        updated = true;
+      }
+    } catch {}
+  }
+  return updated;
+}
+
+export function renameConversation(convId, title) {
+  const nextTitle = String(title || "").trim().slice(0, 120);
+  if (!nextTitle) throw new Error("대화 이름을 입력하세요.");
+  const store = loadStore();
+  const conv = store.conversations.find((c) => c.id === convId);
+  if (!conv) throw new Error("대화를 찾을 수 없습니다.");
+  conv.title = nextTitle;
+  conv.customTitle = true;
+  conv.updatedAt = Date.now();
+  saveStore(store);
+  return { conversation: conv, store };
+}
+
+export function moveConversation(convId, { projectId = null, scopePath = null } = {}) {
+  const { scopePath: resolvedScope, cwd, isFile } = resolveScope(projectId, scopePath);
+  const store = loadStore();
+  const conv = store.conversations.find((c) => c.id === convId);
+  if (!conv) throw new Error("대화를 찾을 수 없습니다.");
+  const prevCwd = conv.cwd;
+  conv.projectId = projectId || null;
+  conv.scopePath = resolvedScope;
+  conv.cwd = cwd;
+  conv.isFile = isFile;
+  conv.updatedAt = Date.now();
+  if (prevCwd !== cwd) {
+    updateSessionFileCwd(convId, cwd);
+  }
+  saveStore(store);
+  return { conversation: conv, store, cwdChanged: prevCwd !== cwd };
 }
 
 function assertInsideRoot(rootDir, targetRel) {
@@ -347,4 +430,190 @@ export function writeProjectFile(rootDir, relPath, content) {
     size: stat.size,
     lines: text.split("\n").length,
   };
+}
+
+export function indexWorkspaceFiles(rootDir, { maxDepth = 6, maxFiles = 3000 } = {}) {
+  const realRoot = fs.realpathSync(rootDir);
+  const files = [];
+  let truncated = false;
+
+  function walk(dir, depth) {
+    if (files.length >= maxFiles) {
+      truncated = true;
+      return;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const ent of entries) {
+      if (files.length >= maxFiles) {
+        truncated = true;
+        return;
+      }
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (IGNORED_DIRS.has(ent.name)) continue;
+        if (depth < maxDepth) walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        const rel = path.relative(realRoot, full).replace(/\\/g, "/");
+        files.push({
+          relPath: rel,
+          fullPath: full,
+          name: ent.name,
+        });
+      }
+    }
+  }
+
+  walk(realRoot, 0);
+  return { root: realRoot, files, truncated };
+}
+
+export function resolveCandidatePaths(
+  { projectRoot = null, cwd = null } = {},
+  candidates = []
+) {
+  const allowedRoots = getAllowedRoots();
+  const searchBases = [];
+  const pushBase = (p) => {
+    if (!p) return;
+    try {
+      if (fs.existsSync(p)) {
+        const rp = fs.realpathSync(p);
+        if (!searchBases.includes(rp)) searchBases.push(rp);
+      }
+    } catch {}
+  };
+  pushBase(projectRoot);
+  pushBase(cwd);
+
+  const isInsideAllowed = (fullPath) => {
+    for (const ar of allowedRoots) {
+      if (fullPath === ar || fullPath.startsWith(ar + path.sep)) return ar;
+    }
+    for (const sb of searchBases) {
+      if (fullPath === sb || fullPath.startsWith(sb + path.sep)) return sb;
+    }
+    return null;
+  };
+
+  const resolved = {};
+  for (const raw of candidates.slice(0, 120)) {
+    const cand = String(raw || "").trim();
+    if (!cand) continue;
+    const clean = cand.replace(/^["'`]+|["'`.,;:!?)]+$/g, "").replace(/#L\d+(?:-L?\d+)?$/i, "").replace(/:\d+(?::\d+)?$/, "");
+    if (!clean) continue;
+
+    const tryFull = (target, baseRoot) => {
+      try {
+        if (!fs.existsSync(target)) return null;
+        const realFull = fs.realpathSync(target);
+        const st = fs.statSync(realFull);
+        if (!st.isFile()) return null;
+        const matchedRoot = baseRoot && (realFull === baseRoot || realFull.startsWith(baseRoot + path.sep))
+          ? baseRoot
+          : isInsideAllowed(realFull);
+        if (!matchedRoot) return null;
+        const rel = path.relative(matchedRoot, realFull).replace(/\\/g, "/");
+        return { root: matchedRoot, relPath: rel, fullPath: realFull, name: path.basename(realFull) };
+      } catch {
+        return null;
+      }
+    };
+
+    let hit = null;
+    if (path.isAbsolute(clean)) {
+      hit = tryFull(clean, searchBases[0] || null);
+    } else {
+      for (const base of searchBases) {
+        hit = tryFull(path.resolve(base, clean), base);
+        if (hit) break;
+      }
+    }
+    if (hit) {
+      resolved[cand] = hit;
+    }
+  }
+  return resolved;
+}
+
+export function buildWorkspaceSystemPrompt({ projectId = null, scopePath = null, cwd = null, isFile = false } = {}) {
+  const store = loadStore();
+  const proj = projectId ? store.projects.find((p) => p.id === projectId) : null;
+
+  if (!proj || !cwd) {
+    return [
+      "[Workspace Context]",
+      `현재 대화는 특정 프로젝트 폴더에 속하지 않은 독립 대화(standalone)입니다.`,
+      `기본 작업 디렉토리(cwd): ${cwd || "isolated empty-workspace"}`,
+      `사용자가 파일을 첨부하거나 경로를 지정하면 해당 파일을 읽고 분석할 수 있습니다.`,
+    ].join("\n");
+  }
+
+  let realProjRoot = proj.path;
+  let realCwd = cwd;
+  try {
+    realProjRoot = fs.realpathSync(proj.path);
+  } catch {}
+  try {
+    realCwd = fs.realpathSync(cwd);
+  } catch {}
+
+  // Build shallow tree snapshot (depth <= 2, max 60 items) of realCwd
+  const treeLines = [];
+  const maxItems = 60;
+  function snap(dir, prefix, depth) {
+    if (treeLines.length >= maxItems) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const ent of entries) {
+      if (treeLines.length >= maxItems) {
+        treeLines.push(`${prefix}... (more items)`);
+        return;
+      }
+      if (ent.isDirectory() && IGNORED_DIRS.has(ent.name)) continue;
+      if (ent.isDirectory()) {
+        treeLines.push(`${prefix}${ent.name}/`);
+        if (depth < 1) {
+          snap(path.join(dir, ent.name), `${prefix}  `, depth + 1);
+        }
+      } else if (ent.isFile()) {
+        treeLines.push(`${prefix}${ent.name}`);
+      }
+    }
+  }
+  snap(realCwd, "  ", 0);
+
+  const lines = [
+    "[Active Workspace Context]",
+    `- 프로젝트 루트: ${realProjRoot} (${proj.name})`,
+    `- 현재 활성 워크스페이스 폴더(cwd): ${realCwd}`,
+  ];
+  if (isFile && scopePath) {
+    lines.push(`- 포커스 파일: ${scopePath}`);
+  }
+  lines.push(
+    `- 권한 및 역할: 당신은 현재 폴더(${realCwd})와 그 모든 하위 폴더·파일을 직접 탐색하고 읽고 생성·수정·실행할 수 있는 로컬 코딩 에이전트입니다.`,
+    `- 프로젝트 루트(${realProjRoot}) 내부의 상위/형제 폴더 파일도 필요 시 접근하여 작업할 수 있습니다.`,
+    `- 파일을 생성하거나 수정·참조할 때는 사용자가 클릭하여 뷰어로 바로 열 수 있도록 정확한 상대 경로(예: \`src/index.js\`) 또는 파일명을 명확히 언급하세요.`
+  );
+  if (treeLines.length > 0) {
+    lines.push(`- 현재 폴더(${realCwd}) 상위 구조 스냅샷:`, ...treeLines);
+  }
+  return lines.join("\n");
 }

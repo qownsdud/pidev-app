@@ -37,6 +37,15 @@ app.whenReady().then(async () => {
     return res.filePaths[0];
   });
 
+  ipcMain.handle("pick-files", async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      properties: ["openFile", "multiSelections"],
+      title: "첨부할 파일 선택",
+    });
+    if (res.canceled || !res.filePaths.length) return [];
+    return res.filePaths;
+  });
+
   ipcMain.handle("open-path", async (_, filePath) => {
     if (!filePath) return "empty path";
     return await shell.openPath(String(filePath));

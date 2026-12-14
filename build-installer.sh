@@ -71,8 +71,12 @@ ARCHIVE_LINE="$(awk '/^__PIDEV_ARCHIVE_BELOW__$/ {print NR + 1; exit 0;}' "$0")"
 tail -n +"$ARCHIVE_LINE" "$0" | tar -xz -C "$TARGET_PARENT"
 
 chmod +x "$TARGET_DIR/install.sh" "$TARGET_DIR/uninstall-desktop.sh"
-echo "[pidev-installer] Starting installation..."
-exec "$TARGET_DIR/install.sh"
+echo "[pidev-installer] Starting installation/update..."
+if [ "$PAUSE_ON_EXIT" -eq 1 ]; then
+  exec "$TARGET_DIR/install.sh" --pause
+else
+  exec "$TARGET_DIR/install.sh"
+fi
 exit 0
 __PIDEV_ARCHIVE_BELOW__
 HEADER

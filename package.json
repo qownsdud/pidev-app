@@ -15,7 +15,7 @@
   },
   "scripts": {
     "start": "node ./src/cli.mjs ui",
-    "desktop": "electron .",
+    "desktop": "electron --no-sandbox .",
     "doctor": "node ./src/cli.mjs doctor",
     "build:linux": "electron-builder --linux dir AppImage deb",
     "build:win": "electron-builder --win nsis",

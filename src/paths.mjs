@@ -37,6 +37,8 @@ export function getPaths() {
     : path.join(home, ".local", "bin");
   const openHarnessCfg = path.join(home, ".config", "open-harness");
   const openHarnessCache = path.join(home, ".cache", "open-harness");
+  const pidevDir = path.join(home, ".pidev");
+  const attachmentsDir = path.join(pidevDir, "attachments");
   const piAgentDir = path.join(home, ".pi", "agent");
   const serenaDir = path.join(home, ".serena");
 
@@ -45,6 +47,8 @@ export function getPaths() {
     localBin,
     openHarnessCfg,
     openHarnessCache,
+    pidevDir,
+    attachmentsDir,
     emptyWorkspace: path.join(openHarnessCache, "empty-workspace"),
     piAgentDir,
     piMcpJson: path.join(piAgentDir, "mcp.json"),
