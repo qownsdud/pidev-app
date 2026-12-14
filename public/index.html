@@ -258,12 +258,20 @@
     .msg-user-text::before { content: "> "; color: var(--muted); }
     .msg.assistant {
       color: #d4d4d8; padding: 4px 6px 6px 12px; border-left: 1px solid var(--border-strong);
+      display: flex; flex-direction: column;
     }
-    .msg-body { padding-right: 48px; min-width: 0; }
+    .msg-body { min-width: 0; }
     .msg-actions {
-      position: absolute; top: 4px; right: 6px; z-index: 5;
       display: flex; align-items: center; gap: 4px;
-      opacity: 0; transition: opacity 0.12s;
+      transition: opacity 0.12s;
+    }
+    .msg.user .msg-actions {
+      position: absolute; bottom: 5px; right: 6px; z-index: 5;
+      opacity: 0;
+    }
+    .msg.assistant .msg-actions {
+      order: 2; align-self: flex-end; margin-top: 6px;
+      opacity: 0.45;
     }
     .msg:hover .msg-actions,
     .msg:focus-within .msg-actions,
