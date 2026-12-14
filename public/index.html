@@ -210,10 +210,30 @@
     }
     .scope-tab-new:hover { color: var(--text-strong); border-color: var(--text); }
 
+    .chat-area {
+      position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column;
+    }
     .chat-scroll {
       flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px;
       font-size: 12.5px; line-height: 1.65;
     }
+    .scroll-bottom-btn {
+      position: absolute; right: 20px; bottom: 14px; z-index: 30;
+      display: none; align-items: center; gap: 6px;
+      padding: 5px 10px; border: 1px solid var(--border-strong);
+      background: rgba(14, 14, 17, 0.94); color: var(--text-strong);
+      font-family: var(--mono); font-size: 11px; cursor: pointer;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+    }
+    .scroll-bottom-btn.visible { display: inline-flex; }
+    .scroll-bottom-btn:hover { border-color: var(--text-strong); background: var(--bg-active); }
+    .scroll-bottom-btn.has-unread { border-color: #7dd3fc; color: #e0f2fe; }
+    .scroll-unread-dot {
+      width: 6px; height: 6px; border-radius: 50% !important; background: #38bdf8;
+      display: none; flex-shrink: 0;
+    }
+    .scroll-bottom-btn.has-unread .scroll-unread-dot { display: inline-block; }
+
     .empty-state {
       margin: auto; text-align: left; max-width: 480px; color: var(--muted);
       border: 1px solid var(--border); background: var(--bg-elev); padding: 18px 20px;
@@ -228,29 +248,128 @@
     .cli-btn.primary { background: var(--text-strong); color: var(--bg); border-color: var(--text-strong); font-weight: 600; }
     .cli-btn.primary:hover { opacity: 0.9; }
 
-    .msg { width: 100%; max-width: 1040px; margin: 0 auto; word-break: break-word; }
+    .msg { position: relative; width: 100%; max-width: 1040px; margin: 0 auto; word-break: break-word; }
     .msg.user {
       color: var(--text-strong); padding: 6px 10px;
       border-left: 2px solid var(--text-strong); background: var(--bg-elev);
-      white-space: pre-wrap;
     }
-    .msg.user::before { content: "> "; color: var(--muted); }
+    .msg-user-body { padding-right: 48px; }
+    .msg-user-text { white-space: pre-wrap; }
+    .msg-user-text::before { content: "> "; color: var(--muted); }
     .msg.assistant {
-      color: #d4d4d8; padding: 2px 4px 6px 12px; border-left: 1px solid var(--border-strong);
+      color: #d4d4d8; padding: 4px 6px 6px 12px; border-left: 1px solid var(--border-strong);
     }
-    .msg.assistant p { margin: 0 0 8px; }
-    .msg.assistant p:last-child { margin-bottom: 0; }
-    .msg.assistant pre {
-      background: var(--bg-elev); border: 1px solid var(--border);
+    .msg-body { padding-right: 48px; min-width: 0; }
+    .msg-actions {
+      position: absolute; top: 4px; right: 6px; z-index: 5;
+      display: flex; align-items: center; gap: 4px;
+      opacity: 0; transition: opacity 0.12s;
+    }
+    .msg:hover .msg-actions,
+    .msg:focus-within .msg-actions,
+    .msg-actions.copied { opacity: 1; }
+    .msg-copy-btn, .code-copy-btn {
+      border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--muted);
+      padding: 1px 6px; font-family: var(--mono); font-size: 10px; line-height: 1.4;
+      cursor: pointer; user-select: none;
+    }
+    .msg-copy-btn:hover, .code-copy-btn:hover {
+      border-color: var(--text-strong); color: var(--text-strong); background: var(--bg-active);
+    }
+    .msg-copy-btn.copied, .code-copy-btn.copied {
+      border-color: var(--ok); color: var(--ok);
+    }
+
+    /* Unified Markdown Typography (Chat + Right Markdown Viewer) */
+    .msg.assistant p, .vp-md p { margin: 0 0 8px; }
+    .msg.assistant p:last-child, .vp-md p:last-child { margin-bottom: 0; }
+    .msg.assistant h1, .vp-md h1 {
+      font-size: 16px; font-weight: 700; color: var(--text-strong);
+      margin: 14px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border-strong);
+    }
+    .msg.assistant h2, .vp-md h2 {
+      font-size: 14.5px; font-weight: 700; color: var(--text-strong);
+      margin: 13px 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--border);
+    }
+    .msg.assistant h3, .vp-md h3 {
+      font-size: 13.5px; font-weight: 600; color: var(--text-strong); margin: 11px 0 5px;
+    }
+    .msg.assistant h4, .msg.assistant h5, .msg.assistant h6,
+    .vp-md h4, .vp-md h5, .vp-md h6 {
+      font-size: 12.5px; font-weight: 600; color: var(--text-strong); margin: 9px 0 4px;
+    }
+    .msg.assistant h1:first-child, .msg.assistant h2:first-child, .msg.assistant h3:first-child,
+    .vp-md h1:first-child, .vp-md h2:first-child, .vp-md h3:first-child { margin-top: 0; }
+    .msg.assistant ul, .msg.assistant ol, .vp-md ul, .vp-md ol {
+      margin: 6px 0 8px; padding-left: 22px;
+    }
+    .msg.assistant li, .vp-md li { margin: 2px 0; }
+    .msg.assistant li > ul, .msg.assistant li > ol, .vp-md li > ul, .vp-md li > ol {
+      margin: 2px 0;
+    }
+    .msg.assistant li.task-item, .vp-md li.task-item { list-style: none; margin-left: -18px; }
+    .task-box {
+      display: inline-block; width: 13px; text-align: center; margin-right: 4px;
+      color: var(--muted); font-family: var(--mono);
+    }
+    .task-box.done { color: var(--ok); }
+    .msg.assistant blockquote, .vp-md blockquote {
+      margin: 8px 0; padding: 4px 12px;
+      border-left: 2px solid var(--border-strong); background: rgba(255, 255, 255, 0.02);
+      color: var(--muted);
+    }
+    .msg.assistant hr, .vp-md hr {
+      border: none; border-top: 1px solid var(--border-strong); margin: 12px 0;
+    }
+    .msg.assistant a, .vp-md a {
+      color: #7dd3fc; text-decoration: underline; text-underline-offset: 2px;
+    }
+    .msg.assistant a:hover, .vp-md a:hover { color: #e0f2fe; }
+    .msg.assistant strong, .vp-md strong { color: var(--text-strong); font-weight: 600; }
+    .msg.assistant em, .vp-md em { font-style: italic; color: #e4e4e7; }
+    .msg.assistant del, .vp-md del { color: var(--muted); text-decoration: line-through; }
+
+    .md-table-wrap {
+      width: 100%; overflow-x: auto; margin: 8px 0;
+      border: 1px solid var(--border); background: var(--bg-elev);
+    }
+    .md-table {
+      width: 100%; border-collapse: collapse; font-size: 12px; line-height: 1.5;
+    }
+    .md-table th, .md-table td {
+      padding: 6px 10px; border-bottom: 1px solid var(--border);
+      border-right: 1px solid var(--border); text-align: left; vertical-align: top;
+    }
+    .md-table th:last-child, .md-table td:last-child { border-right: none; }
+    .md-table tr:last-child td { border-bottom: none; }
+    .md-table th {
+      background: var(--bg-panel); color: var(--text-strong); font-weight: 600; white-space: nowrap;
+    }
+    .md-table tbody tr:hover { background: var(--bg-hover); }
+
+    .code-block {
+      margin: 8px 0; border: 1px solid var(--border); background: var(--bg-elev);
+      overflow: hidden;
+    }
+    .code-block-hdr {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 3px 8px 3px 10px; border-bottom: 1px solid var(--border);
+      background: var(--bg-panel); font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+    }
+    .code-lang { text-transform: lowercase; letter-spacing: 0.03em; }
+    .code-block pre {
+      margin: 0 !important; border: none !important; background: transparent !important;
       padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 12px;
-      color: var(--text); margin: 8px 0;
+      line-height: 1.55; color: var(--text);
     }
-    .msg.assistant code {
+    .code-block pre code {
+      background: transparent !important; color: inherit !important; padding: 0 !important;
+      white-space: pre;
+    }
+    .msg.assistant code, .vp-md code {
       font-family: var(--mono); font-size: 11.5px; background: var(--bg-active); color: var(--text-strong);
-      padding: 1px 4px; border-radius: 2px;
+      padding: 1px 4px;
     }
-    .msg.assistant pre code { background: transparent; color: inherit; padding: 0; }
-    .msg.assistant strong { color: var(--text-strong); }
     .msg.tool {
       font-size: 11.5px; color: var(--muted);
       padding: 2px 10px; border-left: 2px solid var(--subtle);
@@ -668,15 +787,21 @@
 
       <div class="scope-tabs" id="scopeTabs"></div>
 
-      <div class="chat-scroll" id="chatLog">
-        <div class="empty-state">
-          <h2>pidev // open-harness</h2>
-          <div>좌측 탐색기에서 폴더를 선택하면 해당 폴더(및 하위 폴더·파일)를 워크스페이스로 인식해 작업이 시작되며, 파일 클릭 시 우측 뷰어에서 열람됩니다.</div>
-          <div class="empty-actions">
-            <button class="cli-btn primary" id="btnEmptyAddProj">+ add project</button>
-            <button class="cli-btn" id="btnEmptyNewConv">+ standalone chat</button>
+      <div class="chat-area">
+        <div class="chat-scroll" id="chatLog">
+          <div class="empty-state">
+            <h2>pidev // open-harness</h2>
+            <div>좌측 탐색기에서 폴더를 선택하면 해당 폴더(및 하위 폴더·파일)를 워크스페이스로 인식해 작업이 시작되며, 파일 클릭 시 우측 뷰어에서 열람됩니다.</div>
+            <div class="empty-actions">
+              <button class="cli-btn primary" id="btnEmptyAddProj">+ add project</button>
+              <button class="cli-btn" id="btnEmptyNewConv">+ standalone chat</button>
+            </div>
           </div>
         </div>
+        <button type="button" class="scroll-bottom-btn" id="btnScrollBottom" title="최하단으로 이동">
+          <span class="scroll-unread-dot"></span>
+          <span id="scrollBottomLabel">↓ 최하단</span>
+        </button>
       </div>
 
       <div class="composer-wrap">
@@ -816,6 +941,8 @@
       },
       viewerState: null,
       models: [],
+      autoScroll: true,
+      hasUnreadBelow: false,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1084,57 +1211,419 @@
       return `<span class="${cls.join(" ")}" data-root="${escapeAttr(p.root)}" data-rel="${escapeAttr(p.relPath)}" data-full="${escapeAttr(p.fullPath)}"${lineAttr}${candsAttr} title="${escapeAttr(tip)}">${badge}<span>${displayLabel}</span></span>`;
     }
 
-    function renderMarkdown(text, { enableFileLinks = true } = {}) {
-      const blocks = [];
-      const pushToken = (html) => {
-        const idx = blocks.length;
-        blocks.push(html);
-        return `@@BLOCK_${idx}@@`;
+    // --- Clipboard Copy Helper ---
+    async function copyTextToClipboard(text, btnEl) {
+      const value = String(text ?? "");
+      let ok = false;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(value);
+          ok = true;
+        }
+      } catch {}
+      if (!ok) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = value;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          ta.style.pointerEvents = "none";
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand("copy");
+          ta.remove();
+        } catch {}
+      }
+      if (ok && btnEl) {
+        const orig = btnEl.dataset.origLabel || btnEl.textContent;
+        btnEl.dataset.origLabel = orig;
+        btnEl.textContent = "copied ✓";
+        btnEl.classList.add("copied");
+        const wrap = btnEl.closest(".msg-actions");
+        if (wrap) wrap.classList.add("copied");
+        clearTimeout(btnEl._copyTimer);
+        btnEl._copyTimer = setTimeout(() => {
+          btnEl.textContent = orig;
+          btnEl.classList.remove("copied");
+          if (wrap) wrap.classList.remove("copied");
+        }, 1500);
+      }
+      return ok;
+    }
+
+    // --- Smart Auto-Scroll & Jump-to-Bottom Button ---
+    function isChatNearBottom(threshold = 48) {
+      const log = $("chatLog");
+      if (!log) return true;
+      return log.scrollHeight - log.scrollTop - log.clientHeight <= threshold;
+    }
+
+    function updateScrollBottomBtn() {
+      const btn = $("btnScrollBottom");
+      const label = $("scrollBottomLabel");
+      const log = $("chatLog");
+      if (!btn || !log) return;
+      const canScroll = log.scrollHeight - log.clientHeight > 60;
+      const show = canScroll && !state.autoScroll;
+      btn.classList.toggle("visible", show);
+      btn.classList.toggle("has-unread", show && state.hasUnreadBelow);
+      if (label) {
+        label.textContent = state.hasUnreadBelow ? "↓ 새 메시지" : "↓ 최하단";
+      }
+    }
+
+    function scrollChatToBottom(force = false) {
+      const log = $("chatLog");
+      if (!log) return;
+      if (force) {
+        state.autoScroll = true;
+        state.hasUnreadBelow = false;
+        log.scrollTop = log.scrollHeight;
+        updateScrollBottomBtn();
+        return;
+      }
+      if (state.autoScroll) {
+        log.scrollTop = log.scrollHeight;
+        updateScrollBottomBtn();
+      } else {
+        state.hasUnreadBelow = true;
+        updateScrollBottomBtn();
+      }
+    }
+
+    // --- Structured Markdown Parser (Blocks + Inline + Copyable Code + File Highlights) ---
+    function splitTableRow(line) {
+      let s = String(line || "").trim();
+      if (s.startsWith("|")) s = s.slice(1);
+      if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+      const cells = [];
+      let cur = "";
+      for (let i = 0; i < s.length; i++) {
+        if (s[i] === "\\" && s[i + 1] === "|") {
+          cur += "|";
+          i++;
+        } else if (s[i] === "|") {
+          cells.push(cur.trim());
+          cur = "";
+        } else {
+          cur += s[i];
+        }
+      }
+      cells.push(cur.trim());
+      return cells;
+    }
+
+    function isTableDividerLine(line) {
+      const s = String(line || "").trim();
+      if (!s.includes("-") || !s.includes("|")) return false;
+      const cells = splitTableRow(s);
+      if (cells.length === 0) return false;
+      return cells.every((c) => /^:?-{3,}:?$/.test(c));
+    }
+
+    function parseTableAlignments(line) {
+      return splitTableRow(line).map((c) => {
+        const left = c.startsWith(":");
+        const right = c.endsWith(":");
+        if (left && right) return "center";
+        if (right) return "right";
+        return "left";
+      });
+    }
+
+    function renderCodeBlockHtml(lang, codeText) {
+      const label = (lang || "").trim() || "code";
+      return `<div class="code-block"><div class="code-block-hdr"><span class="code-lang">${escapeHtml(label)}</span><button type="button" class="code-copy-btn" title="코드 복사">copy</button></div><pre><code>${escapeHtml(codeText)}</code></pre></div>`;
+    }
+
+    function renderInlineMarkdown(rawText, { enableFileLinks = true } = {}) {
+      const tokens = [];
+      const pushTok = (html) => {
+        const idx = tokens.length;
+        tokens.push(html);
+        return `\u0000MDTOK${idx}\u0000`;
       };
 
-      let safe = escapeHtml(text || "");
+      let s = String(rawText || "");
 
-      // 1. Protect fenced code blocks
-      safe = safe.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
-        return pushToken(`<pre><code>${code}</code></pre>`);
-      });
-
-      // 2. Inline code `...` -> check if it references a file
-      safe = safe.replace(/`([^`\n]+)`/g, (_, inner) => {
+      // 1. Inline code spans (supports ``code with ` inside`` and `code`)
+      s = s.replace(/(`+)([^\n`]+?)\1/g, (full, _ticks, inner) => {
         const trimmed = inner.trim();
         if (enableFileLinks) {
           const hit = resolveFileMention(trimmed);
-          if (hit) return pushToken(buildFileRefHtml(inner, hit));
+          if (hit) return pushTok(buildFileRefHtml(escapeHtml(inner), hit));
         }
-        return pushToken(`<code>${inner}</code>`);
+        return pushTok(`<code>${escapeHtml(inner)}</code>`);
       });
 
-      // 3. Protect URLs from bare filename matching
-      safe = safe.replace(/\bhttps?:\/\/[^\s<)]+/g, (url) => pushToken(url));
+      // 2. Markdown links [label](url) — safe protocols only
+      s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (full, label, href) => {
+        const cleanHref = href.trim();
+        if (/^(?:https?:\/\/|mailto:)/i.test(cleanHref)) {
+          const innerLabel = renderInlineMarkdown(label, { enableFileLinks: false });
+          return pushTok(
+            `<a href="${escapeAttr(cleanHref)}" target="_blank" rel="noopener noreferrer">${innerLabel}</a>`
+          );
+        }
+        if (enableFileLinks) {
+          const hit = resolveFileMention(cleanHref);
+          if (hit) return pushTok(buildFileRefHtml(escapeHtml(label), hit));
+        }
+        return full;
+      });
 
-      // 4. Bare file paths / filenames in plain text (only verified against workspace index / touchedFiles)
+      // Escape remaining HTML safely
+      s = escapeHtml(s);
+
+      // 3. Bare http(s) URLs -> clickable links
+      s = s.replace(/\bhttps?:\/\/[^\s<)\]]+/g, (rawUrl) => {
+        let url = rawUrl;
+        let trail = "";
+        while (/[.,;:!?)]$/.test(url)) {
+          if (url.endsWith(")") && (url.match(/\(/g) || []).length >= (url.match(/\)/g) || []).length) {
+            break;
+          }
+          trail = url.slice(-1) + trail;
+          url = url.slice(0, -1);
+        }
+        return pushTok(`<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${url}</a>`) + trail;
+      });
+
+      // 4. Bare file paths / filenames verified against workspace index / touchedFiles
       if (enableFileLinks && (state.fileIndex.byRelPath.size > 0 || state.touchedFiles.size > 0)) {
-        const bareRe = /(^|[\s(["'‘“>])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w.-]+\.[a-zA-Z0-9]{1,10}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)(?=$|[\s)\]"'’”,.;:!?<])/gm;
-        safe = safe.replace(bareRe, (full, lead, candidate) => {
+        const bareRe =
+          /(^|[\s(["'‘“>])((?:\.{0,2}\/)?(?:[\w.-]+\/)*[\w.-]+\.[a-zA-Z0-9]{1,10}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)(?=$|[\s)\]"'’”,.;:!?<])/gm;
+        s = s.replace(bareRe, (full, lead, candidate) => {
           const hit = resolveFileMention(candidate);
           if (!hit) return full;
-          return lead + pushToken(buildFileRefHtml(candidate, hit));
+          return lead + pushTok(buildFileRefHtml(candidate, hit));
         });
       }
 
-      safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-      safe = safe.replace(/\n\n+/g, "</p><p>").replace(/\n/g, "<br/>");
-      safe = `<p>${safe}</p>`;
-      for (let i = 0; i < blocks.length; i++) {
-        safe = safe.replace(`@@BLOCK_${i}@@`, blocks[i]);
+      // 5. Emphasis & strikethrough
+      s = s.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<strong><em>$1</em></strong>");
+      s = s.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+      s = s.replace(/(^|[\s([{"'‘“>])__([^_\n]+?)__(?=$|[\s)\]}"'’”,.;:!?<])/g, "$1<strong>$2</strong>");
+      s = s.replace(/~~([^~\n]+?)~~/g, "<del>$1</del>");
+      s = s.replace(/(^|[\s([{"'‘“>])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?=$|[\s)\]}"'’”,.;:!?<])/g, "$1<em>$2</em>");
+
+      // Preserve soft line breaks inside paragraphs
+      s = s.replace(/\n/g, "<br/>");
+
+      // Restore protected tokens
+      s = s.replace(/\u0000MDTOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] ?? "");
+      return s;
+    }
+
+    function renderMarkdown(text, { enableFileLinks = true } = {}) {
+      const normalized = String(text || "").replace(/\r\n?/g, "\n");
+      const lines = normalized.split("\n");
+      const out = [];
+      let i = 0;
+
+      const isBlockStart = (idx) => {
+        const ln = lines[idx];
+        if (ln == null) return true;
+        if (!ln.trim()) return true;
+        if (/^ {0,3}(`{3,}|~{3,})/.test(ln)) return true;
+        if (/^ {0,3}#{1,6}\s+/.test(ln)) return true;
+        if (/^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(ln)) return true;
+        if (/^ {0,3}>\s?/.test(ln)) return true;
+        if (/^ {0,3}(?:[-*+]|\d+[.)])\s+/.test(ln)) return true;
+        if (ln.includes("|") && idx + 1 < lines.length && isTableDividerLine(lines[idx + 1])) return true;
+        return false;
+      };
+
+      while (i < lines.length) {
+        const line = lines[i];
+
+        // Blank line
+        if (!line.trim()) {
+          i++;
+          continue;
+        }
+
+        // 1. Fenced code block (supports ``` / ```` / ~~~ and streaming-unclosed fences)
+        const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
+        if (fenceMatch) {
+          const fenceChar = fenceMatch[1][0];
+          const fenceLen = fenceMatch[1].length;
+          const lang = (fenceMatch[2] || "").trim().split(/\s+/)[0] || "";
+          const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
+          const codeLines = [];
+          i++;
+          while (i < lines.length && !closeRe.test(lines[i])) {
+            codeLines.push(lines[i]);
+            i++;
+          }
+          if (i < lines.length && closeRe.test(lines[i])) i++;
+          out.push(renderCodeBlockHtml(lang, codeLines.join("\n")));
+          continue;
+        }
+
+        // 2. Horizontal rule
+        if (/^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+          out.push("<hr/>");
+          i++;
+          continue;
+        }
+
+        // 3. ATX Heading
+        const headMatch = line.match(/^ {0,3}(#{1,6})\s+(.*?)\s*#*$/);
+        if (headMatch) {
+          const lvl = headMatch[1].length;
+          out.push(`<h${lvl}>${renderInlineMarkdown(headMatch[2], { enableFileLinks })}</h${lvl}>`);
+          i++;
+          continue;
+        }
+
+        // 4. GFM Table
+        if (line.includes("|") && i + 1 < lines.length && isTableDividerLine(lines[i + 1])) {
+          const headers = splitTableRow(line);
+          const aligns = parseTableAlignments(lines[i + 1]);
+          i += 2;
+          const bodyRows = [];
+          while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+            if (/^ {0,3}(`{3,}|~{3,})/.test(lines[i])) break;
+            bodyRows.push(splitTableRow(lines[i]));
+            i++;
+          }
+          const ths = headers
+            .map((h, ci) => {
+              const al = aligns[ci] ? ` style="text-align:${aligns[ci]};"` : "";
+              return `<th${al}>${renderInlineMarkdown(h, { enableFileLinks })}</th>`;
+            })
+            .join("");
+          const trs = bodyRows
+            .map((row) => {
+              const colCount = Math.max(headers.length, row.length);
+              const tds = [];
+              for (let ci = 0; ci < colCount; ci++) {
+                const al = aligns[ci] ? ` style="text-align:${aligns[ci]};"` : "";
+                tds.push(`<td${al}>${renderInlineMarkdown(row[ci] ?? "", { enableFileLinks })}</td>`);
+              }
+              return `<tr>${tds.join("")}</tr>`;
+            })
+            .join("");
+          out.push(
+            `<div class="md-table-wrap"><table class="md-table"><thead><tr>${ths}</tr></thead>${
+              trs ? `<tbody>${trs}</tbody>` : ""
+            }</table></div>`
+          );
+          continue;
+        }
+
+        // 5. Blockquote (supports nested markdown)
+        if (/^ {0,3}>\s?/.test(line)) {
+          const qLines = [];
+          while (i < lines.length && /^ {0,3}>\s?/.test(lines[i])) {
+            qLines.push(lines[i].replace(/^ {0,3}>\s?/, ""));
+            i++;
+          }
+          out.push(`<blockquote>${renderMarkdown(qLines.join("\n"), { enableFileLinks })}</blockquote>`);
+          continue;
+        }
+
+        // 6. Ordered / Unordered / Task Lists (with indentation nesting)
+        const listStartMatch = line.match(/^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/);
+        if (listStartMatch) {
+          const stack = []; // { tag: "ul"|"ol", indent: number }
+          let listHtml = "";
+          const closeToIndent = (targetIndent, nextTag) => {
+            while (stack.length > 0 && stack[stack.length - 1].indent > targetIndent) {
+              listHtml += `</li></${stack.pop().tag}>`;
+            }
+            if (stack.length > 0 && stack[stack.length - 1].indent === targetIndent) {
+              if (nextTag && stack[stack.length - 1].tag !== nextTag) {
+                listHtml += `</li></${stack.pop().tag}>`;
+              } else if (nextTag) {
+                listHtml += `</li>`;
+              }
+            }
+          };
+
+          while (i < lines.length) {
+            const cur = lines[i];
+            if (!cur.trim()) {
+              // Peek if list continues immediately after a single blank line
+              if (i + 1 < lines.length && /^(\s*)(?:[-*+]|\d+[.)])\s+/.test(lines[i + 1])) {
+                i++;
+                continue;
+              }
+              break;
+            }
+            const lm = cur.match(/^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/);
+            if (lm) {
+              const indent = lm[1].replace(/\t/g, "  ").length;
+              const tag = lm[3] ? "ol" : "ul";
+              const startAttr = lm[3] && Number(lm[3]) !== 1 ? ` start="${Number(lm[3])}"` : "";
+              let itemText = lm[4];
+
+              // Collect indented continuation lines (non-block, non-list)
+              i++;
+              while (i < lines.length) {
+                const nxt = lines[i];
+                if (!nxt.trim()) break;
+                if (/^(\s*)(?:[-*+]|\d+[.)])\s+/.test(nxt)) break;
+                if (/^ {0,3}(`{3,}|~{3,}|#{1,6}\s+|>\s?|([-*_])(?:\s*\2){2,}\s*$)/.test(nxt)) break;
+                const nxtIndent = nxt.match(/^(\s*)/)[1].replace(/\t/g, "  ").length;
+                if (nxtIndent <= indent) break;
+                itemText += "\n" + nxt.trim();
+                i++;
+              }
+
+              if (stack.length === 0) {
+                listHtml += `<${tag}${startAttr}>`;
+                stack.push({ tag, indent });
+              } else if (indent > stack[stack.length - 1].indent) {
+                listHtml += `<${tag}${startAttr}>`;
+                stack.push({ tag, indent });
+              } else {
+                closeToIndent(indent, tag);
+                if (stack.length === 0 || stack[stack.length - 1].indent < indent) {
+                  listHtml += `<${tag}${startAttr}>`;
+                  stack.push({ tag, indent });
+                }
+              }
+
+              // GFM Task list checkbox
+              const taskMatch = itemText.match(/^\[([ xX])\]\s+(.*)$/s);
+              if (taskMatch) {
+                const done = taskMatch[1].toLowerCase() === "x";
+                listHtml += `<li class="task-item"><span class="task-box${done ? " done" : ""}">${done ? "[x]" : "[ ]"}</span>${renderInlineMarkdown(taskMatch[2], { enableFileLinks })}`;
+              } else {
+                listHtml += `<li>${renderInlineMarkdown(itemText, { enableFileLinks })}`;
+              }
+            } else {
+              break;
+            }
+          }
+          while (stack.length > 0) {
+            listHtml += `</li></${stack.pop().tag}>`;
+          }
+          out.push(listHtml);
+          continue;
+        }
+
+        // 7. Paragraph
+        const pLines = [line];
+        i++;
+        while (i < lines.length && !isBlockStart(i)) {
+          pLines.push(lines[i]);
+          i++;
+        }
+        out.push(`<p>${renderInlineMarkdown(pLines.join("\n"), { enableFileLinks })}</p>`);
       }
-      return safe;
+
+      return out.join("");
     }
 
     function refreshAllAssistantMarkdown() {
       const nodes = $("chatLog").querySelectorAll(".msg.assistant[data-raw-md]");
       for (const el of nodes) {
-        el.innerHTML = renderMarkdown(el.dataset.rawMd || "");
+        const body = el.querySelector(".msg-body") || el;
+        body.innerHTML = renderMarkdown(el.dataset.rawMd || "");
       }
     }
 
@@ -1533,7 +2022,7 @@
       return wrap;
     }
 
-    function appendMsg(cls, content, isMarkdown = false, attachments = []) {
+    function appendMsg(cls, content, isMarkdown = false, attachments = [], { forceScroll = false } = {}) {
       const log = $("chatLog");
       const empty = log.querySelector(".empty-state");
       if (empty) empty.remove();
@@ -1547,21 +2036,39 @@
           finalAtts = parsed.attachments;
           finalText = parsed.cleanText;
         }
+        div.dataset.rawText = finalText || "";
         for (const a of finalAtts) registerFileInIndex(a, a.root);
+        const actions = document.createElement("div");
+        actions.className = "msg-actions";
+        actions.innerHTML = `<button type="button" class="msg-copy-btn" title="메시지 복사">copy</button>`;
+        div.appendChild(actions);
+
+        const bodyWrap = document.createElement("div");
+        bodyWrap.className = "msg-user-body";
         if (finalAtts.length > 0) {
-          div.appendChild(buildAttachmentChipsEl(finalAtts));
+          bodyWrap.appendChild(buildAttachmentChipsEl(finalAtts));
         }
-        const txtSpan = document.createElement("span");
-        txtSpan.textContent = finalText;
-        div.appendChild(txtSpan);
+        const txtDiv = document.createElement("div");
+        txtDiv.className = "msg-user-text";
+        txtDiv.textContent = finalText;
+        bodyWrap.appendChild(txtDiv);
+        div.appendChild(bodyWrap);
       } else if (isMarkdown) {
         div.dataset.rawMd = content;
-        div.innerHTML = renderMarkdown(content);
+        const actions = document.createElement("div");
+        actions.className = "msg-actions";
+        actions.innerHTML = `<button type="button" class="msg-copy-btn" title="메시지 원문 복사">copy</button>`;
+        div.appendChild(actions);
+
+        const bodyDiv = document.createElement("div");
+        bodyDiv.className = "msg-body";
+        bodyDiv.innerHTML = renderMarkdown(content);
+        div.appendChild(bodyDiv);
       } else {
         div.textContent = content;
       }
       log.appendChild(div);
-      log.scrollTop = log.scrollHeight;
+      scrollChatToBottom(forceScroll);
       return div;
     }
 
@@ -1585,7 +2092,7 @@
         card.querySelector(".thought-chev").textContent = card.classList.contains("open") ? "▾" : "▸";
       };
       log.appendChild(card);
-      log.scrollTop = log.scrollHeight;
+      scrollChatToBottom(false);
       return card;
     }
 
@@ -1681,7 +2188,7 @@
         parts.push("output:\n" + outputText.slice(0, 3000));
       }
       bodyEl.textContent = parts.join("\n\n") || "(no details)";
-      log.scrollTop = log.scrollHeight;
+      scrollChatToBottom(false);
       return card;
     }
 
@@ -1692,6 +2199,9 @@
       state.currentThoughtEl = null;
       state.currentThoughtText = "";
       state.toolCards.clear();
+      state.autoScroll = true;
+      state.hasUnreadBelow = false;
+      updateScrollBottomBtn();
     }
 
     function setComposerEnabled(enabled) {
@@ -2572,6 +3082,7 @@
       renderQueueBar();
       renderSidebar();
       renderScopeTabs();
+      scrollChatToBottom(true);
       $("promptInput").focus();
     }
 
@@ -2748,7 +3259,7 @@
         return;
       }
 
-      appendMsg("user", msg, false, attachments);
+      appendMsg("user", msg, false, attachments, { forceScroll: true });
       state.currentAssistantEl = null;
       state.currentAssistantText = "";
       state.currentThoughtEl = null;
@@ -2971,6 +3482,49 @@
     $("chatLog").addEventListener("click", handleFileRefClick);
     $("vpBody").addEventListener("click", handleFileRefClick);
 
+    // Delegated click handler for code copy & message copy buttons
+    document.addEventListener("click", (e) => {
+      const codeBtn = e.target.closest(".code-copy-btn");
+      if (codeBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const codeEl = codeBtn.closest(".code-block")?.querySelector("pre code");
+        if (codeEl) copyTextToClipboard(codeEl.textContent || "", codeBtn);
+        return;
+      }
+      const msgBtn = e.target.closest(".msg-copy-btn");
+      if (msgBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const msgEl = msgBtn.closest(".msg");
+        if (!msgEl) return;
+        const text =
+          msgEl.classList.contains("assistant")
+            ? msgEl.dataset.rawMd || msgEl.querySelector(".msg-body")?.innerText || ""
+            : msgEl.dataset.rawText ?? msgEl.querySelector(".msg-user-text")?.textContent ?? "";
+        copyTextToClipboard(text, msgBtn);
+      }
+    });
+
+    // Smart scroll tracking & floating jump-to-bottom button
+    $("chatLog").addEventListener(
+      "scroll",
+      () => {
+        const near = isChatNearBottom(48);
+        state.autoScroll = near;
+        if (near) state.hasUnreadBelow = false;
+        updateScrollBottomBtn();
+      },
+      { passive: true }
+    );
+    $("btnScrollBottom").onclick = () => {
+      state.autoScroll = true;
+      state.hasUnreadBelow = false;
+      updateScrollBottomBtn();
+      const log = $("chatLog");
+      log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
+    };
+
     $("modelSelect").onchange = async (e) => {
       const val = e.target.value;
       if (!val.includes("::")) return;
@@ -3073,7 +3627,7 @@
     es.addEventListener("queue_dispatched", (e) => {
       const d = JSON.parse(e.data);
       if (d.conversationId === state.activeConversationId && d.item) {
-        appendMsg("user", d.item.message || "", false, d.item.attachments || []);
+        appendMsg("user", d.item.message || "", false, d.item.attachments || [], { forceScroll: true });
         state.currentAssistantEl = null;
         state.currentAssistantText = "";
         state.currentThoughtEl = null;
@@ -3110,7 +3664,7 @@
             bodyEl.textContent = state.currentThoughtText;
             bodyEl.scrollTop = bodyEl.scrollHeight;
           }
-          $("chatLog").scrollTop = $("chatLog").scrollHeight;
+          scrollChatToBottom(false);
         } else if (ae.type === "thinking_end") {
           if (state.currentThoughtEl) {
             const sec = Math.max(0.1, (Date.now() - (state.currentThoughtStart || Date.now())) / 1000);
@@ -3128,8 +3682,9 @@
           }
           state.currentAssistantText += ae.delta || "";
           state.currentAssistantEl.dataset.rawMd = state.currentAssistantText;
-          state.currentAssistantEl.innerHTML = renderMarkdown(state.currentAssistantText);
-          $("chatLog").scrollTop = $("chatLog").scrollHeight;
+          const bodyEl = state.currentAssistantEl.querySelector(".msg-body") || state.currentAssistantEl;
+          bodyEl.innerHTML = renderMarkdown(state.currentAssistantText);
+          scrollChatToBottom(false);
         }
       } else if (ev.type === "tool_execution_start") {
         // Close current assistant text stream block so post-tool text creates a fresh block below the tool card
