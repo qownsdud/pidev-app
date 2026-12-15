@@ -51,19 +51,57 @@ app.whenReady().then(async () => {
     return await shell.openPath(String(filePath));
   });
 
+  ipcMain.handle("open-external", async (_, rawUrl) => {
+    const u = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(u)) return "invalid url";
+    await shell.openExternal(u);
+    return "";
+  });
+
   mainWindow = new BrowserWindow({
-    width: 1180,
-    height: 800,
+    width: 1240,
+    height: 820,
     minWidth: 880,
     minHeight: 600,
     title: "pidev",
     icon: path.join(__dirname, "..", "assets", "icon.png"),
-    backgroundColor: "#09090b",
+    backgroundColor: "#0b0d12",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  // Allow websites to preview inside the right viewer iframe by stripping framing restrictions on subFrames only
+  mainWindow.webContents.session.webRequest.onHeadersReceived(
+    { urls: ["http://*/*", "https://*/*"] },
+    (details, callback) => {
+      if (details.resourceType !== "subFrame") {
+        callback({ responseHeaders: details.responseHeaders });
+        return;
+      }
+      const headers = { ...(details.responseHeaders || {}) };
+      for (const key of Object.keys(headers)) {
+        const lower = key.toLowerCase();
+        if (lower === "x-frame-options" || lower === "frame-options") {
+          delete headers[key];
+        } else if (lower === "content-security-policy") {
+          headers[key] = headers[key].map((val) =>
+            String(val).replace(/frame-ancestors[^;]*(;|$)/gi, "")
+          );
+        }
+      }
+      callback({ responseHeaders: headers });
+    }
+  );
+
+  // Open popups / target=_blank links in the OS default browser instead of spawning Electron windows
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: "deny" };
   });
 
   mainWindow.setMenuBarVisibility(false);
