@@ -65,7 +65,7 @@ app.whenReady().then(async () => {
     minHeight: 600,
     title: "pidev",
     icon: path.join(__dirname, "..", "assets", "icon.png"),
-    backgroundColor: "#0b0d12",
+    backgroundColor: "#f8f9fc",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
