@@ -237,16 +237,40 @@
     }
     .scope-tabs.visible { display: flex; }
     .scope-tab {
+      position: relative;
       display: inline-flex; align-items: center; gap: 5px;
-      padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border-strong);
-      background: var(--bg-panel); color: var(--text); font-size: 11.5px; cursor: pointer;
-      max-width: 260px; white-space: nowrap; transition: background 0.14s, border-color 0.14s, color 0.14s;
+      padding: 3px 11px; border-radius: 999px; border: 1px solid var(--border-strong);
+      background: var(--bg-panel); color: var(--text); font-size: 11.5px; cursor: grab;
+      max-width: 260px; white-space: nowrap;
+      transition: background 0.14s, border-color 0.14s, color 0.14s, opacity 0.12s, margin 0.12s;
     }
+    .scope-tab:active { cursor: grabbing; }
     .scope-tab:hover { color: var(--text-strong); border-color: #a5b4fc; background: #fff; }
     .scope-tab.active {
       color: #3730a3; border-color: #818cf8;
       background: var(--accent-soft); box-shadow: var(--shadow-xs);
     }
+    .scope-tab.dragging {
+      opacity: 0.35;
+      border-style: dashed;
+      border-color: var(--accent);
+    }
+    .scope-tab.drop-before { margin-left: 10px; }
+    .scope-tab.drop-after { margin-right: 10px; }
+    .scope-tab.drop-before::before,
+    .scope-tab.drop-after::after {
+      content: "";
+      position: absolute;
+      top: -3px;
+      bottom: -3px;
+      width: 3px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #6366f1, #ec4899);
+      box-shadow: 0 0 8px rgba(99, 102, 241, 0.75);
+      pointer-events: none;
+    }
+    .scope-tab.drop-before::before { left: -9px; }
+    .scope-tab.drop-after::after { right: -9px; }
     .scope-tab-title { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
     .scope-tab-act, .scope-tab-x {
       border: none; background: rgba(15, 23, 42, 0.06); color: var(--text); cursor: pointer;
@@ -1148,6 +1172,8 @@
       queue: [],
       pendingAttachments: [],
       editingConvId: null,
+      draggingTabConvId: null,
+      tabDropInfo: null,
       currentAssistantEl: null,
       currentAssistantText: "",
       currentThoughtEl: null,
@@ -3137,6 +3163,77 @@
       menu.classList.add("open");
     }
 
+    function clearTabDropIndicators() {
+      const bar = $("scopeTabs");
+      if (!bar) return;
+      for (const el of bar.querySelectorAll(".scope-tab.drop-before, .scope-tab.drop-after")) {
+        el.classList.remove("drop-before", "drop-after");
+      }
+      state.tabDropInfo = null;
+    }
+
+    async function commitScopeTabReorder(draggedId, targetId, position) {
+      if (!draggedId || !state.activeProjectId || !state.activeScopePath) return;
+      const list = getOrderedScopeConversations(state.activeProjectId, state.activeScopePath);
+      const ids = list.map((c) => c.id);
+      const fromIdx = ids.indexOf(draggedId);
+      if (fromIdx === -1) return;
+
+      const without = ids.filter((id) => id !== draggedId);
+      let insertIdx = without.length;
+      if (targetId && targetId !== draggedId) {
+        const tIdx = without.indexOf(targetId);
+        if (tIdx !== -1) {
+          insertIdx = position === "before" ? tIdx : tIdx + 1;
+        }
+      }
+      without.splice(insertIdx, 0, draggedId);
+
+      // No actual change
+      if (without.every((id, idx) => id === ids[idx])) return;
+
+      // Optimistic local update
+      without.forEach((id, idx) => {
+        const c = state.conversations.find((x) => x.id === id);
+        if (c) c.tabOrder = idx;
+      });
+      renderScopeTabs();
+
+      try {
+        const res = await fetch("/api/conversations/reorder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId: state.activeProjectId,
+            scopePath: state.activeScopePath,
+            orderedIds: without,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.conversations)) {
+            state.conversations = data.conversations;
+            renderScopeTabs();
+          }
+        }
+      } catch {}
+    }
+
+    function getOrderedScopeConversations(projectId, scopePath) {
+      const list = state.conversations.filter(
+        (c) => c.projectId === projectId && (c.scopePath || c.cwd) === scopePath
+      );
+      return list
+        .map((c, idx) => ({ c, idx }))
+        .sort((a, b) => {
+          const oa = typeof a.c.tabOrder === "number" ? a.c.tabOrder : Number.MAX_SAFE_INTEGER;
+          const ob = typeof b.c.tabOrder === "number" ? b.c.tabOrder : Number.MAX_SAFE_INTEGER;
+          if (oa !== ob) return oa - ob;
+          return a.idx - b.idx;
+        })
+        .map((x) => x.c);
+    }
+
     function renderScopeTabs() {
       const bar = $("scopeTabs");
       if (!state.activeProjectId || !state.activeScopePath) {
@@ -3144,21 +3241,74 @@
         bar.innerHTML = "";
         return;
       }
-      const list = state.conversations.filter(
-        (c) => c.projectId === state.activeProjectId && (c.scopePath || c.cwd) === state.activeScopePath
-      );
+      const list = getOrderedScopeConversations(state.activeProjectId, state.activeScopePath);
       bar.classList.add("visible");
       bar.innerHTML = "";
+
+      if (!bar.dataset.reorderBound) {
+        bar.dataset.reorderBound = "1";
+        bar.addEventListener("dragover", (e) => {
+          if (!state.draggingTabConvId) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          // If hovering over empty space to the right of tabs or over "+ new", preview dropping at the end
+          if (!e.target.closest(".scope-tab")) {
+            const tabs = Array.from(bar.querySelectorAll(".scope-tab"));
+            const lastTab = tabs[tabs.length - 1];
+            clearTabDropIndicators();
+            if (lastTab && lastTab.dataset.convId !== state.draggingTabConvId) {
+              lastTab.classList.add("drop-after");
+              state.tabDropInfo = { targetId: lastTab.dataset.convId, position: "after" };
+            }
+          }
+        });
+        bar.addEventListener("dragleave", (e) => {
+          if (!bar.contains(e.relatedTarget)) {
+            clearTabDropIndicators();
+          }
+        });
+        bar.addEventListener("drop", async (e) => {
+          const draggedId = state.draggingTabConvId || e.dataTransfer?.getData("text/pidev-conv-id");
+          if (!draggedId || !state.draggingTabConvId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const dropInfo = state.tabDropInfo;
+          clearTabDropIndicators();
+          state.draggingTabConvId = null;
+          if (dropInfo) {
+            await commitScopeTabReorder(draggedId, dropInfo.targetId, dropInfo.position);
+          }
+        });
+      }
 
       for (const c of list) {
         const tab = document.createElement("div");
         const isRunning = state.runningConvs.has(c.id);
         const runAct = state.runningActivities[c.id];
         tab.className = "scope-tab" + (c.id === state.activeConversationId ? " active" : "");
+        tab.dataset.convId = c.id;
         tab.draggable = state.editingConvId !== c.id;
         tab.addEventListener("dragstart", (e) => {
+          state.draggingTabConvId = c.id;
           e.dataTransfer.setData("text/pidev-conv-id", c.id);
           e.dataTransfer.effectAllowed = "move";
+          setTimeout(() => tab.classList.add("dragging"), 0);
+        });
+        tab.addEventListener("dragend", () => {
+          tab.classList.remove("dragging");
+          clearTabDropIndicators();
+          state.draggingTabConvId = null;
+        });
+        tab.addEventListener("dragover", (e) => {
+          if (!state.draggingTabConvId || state.draggingTabConvId === c.id) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          const rect = tab.getBoundingClientRect();
+          const position = e.clientX < rect.left + rect.width / 2 ? "before" : "after";
+          clearTabDropIndicators();
+          tab.classList.add(position === "before" ? "drop-before" : "drop-after");
+          state.tabDropInfo = { targetId: c.id, position };
         });
 
         if (state.editingConvId === c.id) {
@@ -3200,7 +3350,7 @@
 
         tab.innerHTML = `
           ${isRunning ? `<span class="conv-run-dot" title="${escapeAttr(runAct?.detail || "실행 중")}"></span>` : ""}
-          <span class="scope-tab-title" title="${escapeHtml(c.title)} (우클릭: 이름 변경·이동·삭제)">${escapeHtml(c.title)}</span>
+          <span class="scope-tab-title" title="${escapeHtml(c.title)} (드래그: 순서 변경·폴더 이동, 우클릭: 메뉴)">${escapeHtml(c.title)}</span>
         `;
         tab.oncontextmenu = (e) => {
           e.preventDefault();

@@ -238,6 +238,17 @@ export function resolveScope(projectId, scopePath) {
   return { project: proj, scopePath: target, cwd, isFile };
 }
 
+function getNextTabOrder(conversations, projectId, scopePath) {
+  let maxOrder = -1;
+  for (const c of conversations) {
+    if ((c.projectId || null) === (projectId || null) && (c.scopePath || c.cwd) === scopePath) {
+      const ord = typeof c.tabOrder === "number" ? c.tabOrder : maxOrder + 1;
+      if (ord > maxOrder) maxOrder = ord;
+    }
+  }
+  return maxOrder + 1;
+}
+
 export function createConversation({ projectId = null, scopePath = null, title } = {}) {
   const { scopePath: resolvedScope, cwd, isFile } = resolveScope(projectId, scopePath);
   const store = loadStore();
@@ -257,6 +268,7 @@ export function createConversation({ projectId = null, scopePath = null, title }
     isFile,
     title: defaultTitle,
     customTitle: Boolean(trimmedTitle),
+    tabOrder: projectId ? getNextTabOrder(store.conversations, projectId, resolvedScope) : undefined,
     createdAt: now,
     updatedAt: now,
   };
@@ -336,12 +348,41 @@ export function moveConversation(convId, { projectId = null, scopePath = null } 
   conv.scopePath = resolvedScope;
   conv.cwd = cwd;
   conv.isFile = isFile;
+  conv.tabOrder = projectId
+    ? getNextTabOrder(
+        store.conversations.filter((c) => c.id !== convId),
+        projectId,
+        resolvedScope
+      )
+    : undefined;
   conv.updatedAt = Date.now();
   if (prevCwd !== cwd) {
     updateSessionFileCwd(convId, cwd);
   }
   saveStore(store);
   return { conversation: conv, store, cwdChanged: prevCwd !== cwd };
+}
+
+export function reorderScopeConversations({ projectId = null, scopePath = null, orderedIds = [] } = {}) {
+  if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+    return loadStore();
+  }
+  const store = loadStore();
+  const orderMap = new Map();
+  orderedIds.forEach((id, idx) => orderMap.set(String(id), idx));
+
+  let nextTail = orderedIds.length;
+  for (const c of store.conversations) {
+    if ((c.projectId || null) === (projectId || null) && (c.scopePath || c.cwd) === scopePath) {
+      if (orderMap.has(c.id)) {
+        c.tabOrder = orderMap.get(c.id);
+      } else {
+        c.tabOrder = nextTail++;
+      }
+    }
+  }
+  saveStore(store);
+  return store;
 }
 
 function assertInsideRoot(rootDir, targetRel) {

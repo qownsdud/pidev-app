@@ -21,6 +21,7 @@ import {
   touchConversation,
   renameConversation,
   moveConversation,
+  reorderScopeConversations,
   deleteConversation,
   getSessionsDir,
   assertAllowedRoot,
@@ -910,6 +911,22 @@ export function startUiServer({ port = 3742 } = {}) {
           ...store,
           ...(session || {}),
         });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/conversations/reorder") {
+      try {
+        const body = await readBody(req);
+        const store = reorderScopeConversations({
+          projectId: body.projectId || null,
+          scopePath: body.scopePath || null,
+          orderedIds: Array.isArray(body.orderedIds) ? body.orderedIds : [],
+        });
+        broadcast("workspace", store);
+        sendJson(res, 200, { ok: true, ...store });
       } catch (e) {
         sendJson(res, 400, { error: e.message });
       }
