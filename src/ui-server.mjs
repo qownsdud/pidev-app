@@ -1,6 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { runDoctor } from "./doctor.mjs";
 import { runSetup } from "./setup.mjs";
@@ -142,12 +143,19 @@ function readRawBuffer(req, maxBytes = 52 * 1024 * 1024) {
   });
 }
 
-const PUBLIC_HTML_PATH = path.join(
-  path.dirname(new URL(import.meta.url).pathname),
+const PUBLIC_DIR = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
   "..",
-  "public",
-  "index.html"
+  "public"
 );
+const PUBLIC_HTML_PATH = path.join(PUBLIC_DIR, "index.html");
+const PUBLIC_FONTS_DIR = path.join(PUBLIC_DIR, "fonts");
+const FONT_MIME_BY_EXT = {
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+};
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -755,6 +763,24 @@ export function startUiServer({ port = 3742 } = {}) {
     if (req.method === "GET" && pathname === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(fs.readFileSync(PUBLIC_HTML_PATH, "utf8"));
+      return;
+    }
+
+    if (req.method === "GET" && pathname.startsWith("/fonts/")) {
+      const fileName = path.basename(decodeURIComponent(pathname.slice("/fonts/".length)));
+      const ext = path.extname(fileName).toLowerCase();
+      const mime = FONT_MIME_BY_EXT[ext];
+      const fontPath = path.join(PUBLIC_FONTS_DIR, fileName);
+      if (mime && fs.existsSync(fontPath) && fs.statSync(fontPath).isFile()) {
+        res.writeHead(200, {
+          "Content-Type": mime,
+          "Cache-Control": "public, max-age=31536000, immutable",
+        });
+        fs.createReadStream(fontPath).pipe(res);
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Font not found");
       return;
     }
 
