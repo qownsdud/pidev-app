@@ -104,7 +104,7 @@ NEED_BUILD=0
 if [ ! -x "$SRC_APP/pidev-desktop" ]; then
   NEED_BUILD=1
 elif [ -f "$SRC_APP/resources/app.asar" ]; then
-  if find "$SCRIPT_DIR/src" "$SCRIPT_DIR/public" "$SCRIPT_DIR/electron" "$SCRIPT_DIR/package.json" \
+  if find "$SCRIPT_DIR/src" "$SCRIPT_DIR/public" "$SCRIPT_DIR/electron" "$SCRIPT_DIR/assets" "$SCRIPT_DIR/package.json" \
       -type f -newer "$SRC_APP/resources/app.asar" 2>/dev/null | grep -q .; then
     NEED_BUILD=1
   fi
@@ -150,18 +150,22 @@ chmod +x "$BIN_LINK"
 
 DESKTOP_DIR_TMP="$(mktemp -d /tmp/pidev-desktop.XXXXXX)"
 DESKTOP_TMP="$DESKTOP_DIR_TMP/pidev.desktop"
-ICON_NAME="utilities-terminal"
+ICON_VALUE="utilities-terminal"
 if [ -f "$SCRIPT_DIR/assets/icon.svg" ]; then
   ICON_DIR="$REAL_HOME/.local/share/icons/hicolor/scalable/apps"
   mkdir -p "$ICON_DIR"
   cp -a "$SCRIPT_DIR/assets/icon.svg" "$ICON_DIR/pidev.svg"
-  ICON_NAME="pidev"
+  ICON_VALUE="pidev"
 fi
 if [ -f "$SCRIPT_DIR/assets/icon.png" ]; then
   ICON_PNG_DIR="$REAL_HOME/.local/share/icons/hicolor/512x512/apps"
   mkdir -p "$ICON_PNG_DIR"
   cp -a "$SCRIPT_DIR/assets/icon.png" "$ICON_PNG_DIR/pidev.png"
-  ICON_NAME="pidev"
+  # Copy with content-hash filename inside INSTALL_DIR so GNOME/Ubuntu Dock busts its icon cache immediately
+  ICON_HASH="$(sha256sum "$SCRIPT_DIR/assets/icon.png" | cut -c1-8)"
+  rm -f "$INSTALL_DIR"/pidev-icon*.png
+  cp -a "$SCRIPT_DIR/assets/icon.png" "$INSTALL_DIR/pidev-icon-${ICON_HASH}.png"
+  ICON_VALUE="$INSTALL_DIR/pidev-icon-${ICON_HASH}.png"
 fi
 gtk-update-icon-cache -f -t "$REAL_HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 cat > "$DESKTOP_TMP" <<EOF
@@ -170,7 +174,7 @@ Type=Application
 Name=pidev
 Comment=Open Harness Desktop Console (Pi + Serena + RTK + context-mode)
 Exec=$BIN_LINK
-Icon=$ICON_NAME
+Icon=$ICON_VALUE
 StartupWMClass=pidev
 Terminal=false
 Categories=Development;IDE;
@@ -178,6 +182,7 @@ StartupNotify=true
 EOF
 rm -f "$APPS_DIR"/pidev.*.desktop
 desktop-file-install --dir="$APPS_DIR" "$DESKTOP_TMP"
+touch "$APPS_DIR/pidev.desktop"
 rm -rf "$DESKTOP_DIR_TMP"
 update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 
