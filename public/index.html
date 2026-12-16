@@ -328,7 +328,33 @@
       border-radius: var(--radius-lg); box-shadow: var(--shadow-md);
     }
     .empty-state h2 { color: var(--text-strong); font-family: var(--mono); font-size: 15px; font-weight: 700; margin: 0 0 8px; }
-    .empty-actions { display: flex; gap: 10px; margin-top: 18px; }
+    .empty-actions { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+    .scope-hub-path {
+      font-family: var(--mono); font-size: 11px; color: var(--muted);
+      background: var(--bg-panel); border: 1px solid var(--border);
+      padding: 4px 9px; border-radius: 7px; margin-bottom: 12px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .scope-hub-list {
+      display: flex; flex-direction: column; gap: 6px; margin-top: 12px;
+      max-height: 260px; overflow-y: auto;
+    }
+    .scope-hub-item {
+      display: flex; align-items: center; gap: 8px; width: 100%;
+      padding: 8px 12px; border-radius: 10px;
+      border: 1px solid var(--border-strong); background: #fff; color: var(--text-strong);
+      font-family: var(--sans); font-size: 13px; font-weight: 600;
+      cursor: pointer; text-align: left; box-shadow: var(--shadow-xs);
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .scope-hub-item:hover {
+      background: var(--accent-soft); border-color: #a5b4fc; color: #3730a3;
+    }
+    .scope-hub-item-title {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .scope-hub-item-arrow { color: var(--subtle); font-family: var(--mono); font-size: 12px; flex-shrink: 0; }
+    .scope-hub-item:hover .scope-hub-item-arrow { color: var(--accent); }
     .cli-btn {
       border: 1px solid var(--border-strong); background: #fff; color: var(--text-strong);
       padding: 8px 15px; border-radius: 10px; font-family: var(--sans); font-size: 12.5px; font-weight: 600;
@@ -3523,21 +3549,67 @@
       return proj.name;
     }
 
-    function renderEmptyScopeState(projectId, scopePath, cwd) {
+    function renderScopePickerState(projectId, scopePath, cwd) {
       clearChat();
       const label = getScopeDisplayLabel(projectId, scopePath);
+      const existing = getOrderedScopeConversations(projectId, scopePath);
       const log = $("chatLog");
       const box = document.createElement("div");
       box.className = "empty-state";
+      box.dataset.scopePicker = "1";
+
+      const desc =
+        existing.length > 0
+          ? `기존 대화(${existing.length}개)를 선택하거나 새 대화를 시작할 수 있습니다.`
+          : "이 폴더에는 아직 시작된 대화가 없습니다. 새 대화를 추가하면 이 폴더와 하위 폴더·파일을 워크스페이스로 인식해 작업을 시작할 수 있습니다.";
+
       box.innerHTML = `
         <h2>${escapeHtml(label)}</h2>
-        <div>이 폴더에는 아직 시작된 대화가 없습니다. 새 대화를 추가하면 <code>${escapeHtml(cwd || scopePath || "")}</code> 및 하위 폴더·파일을 워크스페이스로 인식해 작업을 시작할 수 있습니다.</div>
-        <div class="empty-actions">
-          <button type="button" class="cli-btn primary" id="btnScopeNewConv">+ 새 대화 추가</button>
-        </div>
+        <div class="scope-hub-path" title="${escapeAttr(cwd || scopePath || "")}">${escapeHtml(cwd || scopePath || "")}</div>
+        <div>${escapeHtml(desc)}</div>
       `;
-      box.querySelector("#btnScopeNewConv").onclick = () => openNewConvModal(projectId, scopePath);
+
+      if (existing.length > 0) {
+        const listEl = document.createElement("div");
+        listEl.className = "scope-hub-list";
+        for (const c of existing) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "scope-hub-item";
+          btn.innerHTML = `
+            <span class="tree-ico">${SVG_CHAT}</span>
+            ${renderConvStatusHtml(c.id)}
+            <span class="scope-hub-item-title">${escapeHtml(c.title)}</span>
+            <span class="scope-hub-item-arrow">→</span>
+          `;
+          btn.onclick = () => openConversation(c.id);
+          listEl.appendChild(btn);
+        }
+        box.appendChild(listEl);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "empty-actions";
+      const newBtn = document.createElement("button");
+      newBtn.type = "button";
+      newBtn.className = "cli-btn primary";
+      newBtn.textContent = "+ 새 대화 추가";
+      newBtn.onclick = () => openNewConvModal(projectId, scopePath);
+      actions.appendChild(newBtn);
+      box.appendChild(actions);
+
       log.appendChild(box);
+    }
+
+    function refreshScopePickerIfVisible() {
+      if (
+        !state.activeConversationId &&
+        state.activeProjectId &&
+        state.activeScopePath &&
+        $("chatLog")?.querySelector("[data-scope-picker='1']")
+      ) {
+        renderScopePickerState(state.activeProjectId, state.activeScopePath, state.activeCwd);
+      }
     }
 
     let pendingNewConvTarget = { projectId: null, scopePath: null };
@@ -3564,8 +3636,6 @@
     }
 
     async function selectScope(projectId, scopePath) {
-      clearChat();
-      appendMsg("sys", `[scope] ${scopePath}`);
       const res = await fetch("/api/scope/select", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3579,37 +3649,31 @@
       }
       state.projects = data.projects;
       state.conversations = data.conversations;
+      state.activeConversationId = null;
+      state.activeProjectId = data.projectId || projectId || null;
+      state.activeScopePath = data.scopePath || scopePath || null;
+      state.activeCwd = data.cwd || scopePath || null;
+      state.isStreaming = false;
+      state.activity = null;
+      state.queue = [];
+      state.pendingAttachments = [];
+      state.touchedFiles.clear();
 
-      if (data.empty) {
-        state.activeConversationId = null;
-        state.activeProjectId = data.projectId || projectId || null;
-        state.activeScopePath = data.scopePath || scopePath || null;
-        state.activeCwd = data.cwd || scopePath || null;
-        state.isStreaming = false;
-        state.activity = null;
-        state.queue = [];
-        state.pendingAttachments = [];
-        state.touchedFiles.clear();
+      const proj = state.projects.find((p) => p.id === state.activeProjectId);
+      if (proj) loadFileIndex(proj.path);
 
-        const proj = state.projects.find((p) => p.id === state.activeProjectId);
-        if (proj) loadFileIndex(proj.path);
+      const label = getScopeDisplayLabel(state.activeProjectId, state.activeScopePath);
+      $("activeScopePath").textContent = label;
+      $("activeScopePath").title = state.activeScopePath || "";
 
-        const label = getScopeDisplayLabel(state.activeProjectId, state.activeScopePath);
-        $("activeScopePath").textContent = label;
-        $("activeScopePath").title = state.activeScopePath || "";
-
-        setComposerEnabled(false);
-        updateSendButton();
-        renderAttachBar();
-        renderActivityBar();
-        renderQueueBar();
-        renderSidebar();
-        renderScopeTabs();
-        renderEmptyScopeState(state.activeProjectId, state.activeScopePath, state.activeCwd);
-        return;
-      }
-
-      applyOpenedSession(data.conversation, data);
+      setComposerEnabled(false);
+      updateSendButton();
+      renderAttachBar();
+      renderActivityBar();
+      renderQueueBar();
+      renderSidebar();
+      renderScopeTabs();
+      renderScopePickerState(state.activeProjectId, state.activeScopePath, state.activeCwd);
     }
 
     async function createAndOpenConversation(projectId = null, scopePath = null, title = "") {
@@ -3738,16 +3802,7 @@
         clearChat();
         setComposerEnabled(false);
         if (state.activeProjectId && state.activeScopePath) {
-          const remaining = state.conversations.filter(
-            (c) => c.projectId === state.activeProjectId && (c.scopePath || c.cwd) === state.activeScopePath
-          );
-          if (remaining.length > 0) {
-            openConversation(remaining[0].id);
-            renderSidebar();
-            renderScopeTabs();
-            return;
-          }
-          renderEmptyScopeState(state.activeProjectId, state.activeScopePath, state.activeCwd);
+          renderScopePickerState(state.activeProjectId, state.activeScopePath, state.activeCwd);
         } else {
           state.activeCwd = null;
           $("activeScopePath").textContent = "no scope selected";
@@ -3755,6 +3810,7 @@
       }
       renderSidebar();
       renderScopeTabs();
+      refreshScopePickerIfVisible();
     }
 
     function extractTextFromPiMessage(m) {
@@ -4457,6 +4513,7 @@
       if (changed) {
         renderSidebar();
         renderScopeTabs();
+        refreshScopePickerIfVisible();
       }
       if (d.activeConversationId === state.activeConversationId) {
         if (typeof d.isStreaming === "boolean") {
@@ -4522,6 +4579,7 @@
       state.conversations = d.conversations || state.conversations;
       renderSidebar();
       renderScopeTabs();
+      refreshScopePickerIfVisible();
     });
     es.addEventListener("queue", (e) => {
       const d = JSON.parse(e.data);
