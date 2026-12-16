@@ -118,8 +118,8 @@
       box-shadow: inset 3px 0 0 var(--accent);
     }
     .tree-chev {
-      width: 20px; height: 20px; display: inline-grid; place-items: center; flex-shrink: 0;
-      color: var(--muted); font-family: var(--mono); font-size: 11px; border-radius: 5px;
+      width: 22px; height: 22px; display: inline-grid; place-items: center; flex-shrink: 0;
+      color: var(--muted); font-family: var(--mono); font-size: 11px; border-radius: 6px;
     }
     .tree-chev:hover { background: #dde5f7; color: var(--text-strong); }
     .tree-ico { width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--muted); }
@@ -767,25 +767,31 @@
       overflow: hidden;
     }
     .activity-bar.visible { display: flex; }
-    .activity-bar.stale { border-color: #f59e0b; background: #fffbeb; }
+    .activity-bar.stale {
+      border-color: #7dd3fc; background: #f0f9ff;
+      box-shadow: 0 3px 12px rgba(2, 132, 199, 0.10);
+    }
     .activity-main {
       display: flex; align-items: center; gap: 9px; padding: 8px 13px; cursor: pointer;
     }
     .activity-main:hover { background: #f8faff; }
     .activity-spin {
-      color: var(--ok); font-weight: 700; width: 14px; text-align: center; flex-shrink: 0;
+      color: var(--accent); font-weight: 700; width: 14px; text-align: center; flex-shrink: 0;
     }
-    .activity-bar.stale .activity-spin { color: var(--warn); }
+    .activity-bar.stale .activity-spin { color: #0284c7; }
     .activity-phase {
       font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
       padding: 2px 8px; border-radius: 999px; border: 1px solid #c7d2fe;
       background: var(--accent-soft); color: #4338ca; flex-shrink: 0;
     }
+    .activity-bar.stale .activity-phase {
+      border-color: #bae6fd; background: #e0f2fe; color: #0369a1;
+    }
     .activity-detail {
       flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       color: var(--text-strong); font-weight: 500;
     }
-    .activity-bar.stale .activity-detail { color: #b45309; }
+    .activity-bar.stale .activity-detail { color: #0369a1; }
     .activity-time {
       color: var(--muted); font-size: 11px; font-weight: 600; flex-shrink: 0;
     }
@@ -835,7 +841,7 @@
     }
     .trace-card-btn:hover { background: var(--accent-soft); border-color: #a5b4fc; color: var(--accent-hover); }
     .tool-status { flex-shrink: 0; font-size: 12.5px; font-weight: 700; width: 14px; text-align: center; }
-    .tool-status.run { color: var(--warn); }
+    .tool-status.run { color: var(--accent); }
     .tool-status.ok { color: var(--ok); }
     .tool-status.err { color: var(--err); }
     .tool-summary {
@@ -2608,13 +2614,13 @@
       const now = Date.now();
       const elapsedSec = Math.max(0, Math.floor((now - (act.startedAt || now)) / 1000));
       const idleSec = Math.max(0, Math.floor((now - (act.lastEventAt || now)) / 1000));
-      const isStale = idleSec >= 20;
-      bar.classList.toggle("stale", isStale);
+      const isLongWait = idleSec >= 25;
+      bar.classList.toggle("stale", isLongWait);
 
-      $("actSpin").textContent = isStale ? "!" : SPINNER_FRAMES[spinnerTick % SPINNER_FRAMES.length];
+      $("actSpin").textContent = SPINNER_FRAMES[spinnerTick % SPINNER_FRAMES.length];
       $("actPhase").textContent = phaseKoreanLabel(act.phase);
-      $("actDetail").textContent = isStale
-        ? `${idleSec}초째 스트림 대기 중 (${act.detail || "모델 연산/외부 명령 대기"} — 우측 ABORT로 중단 가능)`
+      $("actDetail").textContent = isLongWait
+        ? `응답 처리 중 (${idleSec}s 대기 · ${act.detail || "모델 연산/명령 실행 중"})`
         : act.detail || "작업 중...";
       $("actTime").textContent = `${elapsedSec}s`;
 
@@ -2816,12 +2822,7 @@
             return;
           }
           if (item.isDir) {
-            if (!state.expandedDirs.has(item.fullPath)) {
-              state.expandedDirs.add(item.fullPath);
-              if (!state.dirCache.has(item.fullPath)) {
-                await fetchDirItems(proj.path, item.relPath, item.fullPath);
-              }
-            }
+            // Folder click selects scope only; expanding/collapsing is controlled solely by the left chevron
             await selectScope(proj.id, item.fullPath);
           } else {
             // File click: open viewer only, keep current folder conversation intact
@@ -2883,12 +2884,7 @@
             await removeProjectById(proj.id);
             return;
           }
-          if (!state.expandedDirs.has(proj.path)) {
-            state.expandedDirs.add(proj.path);
-            if (!state.dirCache.has(proj.path)) {
-              await fetchDirItems(proj.path, "", proj.path);
-            }
-          }
+          // Project root click selects scope only; expanding/collapsing is controlled solely by the left chevron
           await selectScope(proj.id, proj.path);
         };
 
