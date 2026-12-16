@@ -604,13 +604,47 @@
     .queue-btn:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-hover); }
     .queue-btn.del:hover { border-color: #fda4af; color: var(--err); background: #ffe4e6; }
 
-    /* Right Viewer Pane (Files + Websites) */
+    /* Right Viewer Pane (Multi-Tab Files + Websites) */
     .viewer-pane {
       width: 500px; min-width: 280px; max-width: 68vw;
       background: var(--bg-elev); color: var(--text);
       display: flex; flex-direction: column; flex-shrink: 0;
     }
     .viewer-pane.hidden { display: none; }
+    .vp-tabs {
+      display: none; align-items: center; gap: 5px; padding: 6px 10px;
+      background: #f8fafd; border-bottom: 1px solid var(--border);
+      overflow-x: auto; flex-shrink: 0;
+    }
+    .vp-tabs.visible { display: flex; }
+    .vp-tab {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 6px 3px 9px; border-radius: 999px;
+      border: 1px solid var(--border-strong); background: #fff; color: var(--muted);
+      font-family: var(--mono); font-size: 11px; font-weight: 600;
+      cursor: pointer; max-width: 190px; white-space: nowrap; flex-shrink: 0;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .vp-tab:hover { color: var(--text-strong); border-color: #a5b4fc; background: #fff; }
+    .vp-tab.active {
+      color: #3730a3; border-color: #818cf8; background: var(--accent-soft);
+      box-shadow: var(--shadow-xs);
+    }
+    .vp-tab.url-tab.active {
+      color: #0369a1; border-color: #7dd3fc; background: #e0f2fe;
+    }
+    .vp-tab-ico {
+      width: 13px; height: 13px; display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0; opacity: 0.85;
+    }
+    .vp-tab-title { overflow: hidden; text-overflow: ellipsis; }
+    .vp-tab-x {
+      border: none; background: transparent; color: var(--subtle); cursor: pointer;
+      width: 18px; height: 18px; border-radius: 999px; font-size: 12px; line-height: 1;
+      display: inline-grid; place-items: center; flex-shrink: 0;
+      transition: background 0.12s, color 0.12s;
+    }
+    .vp-tab-x:hover { background: #ffe4e6; color: var(--err); }
     .vp-hdr {
       height: 44px; padding: 0 10px 0 13px; border-bottom: 1px solid var(--border);
       background: #fff;
@@ -1162,6 +1196,7 @@
     <div class="resizer hidden" id="resizerViewer" title="뷰어 너비 조절"></div>
 
     <aside class="viewer-pane hidden" id="viewerPane">
+      <div class="vp-tabs" id="viewerTabs"></div>
       <div class="vp-hdr">
         <div class="vp-title-wrap">
           <div class="vp-name" id="vpName"></div>
@@ -1295,6 +1330,8 @@
         extraResolved: new Map(),
       },
       viewerState: null,
+      viewerTabs: [],
+      activeViewerTabId: null,
       models: [],
       autoScroll: true,
       hasUnreadBelow: false,
@@ -1308,6 +1345,7 @@
     const SVG_IMG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2.5" width="12" height="11"/><circle cx="6" cy="6" r="1"/><path d="M2.5 11.5l3-3 2.5 2.5 2-2 3.5 3"/></svg>`;
     const SVG_PDF = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 1.5h7l3 3v10H3z"/><path d="M5.5 9h5M5.5 11.5h3.5"/></svg>`;
     const SVG_CHAT = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 3h12v8.5H6.5L3 14v-2.5H2z"/></svg>`;
+    const SVG_GLOBE = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a9 9 0 0 1 0 12M8 2a9 9 0 0 0 0 12"/></svg>`;
 
     const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]);
     const AUDIO_EXTS = new Set([".mp3", ".wav", ".ogg", ".m4a", ".flac"]);
@@ -2030,12 +2068,137 @@
       }
     }
 
-    function openUrlViewer(rawUrl) {
+    function confirmDiscardDirtyViewerIfNeeded(nextTabId) {
+      if (
+        state.viewerState?.isDirty &&
+        state.activeViewerTabId &&
+        state.activeViewerTabId !== nextTabId
+      ) {
+        return window.confirm("현재 뷰어에서 저장하지 않은 변경사항이 있습니다. 버리고 이동할까요?");
+      }
+      return true;
+    }
+
+    function renderViewerTabs() {
+      const bar = $("viewerTabs");
+      if (!bar) return;
+      if (!state.viewerTabs.length) {
+        bar.classList.remove("visible");
+        bar.innerHTML = "";
+        return;
+      }
+      bar.classList.add("visible");
+      bar.innerHTML = "";
+
+      if (!bar.dataset.wheelBound) {
+        bar.dataset.wheelBound = "1";
+        bar.addEventListener(
+          "wheel",
+          (e) => {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              e.preventDefault();
+              bar.scrollLeft += e.deltaY;
+            }
+          },
+          { passive: false }
+        );
+      }
+
+      for (const tab of state.viewerTabs) {
+        const isActive = tab.id === state.activeViewerTabId;
+        const el = document.createElement("div");
+        el.className =
+          "vp-tab" +
+          (tab.type === "url" ? " url-tab" : "") +
+          (isActive ? " active" : "");
+        const ico = tab.type === "url" ? SVG_GLOBE : fileIconSvg(tab.name || "", false);
+        const tooltip = tab.type === "url" ? tab.url : tab.relPath || tab.fullPath || tab.name;
+        el.title = tooltip;
+        el.innerHTML = `
+          <span class="vp-tab-ico">${ico}</span>
+          <span class="vp-tab-title">${escapeHtml(tab.name || "tab")}</span>
+          <button type="button" class="vp-tab-x" title="탭 닫기">×</button>
+        `;
+        el.onclick = (e) => {
+          if (e.target.closest(".vp-tab-x")) {
+            e.stopPropagation();
+            closeViewerTab(tab.id);
+            return;
+          }
+          if (tab.id !== state.activeViewerTabId) {
+            activateViewerTab(tab);
+          }
+        };
+        el.addEventListener("auxclick", (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            closeViewerTab(tab.id);
+          }
+        });
+        bar.appendChild(el);
+        if (isActive) {
+          requestAnimationFrame(() => el.scrollIntoView({ block: "nearest", inline: "nearest" }));
+        }
+      }
+    }
+
+    function activateViewerTab(tab) {
+      if (!tab) return;
+      if (tab.type === "url") {
+        openUrlViewer(tab.url, { existingTabId: tab.id });
+      } else {
+        openFileViewer(tab.root, tab.relPath, tab.fullPath, { existingTabId: tab.id });
+      }
+      renderSidebar();
+    }
+
+    function closeViewerTab(tabId) {
+      const idx = state.viewerTabs.findIndex((t) => t.id === tabId);
+      if (idx === -1) return;
+      if (tabId === state.activeViewerTabId && state.viewerState?.isDirty) {
+        if (!window.confirm("저장하지 않은 변경사항을 버리고 탭을 닫을까요?")) return;
+        state.viewerState.isDirty = false;
+      }
+      state.viewerTabs.splice(idx, 1);
+      if (state.viewerTabs.length === 0) {
+        closeViewer({ force: true });
+        return;
+      }
+      if (tabId === state.activeViewerTabId) {
+        const nextTab = state.viewerTabs[Math.min(idx, state.viewerTabs.length - 1)];
+        state.activeViewerTabId = null;
+        activateViewerTab(nextTab);
+      } else {
+        renderViewerTabs();
+      }
+    }
+
+    function openUrlViewer(rawUrl, opts = {}) {
       let targetUrl = String(rawUrl || "").trim();
       if (!targetUrl) return;
       if (!/^https?:\/\//i.test(targetUrl)) {
         targetUrl = "https://" + targetUrl;
       }
+
+      let hostLabel = targetUrl;
+      try {
+        const parsed = new URL(targetUrl);
+        hostLabel = parsed.hostname || targetUrl;
+      } catch {}
+
+      const tabId = opts.existingTabId || `url::${targetUrl}`;
+      if (!confirmDiscardDirtyViewerIfNeeded(tabId)) return;
+
+      let tab = state.viewerTabs.find((t) => t.id === tabId);
+      if (!tab) {
+        tab = { id: tabId, type: "url", url: targetUrl, name: hostLabel };
+        state.viewerTabs.push(tab);
+      } else {
+        tab.url = targetUrl;
+        tab.name = hostLabel;
+      }
+      state.activeViewerTabId = tab.id;
+      renderViewerTabs();
 
       const vp = $("viewerPane");
       const body = $("vpBody");
@@ -2057,12 +2220,6 @@
       btnExt.style.display = "none";
       zoomBar.style.display = "none";
 
-      let hostLabel = targetUrl;
-      try {
-        const parsed = new URL(targetUrl);
-        hostLabel = parsed.hostname || targetUrl;
-      } catch {}
-
       $("vpName").textContent = hostLabel;
       $("vpMeta").textContent = targetUrl;
 
@@ -2070,6 +2227,7 @@
       btnBrowser.onclick = () => openExternalUrl(state.viewerState?.url || targetUrl);
 
       state.viewerState = {
+        tabId: tab.id,
         type: "url",
         url: targetUrl,
         isEditing: false,
@@ -2115,12 +2273,15 @@
         if (!/^https?:\/\//i.test(next)) next = "https://" + next;
         urlInput.value = next;
         $("vpMeta").textContent = next;
+        let nextHost = next;
         try {
-          $("vpName").textContent = new URL(next).hostname || next;
-        } catch {
-          $("vpName").textContent = next;
-        }
+          nextHost = new URL(next).hostname || next;
+        } catch {}
+        $("vpName").textContent = nextHost;
+        tab.url = next;
+        tab.name = nextHost;
         if (state.viewerState) state.viewerState.url = next;
+        renderViewerTabs();
         iframe.src = next;
       };
 
@@ -2137,16 +2298,40 @@
       body.appendChild(iframe);
     }
 
-    function closeViewer() {
+    function closeViewer({ force = false } = {}) {
+      if (!force && state.viewerState?.isDirty) {
+        if (!window.confirm("저장하지 않은 변경사항을 버리고 뷰어를 닫을까요?")) return;
+      }
       $("viewerPane").classList.add("hidden");
       $("resizerViewer").classList.add("hidden");
       $("vpBody").innerHTML = "";
       $("btnVpBrowser").style.display = "none";
       state.viewerState = null;
+      state.viewerTabs = [];
+      state.activeViewerTabId = null;
+      renderViewerTabs();
+      renderSidebar();
     }
-    $("btnVpClose").onclick = closeViewer;
+    $("btnVpClose").onclick = () => closeViewer();
 
     async function openFileViewer(projectRoot, relPath, fullPath, opts = {}) {
+      const name = relPath.split("/").pop();
+      const tabId = opts.existingTabId || `file::${fullPath}`;
+      if (!opts.skipDirtyCheck && !confirmDiscardDirtyViewerIfNeeded(tabId)) return;
+
+      let tab = state.viewerTabs.find((t) => t.id === tabId);
+      if (!tab) {
+        tab = { id: tabId, type: "file", root: projectRoot, relPath, fullPath, name };
+        state.viewerTabs.push(tab);
+      } else {
+        tab.root = projectRoot;
+        tab.relPath = relPath;
+        tab.fullPath = fullPath;
+        tab.name = name;
+      }
+      state.activeViewerTabId = tab.id;
+      renderViewerTabs();
+
       const vp = $("viewerPane");
       const body = $("vpBody");
       const btnMode = $("btnVpMode");
@@ -2158,7 +2343,6 @@
       vp.classList.remove("hidden");
       $("resizerViewer").classList.remove("hidden");
 
-      const name = relPath.split("/").pop();
       const ext = (name.includes(".") ? "." + name.split(".").pop() : "").toLowerCase();
       $("vpName").textContent = name;
       $("vpMeta").textContent = relPath;
@@ -2172,6 +2356,7 @@
       body.innerHTML = `<div class="vp-fallback">loading...</div>`;
 
       state.viewerState = {
+        tabId: tab.id,
         type: "file",
         root: projectRoot,
         relPath,
