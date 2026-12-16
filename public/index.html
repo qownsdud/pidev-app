@@ -5,6 +5,90 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>pidev</title>
   <style>
+    /* Academic paper composite font: English Times New Roman (+Liberation Serif) + Korean Batang (+UnBatang/Noto Serif KR) with matched visual height */
+    @font-face {
+      font-family: "PidevAcademic";
+      src:
+        local("Times New Roman"),
+        local("TimesNewRomanPSMT"),
+        local("Liberation Serif"),
+        local("LiberationSerif"),
+        local("Nimbus Roman");
+      font-weight: 400;
+      font-style: normal;
+      size-adjust: 108%;
+      unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F;
+    }
+    @font-face {
+      font-family: "PidevAcademic";
+      src:
+        local("Times New Roman Bold"),
+        local("TimesNewRomanPS-BoldMT"),
+        local("Liberation Serif Bold"),
+        local("LiberationSerif-Bold"),
+        local("Nimbus Roman Bold");
+      font-weight: 600 800;
+      font-style: normal;
+      size-adjust: 108%;
+      unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F;
+    }
+    @font-face {
+      font-family: "PidevAcademic";
+      src:
+        local("Times New Roman Italic"),
+        local("TimesNewRomanPS-ItalicMT"),
+        local("Liberation Serif Italic"),
+        local("LiberationSerif-Italic");
+      font-weight: 400;
+      font-style: italic;
+      size-adjust: 108%;
+      unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F;
+    }
+    @font-face {
+      font-family: "PidevAcademic";
+      src:
+        local("Times New Roman Bold Italic"),
+        local("TimesNewRomanPS-BoldItalicMT"),
+        local("Liberation Serif Bold Italic"),
+        local("LiberationSerif-BoldItalic");
+      font-weight: 600 800;
+      font-style: italic;
+      size-adjust: 108%;
+      unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F;
+    }
+    @font-face {
+      font-family: "PidevAcademic";
+      src:
+        local("Batang"),
+        local("바탕"),
+        local("UnBatang"),
+        local("은 바탕"),
+        local("Baekmuk Batang"),
+        local("백묵 바탕"),
+        local("Noto Serif CJK KR"),
+        local("NanumMyeongjo");
+      font-weight: 400;
+      font-style: normal;
+      size-adjust: 92%;
+      unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF;
+    }
+    @font-face {
+      font-family: "PidevAcademic";
+      src:
+        local("Un Batang Bold"),
+        local("UnBatang-Bold"),
+        local("Noto Serif CJK KR Bold"),
+        local("NotoSerifCJKkr-Bold"),
+        local("NanumMyeongjoBold"),
+        local("Batang"),
+        local("바탕"),
+        local("UnBatang");
+      font-weight: 600 800;
+      font-style: normal;
+      size-adjust: 92%;
+      unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF;
+    }
+
     :root {
       --bg: #f6f8fc;
       --bg-elev: #ffffff;
@@ -32,13 +116,18 @@
       --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
       --shadow-sm: 0 3px 10px rgba(15, 23, 42, 0.05);
       --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.10);
+      --font-paper: "PidevAcademic", "Times New Roman", "Liberation Serif", "Batang", "UnBatang", "Noto Serif CJK KR", serif;
+      --font-modern: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif;
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif;
+      --sans: var(--font-paper);
+    }
+    body.font-modern {
+      --sans: var(--font-modern);
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0; padding: 0; height: 100%; overflow: hidden;
-      font-family: var(--sans); font-size: 13px; color: var(--text); background: var(--bg);
+      font-family: var(--sans); font-size: 13.5px; color: var(--text); background: var(--bg);
       -webkit-font-smoothing: antialiased;
     }
     body.resizing { cursor: col-resize !important; user-select: none !important; }
@@ -126,7 +215,7 @@
     .tree-row.active .tree-ico { color: var(--accent); }
     .tree-label {
       flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      font-family: var(--mono); font-size: 12px;
+      font-family: var(--sans); font-size: 12.5px;
     }
     .tree-label.proj-root { font-family: var(--sans); font-weight: 600; font-size: 13px; color: var(--text-strong); }
     .chat-count {
@@ -291,7 +380,7 @@
     }
     .chat-scroll {
       flex: 1; overflow-y: auto; padding: 14px 20px 26px; display: flex; flex-direction: column; gap: 10px;
-      font-size: 13.5px; line-height: 1.68;
+      font-size: 14.5px; line-height: 1.75;
     }
     .chat-scroll > * { flex-shrink: 0; }
     .scroll-bottom-btn {
@@ -370,7 +459,7 @@
       display: flex; flex-direction: column;
     }
     .msg-user-body { min-width: 0; }
-    .msg-user-text { white-space: pre-wrap; font-size: 13.5px; color: #1e293b; line-height: 1.65; }
+    .msg-user-text { white-space: pre-wrap; font-size: 14.5px; color: #1e293b; line-height: 1.72; }
     .msg.assistant {
       color: var(--text); padding: 11px 16px 10px; border-radius: var(--radius-lg);
       background: #ffffff; border: 1px solid var(--border);
@@ -1224,6 +1313,16 @@
         <button class="cli-btn" id="btnModalLogout">google logout</button>
       </div>
       <div id="modalDoctorList" style="margin-bottom:14px;"></div>
+
+      <div style="border-top:1px solid var(--border); padding-top:12px; margin-bottom:12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <span style="font-size:12.5px; font-weight:600; color:var(--text-strong);">글씨체 (Font Style)</span>
+          <select class="sel" id="fontStyleSelect" style="min-width:210px;">
+            <option value="paper">논문 서체 (Times New Roman + 바탕)</option>
+            <option value="modern">모던 고딕 (Sans-serif)</option>
+          </select>
+        </div>
+      </div>
 
       <div style="border-top:1px solid var(--border); padding-top:12px;">
         <label style="display:flex; align-items:center; gap:8px; font-size:11.5px; margin-bottom:8px; color:var(--muted);">
@@ -4189,6 +4288,7 @@
 
     function applyOpenedSession(conv, data) {
       state.activeConversationId = conv.id;
+      state.completedConvs.delete(conv.id);
       state.activeProjectId = conv.projectId || null;
       state.activeScopePath = conv.scopePath || conv.cwd || null;
       state.activeCwd = conv.cwd || null;
@@ -5053,6 +5153,42 @@
       });
     };
 
+    function applyFontStyle(mode) {
+      const m = mode === "modern" ? "modern" : "paper";
+      document.body.classList.toggle("font-modern", m === "modern");
+      const sel = $("fontStyleSelect");
+      if (sel) sel.value = m;
+      localStorage.setItem("pidev.fontStyle", m);
+    }
+    applyFontStyle(localStorage.getItem("pidev.fontStyle") || "paper");
+    $("fontStyleSelect").onchange = (e) => applyFontStyle(e.target.value);
+
+    async function ackConversationRead(convId) {
+      if (!convId || !state.completedConvs.has(convId)) return;
+      state.completedConvs.delete(convId);
+      renderSidebar();
+      renderScopeTabs();
+      refreshScopePickerIfVisible();
+      try {
+        await fetch(`/api/conversations/${encodeURIComponent(convId)}/ack`, { method: "POST" });
+      } catch {}
+    }
+
+    function ackActiveIfViewing() {
+      if (
+        state.activeConversationId &&
+        !document.hidden &&
+        document.hasFocus() &&
+        state.completedConvs.has(state.activeConversationId)
+      ) {
+        ackConversationRead(state.activeConversationId);
+      }
+    }
+    window.addEventListener("focus", ackActiveIfViewing);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) ackActiveIfViewing();
+    });
+
     const es = new EventSource("/api/events");
     es.addEventListener("status", (e) => {
       const d = JSON.parse(e.data);
@@ -5071,6 +5207,8 @@
         renderScopeTabs();
         refreshScopePickerIfVisible();
       }
+      // If active conversation just finished while user is actively viewing this window, clear green dot immediately
+      ackActiveIfViewing();
       if (d.activeConversationId === state.activeConversationId) {
         if (typeof d.isStreaming === "boolean") {
           state.isStreaming = d.isStreaming;

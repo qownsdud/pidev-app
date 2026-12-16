@@ -397,6 +397,7 @@ export function startUiServer({ port = 3742 } = {}) {
     const key = conversationId || "__adhoc__";
     activeCwd = cwd;
     activeConversationId = conversationId;
+    if (conversationId) completedConvs.delete(conversationId);
 
     const storeSnap = loadStore();
     const convMeta = conversationId
@@ -872,6 +873,17 @@ export function startUiServer({ port = 3742 } = {}) {
       } catch (e) {
         sendJson(res, 500, { error: e.message });
       }
+      return;
+    }
+
+    const ackConvMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/ack$/);
+    if (ackConvMatch) {
+      const convId = decodeURIComponent(ackConvMatch[1]);
+      if (completedConvs.delete(convId)) {
+        broadcastStatus();
+      }
+      sendJson(res, 200, { ok: true, completedConvs: Array.from(completedConvs) });
       return;
     }
 
