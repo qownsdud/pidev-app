@@ -237,18 +237,19 @@
 
     /* Scoped Conversation Tabs */
     .scope-tabs {
-      display: none; align-items: center; gap: 6px; padding: 5px 14px;
+      display: none; align-items: center; gap: 8px; padding: 6px 14px;
       background: #fff; border-bottom: 1px solid var(--border);
       overflow-x: auto; flex-shrink: 0;
     }
     .scope-tabs.visible { display: flex; }
     .scope-tab {
       position: relative;
-      display: inline-flex; align-items: center; gap: 5px;
-      padding: 3px 11px; border-radius: 999px; border: 1px solid var(--border-strong);
-      background: var(--bg-panel); color: var(--text); font-size: 11.5px; cursor: grab;
-      max-width: 260px; white-space: nowrap;
-      transition: background 0.14s, border-color 0.14s, color 0.14s, opacity 0.12s, margin 0.12s;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      height: 28px; padding: 0 11px; line-height: 1;
+      border-radius: 999px; border: 1px solid var(--border-strong);
+      background: var(--bg-panel); color: var(--text); font-size: 12px; cursor: grab;
+      max-width: 260px; white-space: nowrap; flex-shrink: 0;
+      transition: background 0.14s, border-color 0.14s, color 0.14s, opacity 0.12s;
     }
     .scope-tab:active { cursor: grabbing; }
     .scope-tab:hover { color: var(--text-strong); border-color: #a5b4fc; background: #fff; }
@@ -261,36 +262,26 @@
       border-style: dashed;
       border-color: var(--accent);
     }
-    .scope-tab.drop-before { margin-left: 10px; }
-    .scope-tab.drop-after { margin-right: 10px; }
     .scope-tab.drop-before::before,
     .scope-tab.drop-after::after {
       content: "";
       position: absolute;
-      top: -3px;
-      bottom: -3px;
+      top: -2px;
+      bottom: -2px;
       width: 3px;
       border-radius: 999px;
       background: linear-gradient(180deg, #6366f1, #ec4899);
       box-shadow: 0 0 8px rgba(99, 102, 241, 0.75);
       pointer-events: none;
     }
-    .scope-tab.drop-before::before { left: -9px; }
-    .scope-tab.drop-after::after { right: -9px; }
-    .scope-tab-title { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-    .scope-tab-act, .scope-tab-x {
-      border: none; background: rgba(15, 23, 42, 0.06); color: var(--text); cursor: pointer;
-      width: 20px; height: 20px; border-radius: 999px; font-size: 11px; line-height: 1;
-      display: inline-grid; place-items: center; flex-shrink: 0;
-      transition: background 0.12s, color 0.12s, opacity 0.12s;
-    }
-    .scope-tab-act { opacity: 0.45; }
-    .scope-tab:hover .scope-tab-act { opacity: 1; }
-    .scope-tab-act:hover { background: #c7d2fe; color: #312e81; }
-    .scope-tab-x:hover { background: #ffe4e6; color: var(--err); }
+    .scope-tab.drop-before::before { left: -6px; }
+    .scope-tab.drop-after::after { right: -6px; }
+    .scope-tab-title { overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 1; }
     .scope-tab-new {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 28px; padding: 0 11px; line-height: 1;
       border: 1.5px dashed #a5b4fc; background: #fff; color: #4f46e5;
-      padding: 3px 10px; border-radius: 999px; font-family: var(--sans); font-size: 11.5px; font-weight: 600;
+      border-radius: 999px; font-family: var(--sans); font-size: 12px; font-weight: 600;
       cursor: pointer; flex-shrink: 0; transition: background 0.14s, border-color 0.14s, color 0.14s;
     }
     .scope-tab-new:hover { color: #fff; border-color: var(--accent); background: var(--accent); }
@@ -356,9 +347,11 @@
     .scope-hub-item-arrow { color: var(--subtle); font-family: var(--mono); font-size: 12px; flex-shrink: 0; }
     .scope-hub-item:hover .scope-hub-item-arrow { color: var(--accent); }
     .cli-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 34px; padding: 0 15px; line-height: 1;
       border: 1px solid var(--border-strong); background: #fff; color: var(--text-strong);
-      padding: 8px 15px; border-radius: 10px; font-family: var(--sans); font-size: 12.5px; font-weight: 600;
-      cursor: pointer; box-shadow: var(--shadow-xs); transition: all 0.14s;
+      border-radius: 10px; font-family: var(--sans); font-size: 12.5px; font-weight: 600;
+      cursor: pointer; box-shadow: var(--shadow-xs); transition: background 0.14s, border-color 0.14s, color 0.14s;
     }
     .cli-btn:hover { background: var(--accent-soft); border-color: #a5b4fc; color: var(--accent-hover); }
     .cli-btn.primary {
@@ -394,9 +387,11 @@
     .msg:focus-within .msg-actions,
     .msg-actions.copied { opacity: 1; }
     .msg-act-btn, .msg-copy-btn, .code-copy-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 24px; padding: 0 9px; line-height: 1;
       border: 1px solid var(--border-strong); background: #fff; color: var(--text);
-      padding: 2px 9px; border-radius: 7px; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
-      line-height: 1.35; cursor: pointer; user-select: none; box-shadow: var(--shadow-xs);
+      border-radius: 7px; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+      cursor: pointer; user-select: none; box-shadow: var(--shadow-xs);
       transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
     .msg-act-btn:hover, .msg-copy-btn:hover, .code-copy-btn:hover {
@@ -619,7 +614,7 @@
     .vp-tabs.visible { display: flex; }
     .vp-tab {
       display: inline-flex; align-items: center; gap: 5px;
-      padding: 3px 6px 3px 9px; border-radius: 999px;
+      height: 26px; padding: 0 6px 0 9px; line-height: 1; border-radius: 999px;
       border: 1px solid var(--border-strong); background: #fff; color: var(--muted);
       font-family: var(--mono); font-size: 11px; font-weight: 600;
       cursor: pointer; max-width: 190px; white-space: nowrap; flex-shrink: 0;
@@ -3730,16 +3725,30 @@
           if (!state.draggingTabConvId) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "move";
-          // If hovering over empty space to the right of tabs or over "+ new", preview dropping at the end
-          if (!e.target.closest(".scope-tab")) {
-            const tabs = Array.from(bar.querySelectorAll(".scope-tab"));
-            const lastTab = tabs[tabs.length - 1];
-            clearTabDropIndicators();
-            if (lastTab && lastTab.dataset.convId !== state.draggingTabConvId) {
-              lastTab.classList.add("drop-after");
-              state.tabDropInfo = { targetId: lastTab.dataset.convId, position: "after" };
+
+          // Compute exact drop slot purely from horizontal X against non-dragging tabs
+          const otherTabs = Array.from(bar.querySelectorAll(".scope-tab")).filter(
+            (el) => el.dataset.convId !== state.draggingTabConvId
+          );
+          clearTabDropIndicators();
+          if (otherTabs.length === 0) return;
+
+          let targetTab = null;
+          let position = "after";
+          for (const t of otherTabs) {
+            const rect = t.getBoundingClientRect();
+            if (e.clientX < rect.left + rect.width / 2) {
+              targetTab = t;
+              position = "before";
+              break;
             }
           }
+          if (!targetTab) {
+            targetTab = otherTabs[otherTabs.length - 1];
+            position = "after";
+          }
+          targetTab.classList.add(position === "before" ? "drop-before" : "drop-after");
+          state.tabDropInfo = { targetId: targetTab.dataset.convId, position };
         });
         bar.addEventListener("dragleave", (e) => {
           if (!bar.contains(e.relatedTarget)) {
@@ -3777,17 +3786,6 @@
           tab.classList.remove("dragging");
           clearTabDropIndicators();
           state.draggingTabConvId = null;
-        });
-        tab.addEventListener("dragover", (e) => {
-          if (!state.draggingTabConvId || state.draggingTabConvId === c.id) return;
-          e.preventDefault();
-          e.stopPropagation();
-          e.dataTransfer.dropEffect = "move";
-          const rect = tab.getBoundingClientRect();
-          const position = e.clientX < rect.left + rect.width / 2 ? "before" : "after";
-          clearTabDropIndicators();
-          tab.classList.add(position === "before" ? "drop-before" : "drop-after");
-          state.tabDropInfo = { targetId: c.id, position };
         });
 
         if (state.editingConvId === c.id) {
