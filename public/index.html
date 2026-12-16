@@ -699,20 +699,38 @@
       display: flex; flex-direction: column; flex-shrink: 0;
     }
     .viewer-pane.hidden { display: none; }
+    .app.viewer-fullscreen .sidebar,
+    .app.viewer-fullscreen #resizerLeft,
+    .app.viewer-fullscreen .center,
+    .app.viewer-fullscreen #resizerViewer {
+      display: none !important;
+    }
+    .app.viewer-fullscreen .viewer-pane {
+      width: 100% !important;
+      max-width: 100% !important;
+      flex: 1;
+    }
+    .icon-btn.active {
+      background: var(--accent-soft);
+      border-color: #818cf8;
+      color: #3730a3;
+    }
     .vp-tabs {
-      display: none; align-items: center; gap: 5px; padding: 6px 10px;
+      display: none; align-items: center; gap: 7px; padding: 6px 10px;
       background: #f8fafd; border-bottom: 1px solid var(--border);
       overflow-x: auto; flex-shrink: 0;
     }
     .vp-tabs.visible { display: flex; }
     .vp-tab {
+      position: relative;
       display: inline-flex; align-items: center; gap: 5px;
       height: 26px; padding: 0 6px 0 9px; line-height: 1; border-radius: 999px;
       border: 1px solid var(--border-strong); background: #fff; color: var(--muted);
       font-family: var(--sans); font-size: 11px; font-weight: 600;
-      cursor: pointer; max-width: 190px; white-space: nowrap; flex-shrink: 0;
-      transition: background 0.12s, border-color 0.12s, color 0.12s;
+      cursor: grab; max-width: 190px; white-space: nowrap; flex-shrink: 0;
+      transition: background 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
     }
+    .vp-tab:active { cursor: grabbing; }
     .vp-tab:hover { color: var(--text-strong); border-color: #a5b4fc; background: #fff; }
     .vp-tab.active {
       color: #3730a3; border-color: #818cf8; background: var(--accent-soft);
@@ -721,6 +739,25 @@
     .vp-tab.url-tab.active {
       color: #0369a1; border-color: #7dd3fc; background: #e0f2fe;
     }
+    .vp-tab.dragging {
+      opacity: 0.35;
+      border-style: dashed;
+      border-color: var(--accent);
+    }
+    .vp-tab.drop-before::before,
+    .vp-tab.drop-after::after {
+      content: "";
+      position: absolute;
+      top: -2px;
+      bottom: -2px;
+      width: 3px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #6366f1, #ec4899);
+      box-shadow: 0 0 8px rgba(99, 102, 241, 0.75);
+      pointer-events: none;
+    }
+    .vp-tab.drop-before::before { left: -5px; }
+    .vp-tab.drop-after::after { right: -5px; }
     .vp-tab-ico {
       width: 13px; height: 13px; display: inline-flex; align-items: center; justify-content: center;
       flex-shrink: 0; opacity: 0.85;
@@ -1297,6 +1334,7 @@
           <button class="vp-btn" id="btnVpMode" style="display:none;"></button>
           <button class="vp-btn vp-browser-btn" id="btnVpBrowser" style="display:none;" title="PC 기본 웹 브라우저로 열기">기본 브라우저 ↗</button>
           <button class="vp-btn" id="btnVpExternal" style="display:none;" title="OS 기본 앱으로 열기">open</button>
+          <button class="icon-btn" id="btnVpFullscreen" title="뷰어 전체화면 전환 (Esc로 해제)">⤢</button>
           <button class="icon-btn" id="btnVpClose" title="뷰어 닫기">×</button>
         </div>
       </div>
@@ -1425,6 +1463,9 @@
       viewerState: null,
       viewerTabs: [],
       activeViewerTabId: null,
+      viewerFullscreen: false,
+      draggingViewerTabId: null,
+      viewerTabDropInfo: null,
       models: [],
       autoScroll: true,
       hasUnreadBelow: false,
@@ -2172,6 +2213,41 @@
       return true;
     }
 
+    function setViewerFullscreen(enabled) {
+      state.viewerFullscreen = Boolean(enabled);
+      const appEl = document.querySelector(".app");
+      const btn = $("btnVpFullscreen");
+      if (appEl) appEl.classList.toggle("viewer-fullscreen", state.viewerFullscreen);
+      if (btn) {
+        btn.classList.toggle("active", state.viewerFullscreen);
+        btn.textContent = state.viewerFullscreen ? "⤡" : "⤢";
+        btn.title = state.viewerFullscreen
+          ? "전체화면 해제 (Esc)"
+          : "뷰어 전체화면 전환 (Esc로 해제)";
+      }
+    }
+    $("btnVpFullscreen").onclick = () => setViewerFullscreen(!state.viewerFullscreen);
+
+    function clearViewerTabDropIndicators() {
+      const bar = $("viewerTabs");
+      if (!bar) return;
+      for (const el of bar.querySelectorAll(".vp-tab.drop-before, .vp-tab.drop-after")) {
+        el.classList.remove("drop-before", "drop-after");
+      }
+      state.viewerTabDropInfo = null;
+    }
+
+    function commitViewerTabReorder(draggedId, targetId, position) {
+      if (!draggedId || !targetId || draggedId === targetId) return;
+      const fromIdx = state.viewerTabs.findIndex((t) => t.id === draggedId);
+      if (fromIdx === -1) return;
+      const [moved] = state.viewerTabs.splice(fromIdx, 1);
+      const tIdx = state.viewerTabs.findIndex((t) => t.id === targetId);
+      const insertIdx = tIdx === -1 ? state.viewerTabs.length : position === "before" ? tIdx : tIdx + 1;
+      state.viewerTabs.splice(insertIdx, 0, moved);
+      renderViewerTabs();
+    }
+
     function renderViewerTabs() {
       const bar = $("viewerTabs");
       if (!bar) return;
@@ -2195,6 +2271,50 @@
           },
           { passive: false }
         );
+        bar.addEventListener("dragover", (e) => {
+          if (!state.draggingViewerTabId) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          const otherTabs = Array.from(bar.querySelectorAll(".vp-tab")).filter(
+            (el) => el.dataset.tabId !== state.draggingViewerTabId
+          );
+          clearViewerTabDropIndicators();
+          if (otherTabs.length === 0) return;
+
+          let targetTab = null;
+          let position = "after";
+          for (const t of otherTabs) {
+            const rect = t.getBoundingClientRect();
+            if (e.clientX < rect.left + rect.width / 2) {
+              targetTab = t;
+              position = "before";
+              break;
+            }
+          }
+          if (!targetTab) {
+            targetTab = otherTabs[otherTabs.length - 1];
+            position = "after";
+          }
+          targetTab.classList.add(position === "before" ? "drop-before" : "drop-after");
+          state.viewerTabDropInfo = { targetId: targetTab.dataset.tabId, position };
+        });
+        bar.addEventListener("dragleave", (e) => {
+          if (!bar.contains(e.relatedTarget)) {
+            clearViewerTabDropIndicators();
+          }
+        });
+        bar.addEventListener("drop", (e) => {
+          if (!state.draggingViewerTabId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const draggedId = state.draggingViewerTabId;
+          const dropInfo = state.viewerTabDropInfo;
+          clearViewerTabDropIndicators();
+          state.draggingViewerTabId = null;
+          if (dropInfo) {
+            commitViewerTabReorder(draggedId, dropInfo.targetId, dropInfo.position);
+          }
+        });
       }
 
       for (const tab of state.viewerTabs) {
@@ -2204,9 +2324,22 @@
           "vp-tab" +
           (tab.type === "url" ? " url-tab" : "") +
           (isActive ? " active" : "");
+        el.dataset.tabId = tab.id;
+        el.draggable = true;
+        el.addEventListener("dragstart", (e) => {
+          state.draggingViewerTabId = tab.id;
+          e.dataTransfer.setData("text/pidev-viewer-tab", tab.id);
+          e.dataTransfer.effectAllowed = "move";
+          setTimeout(() => el.classList.add("dragging"), 0);
+        });
+        el.addEventListener("dragend", () => {
+          el.classList.remove("dragging");
+          clearViewerTabDropIndicators();
+          state.draggingViewerTabId = null;
+        });
         const ico = tab.type === "url" ? SVG_GLOBE : fileIconSvg(tab.name || "", false);
         const tooltip = tab.type === "url" ? tab.url : tab.relPath || tab.fullPath || tab.name;
-        el.title = tooltip;
+        el.title = `${tooltip} (드래그: 순서 변경, 휠 클릭: 닫기)`;
         el.innerHTML = `
           <span class="vp-tab-ico">${ico}</span>
           <span class="vp-tab-title">${escapeHtml(tab.name || "tab")}</span>
@@ -2395,6 +2528,7 @@
       if (!force && state.viewerState?.isDirty) {
         if (!window.confirm("저장하지 않은 변경사항을 버리고 뷰어를 닫을까요?")) return;
       }
+      setViewerFullscreen(false);
       $("viewerPane").classList.add("hidden");
       $("resizerViewer").classList.add("hidden");
       $("vpBody").innerHTML = "";
@@ -3814,7 +3948,7 @@
 
     function renderScopeTabs() {
       const bar = $("scopeTabs");
-      if (!state.activeProjectId || !state.activeScopePath) {
+      if (!state.activeConversationId || !state.activeProjectId || !state.activeScopePath) {
         bar.classList.remove("visible");
         bar.innerHTML = "";
         return;
@@ -4823,7 +4957,12 @@
       }
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeTabContextMenu();
+      if (e.key === "Escape") {
+        closeTabContextMenu();
+        if (state.viewerFullscreen && !document.querySelector(".modal-backdrop.open")) {
+          setViewerFullscreen(false);
+        }
+      }
     });
 
     function handleFileOrLinkClick(e) {
