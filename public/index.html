@@ -828,22 +828,24 @@
     }
     .thought-hdr:hover, .tool-hdr:hover { background: var(--bg-panel); color: var(--text-strong); }
     .trace-pill {
-      font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
-      padding: 1px 6px; border-radius: 999px; flex-shrink: 0;
+      min-width: 54px; text-align: center;
+      font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+      padding: 2px 7px; border-radius: 999px; flex-shrink: 0;
     }
     .trace-pill.think { background: #eef2ff; color: #4f46e5; border: 1px solid #c7d2fe; }
-    .trace-pill.tool { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
-    .thought-title {
-      font-weight: 600; color: #4338ca; flex-shrink: 0; font-size: 11px;
-    }
+    .trace-pill.read { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+    .trace-pill.edit, .trace-pill.write { background: #d1fae5; color: #047857; border: 1px solid #a7f3d0; }
+    .trace-pill.run { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+    .trace-pill.find { background: #f3e8ff; color: #7e22ce; border: 1px solid #e9d5ff; }
+    .trace-pill.action { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
     .thought-preview {
       flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      color: var(--muted); font-family: var(--sans); font-size: 11.5px;
+      color: var(--muted); font-family: var(--sans); font-size: 12px;
     }
     .trace-chev {
-      color: var(--subtle); font-size: 11px; width: 14px; text-align: center; flex-shrink: 0;
+      color: var(--subtle); font-size: 11px; width: 12px; text-align: center; flex-shrink: 0;
     }
-    .tool-status { flex-shrink: 0; font-size: 12.5px; font-weight: 700; width: 14px; text-align: center; }
+    .tool-status { flex-shrink: 0; font-size: 12px; font-weight: 700; width: 16px; text-align: center; }
     .tool-status.run { color: var(--accent); }
     .tool-status.ok { color: var(--ok); }
     .tool-status.err { color: var(--err); }
@@ -2373,21 +2375,24 @@
       return cleaned.length > 90 ? cleaned.slice(0, 90) + "…" : cleaned;
     }
 
-    function appendThoughtCard(initialText = "", { collapsed = true, durationSec = null } = {}) {
+    function appendThoughtCard(initialText = "", { collapsed = true, durationSec = null, running = false } = {}) {
       const log = $("chatLog");
       const empty = log.querySelector(".empty-state");
       if (empty) empty.remove();
       const shouldOpen = !collapsed;
       const card = document.createElement("div");
       card.className = "thought-card" + (shouldOpen ? " open" : "");
-      const label = durationSec != null ? `생각 완료 (${durationSec.toFixed(1)}s)` : "생각 과정";
-      const preview = extractThoughtPreview(initialText);
+      const preview = extractThoughtPreview(initialText) || (running ? "..." : "");
+      const durText = durationSec != null ? `${durationSec.toFixed(1)}s` : "";
+      const stCls = running ? "run" : "ok";
+      const stGlyph = running ? "⠋" : "✓";
       card.innerHTML = `
         <div class="thought-hdr">
           <span class="trace-chev">${shouldOpen ? "▾" : "▸"}</span>
           <span class="trace-pill think">THINK</span>
-          <span class="thought-title">${escapeHtml(label)}</span>
           <span class="thought-preview">${escapeHtml(preview)}</span>
+          <span class="tool-dur">${escapeHtml(durText)}</span>
+          <span class="tool-status ${stCls}">${stGlyph}</span>
         </div>
         <div class="thought-body"></div>
       `;
@@ -2400,25 +2405,51 @@
       return card;
     }
 
+    function getToolBadgeInfo(toolName) {
+      const name = String(toolName || "");
+      const shortName = name.replace(/^mcp__(?:serena|context_mode)__/, "");
+      if (name === "read") return { label: "READ", cls: "read" };
+      if (name === "write") return { label: "WRITE", cls: "write" };
+      if (
+        name === "edit" ||
+        shortName.startsWith("replace_") ||
+        shortName.startsWith("insert_") ||
+        shortName === "rename_symbol"
+      ) {
+        return { label: "EDIT", cls: "edit" };
+      }
+      if (name === "bash" || shortName === "ctx_execute" || shortName === "ctx_batch") {
+        return { label: "RUN", cls: "run" };
+      }
+      if (
+        shortName.startsWith("find_") ||
+        shortName === "get_symbols_overview" ||
+        shortName === "ctx_search"
+      ) {
+        return { label: "FIND", cls: "find" };
+      }
+      return { label: "ACTION", cls: "action" };
+    }
+
     function formatClientToolSummary(toolName, args) {
-      const shortName = String(toolName || "tool").replace(/^mcp__(?:serena|context_mode)__/, "");
+      const shortName = String(toolName || "action").replace(/^mcp__(?:serena|context_mode)__/, "");
       if (!args || typeof args !== "object") return shortName;
       if ((toolName === "read" || toolName === "write" || toolName === "edit") && args.path) {
-        return `${shortName}  ${args.path}`;
+        return args.path;
       }
       if (toolName === "bash" && args.command) {
         const cmd = String(args.command).replace(/\s+/g, " ").trim();
-        return `bash  ${cmd.length > 80 ? cmd.slice(0, 80) + "…" : cmd}`;
+        return cmd.length > 90 ? cmd.slice(0, 90) + "…" : cmd;
       }
       if (shortName === "ctx_execute" && args.code) {
         const first = String(args.code).trim().split("\n")[0] || "";
-        return `ctx_execute  ${first.slice(0, 70)}`;
+        return first.slice(0, 80);
       }
       if (args.relative_path) {
         const sym = args.name_path || args.name_path_pattern || "";
-        return `${shortName}  ${args.relative_path}${sym ? ` :: ${sym}` : ""}`;
+        return `${args.relative_path}${sym ? ` · ${sym}` : ""}`;
       }
-      if (args.name_path_pattern) return `${shortName}  ${args.name_path_pattern}`;
+      if (args.name_path_pattern) return args.name_path_pattern;
       return shortName;
     }
 
@@ -2441,6 +2472,7 @@
       const empty = log.querySelector(".empty-state");
       if (empty) empty.remove();
 
+      const badge = getToolBadgeInfo(toolName);
       let card = toolCallId ? state.toolCards.get(toolCallId) : null;
       if (!card) {
         card = document.createElement("div");
@@ -2448,10 +2480,10 @@
         card.innerHTML = `
           <div class="tool-hdr">
             <span class="trace-chev">▸</span>
-            <span class="tool-status run">⠋</span>
-            <span class="trace-pill tool">TOOL</span>
+            <span class="trace-pill ${badge.cls}">${badge.label}</span>
             <span class="tool-summary"></span>
             <span class="tool-dur"></span>
+            <span class="tool-status run">⠋</span>
           </div>
           <div class="tool-body"></div>
         `;
@@ -2477,8 +2509,8 @@
       const fileArg = extractToolFileArg(toolName, effectiveArgs);
       const resolvedFile = fileArg ? resolveFileMention(fileArg) : null;
       if (resolvedFile) {
-        const shortName = String(toolName || "tool").replace(/^mcp__(?:serena|context_mode)__/, "");
-        sumEl.innerHTML = `<span>${escapeHtml(shortName)} </span>${buildFileRefHtml(escapeHtml(fileArg), resolvedFile)}`;
+        const sym = effectiveArgs?.name_path || effectiveArgs?.name_path_pattern || "";
+        sumEl.innerHTML = `${buildFileRefHtml(escapeHtml(fileArg), resolvedFile)}${sym ? ` <span style="color:var(--muted);">· ${escapeHtml(sym)}</span>` : ""}`;
       } else {
         sumEl.textContent = rawSummary;
       }
@@ -2487,7 +2519,7 @@
       if (durationMs != null) {
         durEl.textContent = durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${Math.round(durationMs)}ms`;
       } else if (status === "run") {
-        durEl.textContent = "실행 중";
+        durEl.textContent = "";
       }
 
       const bodyEl = card.querySelector(".tool-body");
@@ -4084,15 +4116,11 @@
         if (ae.type === "thinking_start") {
           state.currentThoughtText = "";
           state.currentThoughtStart = Date.now();
-          state.currentThoughtEl = appendThoughtCard("", { collapsed: false });
-          const titleEl = state.currentThoughtEl.querySelector(".thought-title");
-          if (titleEl) titleEl.textContent = "생각 중...";
+          state.currentThoughtEl = appendThoughtCard("", { collapsed: false, running: true });
         } else if (ae.type === "thinking_delta") {
           if (!state.currentThoughtEl) {
             state.currentThoughtStart = Date.now();
-            state.currentThoughtEl = appendThoughtCard("", { collapsed: false });
-            const titleEl = state.currentThoughtEl.querySelector(".thought-title");
-            if (titleEl) titleEl.textContent = "생각 중...";
+            state.currentThoughtEl = appendThoughtCard("", { collapsed: false, running: true });
           }
           state.currentThoughtText += ae.delta || "";
           const bodyEl = state.currentThoughtEl.querySelector(".thought-body");
@@ -4106,8 +4134,13 @@
         } else if (ae.type === "thinking_end") {
           if (state.currentThoughtEl) {
             const sec = Math.max(0.1, (Date.now() - (state.currentThoughtStart || Date.now())) / 1000);
-            const titleEl = state.currentThoughtEl.querySelector(".thought-title");
-            if (titleEl) titleEl.textContent = `생각 완료 (${sec.toFixed(1)}s)`;
+            const durEl = state.currentThoughtEl.querySelector(".tool-dur");
+            if (durEl) durEl.textContent = `${sec.toFixed(1)}s`;
+            const stEl = state.currentThoughtEl.querySelector(".tool-status");
+            if (stEl) {
+              stEl.className = "tool-status ok";
+              stEl.textContent = "✓";
+            }
             const prevEl = state.currentThoughtEl.querySelector(".thought-preview");
             if (prevEl) prevEl.textContent = extractThoughtPreview(state.currentThoughtText);
             setCardExpanded(state.currentThoughtEl, false);
