@@ -1201,6 +1201,30 @@ export function startUiServer({ port = 3742 } = {}) {
       return;
     }
 
+    const editQueuedMatch =
+      req.method === "PATCH" && pathname.match(/^\/api\/session\/queue\/([^/]+)$/);
+    if (editQueuedMatch) {
+      try {
+        const itemId = decodeURIComponent(editQueuedMatch[1]);
+        const body = await readBody(req);
+        const targetId = body.conversationId || activeConversationId || "__adhoc__";
+        const sess = sessions.get(targetId);
+        if (!sess) return sendJson(res, 404, { error: "세션을 찾을 수 없습니다." });
+        const item = sess.queue.find((q) => q.id === itemId);
+        if (!item) return sendJson(res, 404, { error: "큐 항목을 찾을 수 없습니다." });
+        const nextMsg = String(body.message ?? "").trim();
+        if (!nextMsg && (!item.attachments || item.attachments.length === 0)) {
+          return sendJson(res, 400, { error: "메시지를 입력하세요." });
+        }
+        item.message = nextMsg;
+        broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+        sendJson(res, 200, { ok: true, item, queue: sess.queue });
+      } catch (e) {
+        sendJson(res, 500, { error: e.message });
+      }
+      return;
+    }
+
     const delQueuedMatch =
       req.method === "DELETE" && pathname.match(/^\/api\/session\/queue\/([^/]+)$/);
     if (delQueuedMatch) {
