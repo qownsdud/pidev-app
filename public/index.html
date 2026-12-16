@@ -218,18 +218,6 @@
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
     }
     .hdr-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
-    .hdr-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-    .trace-toggle-btn {
-      height: 26px; padding: 0 10px; border-radius: 999px;
-      border: 1px solid var(--border-strong); background: #fff; color: var(--text-strong);
-      font-family: var(--mono); font-size: 11px; font-weight: 600; cursor: pointer;
-      display: inline-flex; align-items: center; gap: 5px; box-shadow: var(--shadow-xs);
-      transition: background 0.14s, border-color 0.14s, color 0.14s;
-    }
-    .trace-toggle-btn:hover { background: var(--accent-soft); border-color: #a5b4fc; color: var(--accent-hover); }
-    .trace-toggle-btn.detailed {
-      background: var(--accent-soft); border-color: #818cf8; color: #3730a3;
-    }
     .hdr-prompt-tag {
       color: #4f46e5; font-family: var(--mono); font-size: 11px; font-weight: 700;
       padding: 2px 8px; border-radius: 999px;
@@ -960,11 +948,6 @@
           <span class="hdr-prompt-tag">pidev$</span>
           <span class="hdr-path" id="activeScopePath">no scope selected</span>
         </div>
-        <div class="hdr-right">
-          <button type="button" class="trace-toggle-btn" id="btnTraceMode" title="생각·도구 작업 과정을 전체 간략히 / 자세히 보기">
-            <span id="traceModeLabel">▸ compact</span>
-          </button>
-        </div>
       </header>
 
       <div class="scope-tabs" id="scopeTabs"></div>
@@ -1127,7 +1110,6 @@
       models: [],
       autoScroll: true,
       hasUnreadBelow: false,
-      traceMode: localStorage.getItem("pidev.traceMode") === "detailed" ? "detailed" : "compact",
     };
 
     const $ = (id) => document.getElementById(id);
@@ -2378,28 +2360,11 @@
       return div;
     }
 
-    function syncTraceModeUI() {
-      const btn = $("btnTraceMode");
-      const label = $("traceModeLabel");
-      const isDetailed = state.traceMode === "detailed";
-      if (btn) btn.classList.toggle("detailed", isDetailed);
-      if (label) label.textContent = isDetailed ? "▾ detailed" : "▸ compact";
-    }
-
     function setCardExpanded(card, open) {
       if (!card) return;
       card.classList.toggle("open", open);
       const chev = card.querySelector(".trace-chev");
       if (chev) chev.textContent = open ? "▾" : "▸";
-    }
-
-    function applyTraceModeToAllCards() {
-      const isDetailed = state.traceMode === "detailed";
-      const cards = $("chatLog").querySelectorAll(".thought-card, .tool-card");
-      for (const c of cards) {
-        setCardExpanded(c, isDetailed);
-      }
-      keepChatPinnedAfterLayout();
     }
 
     function extractThoughtPreview(text) {
@@ -2408,11 +2373,11 @@
       return cleaned.length > 90 ? cleaned.slice(0, 90) + "…" : cleaned;
     }
 
-    function appendThoughtCard(initialText = "", { collapsed = null, durationSec = null } = {}) {
+    function appendThoughtCard(initialText = "", { collapsed = true, durationSec = null } = {}) {
       const log = $("chatLog");
       const empty = log.querySelector(".empty-state");
       if (empty) empty.remove();
-      const shouldOpen = collapsed === null ? state.traceMode === "detailed" : !collapsed;
+      const shouldOpen = !collapsed;
       const card = document.createElement("div");
       card.className = "thought-card" + (shouldOpen ? " open" : "");
       const label = durationSec != null ? `생각 완료 (${durationSec.toFixed(1)}s)` : "생각 과정";
@@ -2478,12 +2443,11 @@
 
       let card = toolCallId ? state.toolCards.get(toolCallId) : null;
       if (!card) {
-        const shouldOpen = state.traceMode === "detailed";
         card = document.createElement("div");
-        card.className = "tool-card" + (shouldOpen ? " open" : "");
+        card.className = "tool-card";
         card.innerHTML = `
           <div class="tool-hdr">
-            <span class="trace-chev">${shouldOpen ? "▾" : "▸"}</span>
+            <span class="trace-chev">▸</span>
             <span class="tool-status run">⠋</span>
             <span class="trace-pill tool">TOOL</span>
             <span class="tool-summary"></span>
@@ -3404,7 +3368,7 @@
           if (Array.isArray(m.content)) {
             for (const blk of m.content) {
               if (blk.type === "thinking" && blk.thinking) {
-                appendThoughtCard(blk.thinking, { collapsed: null });
+                appendThoughtCard(blk.thinking, { collapsed: true });
               } else if (blk.type === "toolCall" || blk.type === "tool_use") {
                 const tcId = blk.id || blk.toolCallId || `hist-${Math.random().toString(36).slice(2, 8)}`;
                 appendOrUpdateToolCard({
@@ -3783,15 +3747,6 @@
       }
     });
 
-    // Global trace view toggle (간략히 보기 <-> 자세히 보기)
-    syncTraceModeUI();
-    $("btnTraceMode").onclick = () => {
-      state.traceMode = state.traceMode === "detailed" ? "compact" : "detailed";
-      localStorage.setItem("pidev.traceMode", state.traceMode);
-      syncTraceModeUI();
-      applyTraceModeToAllCards();
-    };
-
     // Live activity bar drawer toggle
     $("liveActivityHdr").onclick = () => {
       state.activityDrawerOpen = !state.activityDrawerOpen;
@@ -4155,7 +4110,7 @@
             if (titleEl) titleEl.textContent = `생각 완료 (${sec.toFixed(1)}s)`;
             const prevEl = state.currentThoughtEl.querySelector(".thought-preview");
             if (prevEl) prevEl.textContent = extractThoughtPreview(state.currentThoughtText);
-            setCardExpanded(state.currentThoughtEl, state.traceMode === "detailed");
+            setCardExpanded(state.currentThoughtEl, false);
             state.currentThoughtEl = null;
           }
         } else if (ae.type === "text_delta") {
