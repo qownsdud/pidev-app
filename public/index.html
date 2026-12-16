@@ -218,6 +218,22 @@
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
     }
     .hdr-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+    .hdr-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .trace-toggle-btn {
+      height: 30px; padding: 0 12px; border-radius: 999px;
+      border: 1px solid var(--border-strong); background: #fff; color: var(--text-strong);
+      font-family: var(--sans); font-size: 12px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; box-shadow: var(--shadow-xs);
+      transition: background 0.14s, border-color 0.14s, color 0.14s;
+    }
+    .trace-toggle-btn:hover { background: var(--accent-soft); border-color: #a5b4fc; color: var(--accent-hover); }
+    .trace-toggle-btn.detailed {
+      background: var(--accent-soft); border-color: #818cf8; color: #3730a3;
+    }
+    .trace-dot {
+      width: 7px; height: 7px; border-radius: 50%; background: var(--subtle); flex-shrink: 0;
+    }
+    .trace-toggle-btn.detailed .trace-dot { background: var(--accent); }
     .hdr-prompt-tag {
       color: #4f46e5; font-family: var(--mono); font-size: 11.5px; font-weight: 700;
       padding: 3px 9px; border-radius: 999px;
@@ -269,9 +285,10 @@
       position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column;
     }
     .chat-scroll {
-      flex: 1; overflow-y: auto; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 14px;
+      flex: 1; overflow-y: auto; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 12px;
       font-size: 13.5px; line-height: 1.72;
     }
+    .chat-scroll > * { flex-shrink: 0; }
     .scroll-bottom-btn {
       position: absolute; right: 24px; bottom: 16px; z-index: 30;
       display: none; align-items: center; gap: 7px;
@@ -319,8 +336,7 @@
       box-shadow: var(--shadow-xs);
     }
     .msg-user-body { padding-right: 68px; }
-    .msg-user-text { white-space: pre-wrap; font-size: 13.5px; color: #1e293b; }
-    .msg-user-text::before { content: "> "; color: #6366f1; font-family: var(--mono); font-weight: 700; }
+    .msg-user-text { white-space: pre-wrap; font-size: 13.5px; color: #1e293b; line-height: 1.65; }
     .msg.assistant {
       color: var(--text); padding: 14px 18px 12px; border-radius: var(--radius-lg);
       background: #ffffff; border: 1px solid var(--border);
@@ -783,27 +799,57 @@
     .thought-card, .tool-card {
       width: 100%; max-width: 1040px; margin: 0 auto; border-radius: var(--radius-md);
       border: 1px solid var(--border); background: #ffffff;
-      font-family: var(--mono); font-size: 12px; box-shadow: var(--shadow-xs); overflow: hidden;
+      font-family: var(--mono); font-size: 12px; box-shadow: var(--shadow-xs);
+      flex-shrink: 0; overflow: hidden;
+    }
+    .thought-card {
+      border-left: 3px solid #a5b4fc;
+      background: #fcfcff;
+    }
+    .tool-card {
+      border-left: 3px solid #93c5fd;
     }
     .thought-hdr, .tool-hdr {
-      display: flex; align-items: center; gap: 8px; padding: 7px 13px;
-      cursor: pointer; color: var(--muted); user-select: none; transition: background 0.12s;
+      display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+      cursor: pointer; color: var(--text); user-select: none;
+      transition: background 0.12s;
     }
     .thought-hdr:hover, .tool-hdr:hover { background: var(--bg-panel); color: var(--text-strong); }
-    .tool-status { flex-shrink: 0; font-size: 12px; font-weight: 700; }
+    .trace-pill {
+      font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+      padding: 2px 7px; border-radius: 999px; flex-shrink: 0;
+    }
+    .trace-pill.think { background: #eef2ff; color: #4f46e5; border: 1px solid #c7d2fe; }
+    .trace-pill.tool { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+    .thought-title {
+      font-weight: 600; color: #4338ca; flex-shrink: 0; font-size: 11.5px;
+    }
+    .thought-preview {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: var(--muted); font-family: var(--sans); font-size: 12px;
+    }
+    .trace-card-btn {
+      border: 1px solid var(--border-strong); background: #fff; color: var(--text);
+      padding: 2px 9px; border-radius: 999px; font-family: var(--sans); font-size: 11px; font-weight: 600;
+      cursor: pointer; flex-shrink: 0; transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .trace-card-btn:hover { background: var(--accent-soft); border-color: #a5b4fc; color: var(--accent-hover); }
+    .tool-status { flex-shrink: 0; font-size: 12.5px; font-weight: 700; width: 14px; text-align: center; }
     .tool-status.run { color: var(--warn); }
     .tool-status.ok { color: var(--ok); }
     .tool-status.err { color: var(--err); }
     .tool-summary {
       flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      color: var(--text);
+      color: var(--text-strong); font-weight: 500;
     }
-    .tool-dur { color: var(--subtle); font-size: 11px; flex-shrink: 0; }
+    .tool-dur { color: var(--muted); font-size: 11px; flex-shrink: 0; }
     .thought-body, .tool-body {
-      display: none; padding: 10px 13px; border-top: 1px solid var(--border);
-      color: var(--text); font-size: 11.5px; white-space: pre-wrap; word-break: break-word;
-      max-height: 220px; overflow-y: auto; background: #f8fafd;
+      display: none; padding: 11px 14px; border-top: 1px solid var(--border);
+      color: var(--text); font-size: 12px; line-height: 1.6;
+      white-space: pre-wrap; word-break: break-word;
+      max-height: 320px; overflow-y: auto; background: #f8fafd;
     }
+    .thought-body { font-family: var(--sans); color: #475569; }
     .thought-card.open .thought-body, .tool-card.open .tool-body { display: block; }
 
     .standalone-empty {
@@ -892,6 +938,12 @@
           <button class="icon-btn" id="btnShowSidebar" style="display:none;" title="사이드바 열기">»</button>
           <span class="hdr-prompt-tag">pidev$</span>
           <span class="hdr-path" id="activeScopePath">no scope selected</span>
+        </div>
+        <div class="hdr-right">
+          <button type="button" class="trace-toggle-btn" id="btnTraceMode" title="생각 과정 및 도구 작업 로그를 전체 펼치거나 간략히 보기">
+            <span class="trace-dot"></span>
+            <span id="traceModeLabel">작업 과정: 간략히</span>
+          </button>
         </div>
       </header>
 
@@ -1054,6 +1106,7 @@
       models: [],
       autoScroll: true,
       hasUnreadBelow: false,
+      traceMode: localStorage.getItem("pidev.traceMode") === "detailed" ? "detailed" : "compact",
     };
 
     const $ = (id) => document.getElementById(id);
@@ -2304,24 +2357,57 @@
       return div;
     }
 
-    function appendThoughtCard(initialText = "", { collapsed = true, durationSec = null } = {}) {
+    function syncTraceModeUI() {
+      const btn = $("btnTraceMode");
+      const label = $("traceModeLabel");
+      const isDetailed = state.traceMode === "detailed";
+      if (btn) btn.classList.toggle("detailed", isDetailed);
+      if (label) label.textContent = isDetailed ? "작업 과정: 자세히" : "작업 과정: 간략히";
+    }
+
+    function setCardExpanded(card, open) {
+      if (!card) return;
+      card.classList.toggle("open", open);
+      const toggleBtn = card.querySelector(".trace-card-btn");
+      if (toggleBtn) toggleBtn.textContent = open ? "간략히" : "자세히";
+    }
+
+    function applyTraceModeToAllCards() {
+      const isDetailed = state.traceMode === "detailed";
+      const cards = $("chatLog").querySelectorAll(".thought-card, .tool-card");
+      for (const c of cards) {
+        setCardExpanded(c, isDetailed);
+      }
+      keepChatPinnedAfterLayout();
+    }
+
+    function extractThoughtPreview(text) {
+      const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+      if (!cleaned) return "";
+      return cleaned.length > 90 ? cleaned.slice(0, 90) + "…" : cleaned;
+    }
+
+    function appendThoughtCard(initialText = "", { collapsed = null, durationSec = null } = {}) {
       const log = $("chatLog");
       const empty = log.querySelector(".empty-state");
       if (empty) empty.remove();
+      const shouldOpen = collapsed === null ? state.traceMode === "detailed" : !collapsed;
       const card = document.createElement("div");
-      card.className = "thought-card" + (collapsed ? "" : " open");
-      const label = durationSec != null ? `thought (${durationSec.toFixed(1)}s)` : "thinking...";
+      card.className = "thought-card" + (shouldOpen ? " open" : "");
+      const label = durationSec != null ? `생각 완료 (${durationSec.toFixed(1)}s)` : "생각 과정";
+      const preview = extractThoughtPreview(initialText);
       card.innerHTML = `
         <div class="thought-hdr">
-          <span class="thought-chev">${collapsed ? "▸" : "▾"}</span>
+          <span class="trace-pill think">THINK</span>
           <span class="thought-title">${escapeHtml(label)}</span>
+          <span class="thought-preview">${escapeHtml(preview)}</span>
+          <button type="button" class="trace-card-btn">${shouldOpen ? "간략히" : "자세히"}</button>
         </div>
         <div class="thought-body"></div>
       `;
       card.querySelector(".thought-body").textContent = initialText;
       card.querySelector(".thought-hdr").onclick = () => {
-        card.classList.toggle("open");
-        card.querySelector(".thought-chev").textContent = card.classList.contains("open") ? "▾" : "▸";
+        setCardExpanded(card, !card.classList.contains("open"));
       };
       log.appendChild(card);
       scrollChatToBottom(false);
@@ -2371,55 +2457,63 @@
 
       let card = toolCallId ? state.toolCards.get(toolCallId) : null;
       if (!card) {
+        const shouldOpen = state.traceMode === "detailed";
         card = document.createElement("div");
-        card.className = "tool-card";
+        card.className = "tool-card" + (shouldOpen ? " open" : "");
         card.innerHTML = `
           <div class="tool-hdr">
             <span class="tool-status run">⠋</span>
+            <span class="trace-pill tool">TOOL</span>
             <span class="tool-summary"></span>
             <span class="tool-dur"></span>
+            <button type="button" class="trace-card-btn">${shouldOpen ? "간략히" : "자세히"}</button>
           </div>
           <div class="tool-body"></div>
         `;
         card.querySelector(".tool-hdr").onclick = (e) => {
           if (e.target.closest(".file-ref")) return;
-          card.classList.toggle("open");
+          setCardExpanded(card, !card.classList.contains("open"));
         };
         log.appendChild(card);
         if (toolCallId) state.toolCards.set(toolCallId, card);
       }
+
+      if (args !== undefined) card._toolArgs = args;
+      const effectiveArgs = card._toolArgs;
+      if (outputText) card._toolOutput = outputText;
+      const effectiveOutput = card._toolOutput || "";
 
       const stEl = card.querySelector(".tool-status");
       stEl.className = "tool-status " + status;
       stEl.textContent = status === "run" ? "⠋" : status === "ok" ? "✓" : "✗";
 
       const sumEl = card.querySelector(".tool-summary");
-      const rawSummary = formatClientToolSummary(toolName, args);
-      const fileArg = extractToolFileArg(toolName, args);
+      const rawSummary = formatClientToolSummary(toolName, effectiveArgs);
+      const fileArg = extractToolFileArg(toolName, effectiveArgs);
       const resolvedFile = fileArg ? resolveFileMention(fileArg) : null;
       if (resolvedFile) {
         const shortName = String(toolName || "tool").replace(/^mcp__(?:serena|context_mode)__/, "");
-        sumEl.innerHTML = `<span>[${escapeHtml(shortName)}] </span>${buildFileRefHtml(escapeHtml(fileArg), resolvedFile)}`;
+        sumEl.innerHTML = `<span>${escapeHtml(shortName)} </span>${buildFileRefHtml(escapeHtml(fileArg), resolvedFile)}`;
       } else {
-        sumEl.textContent = `[tool] ${rawSummary}`;
+        sumEl.textContent = rawSummary;
       }
 
       const durEl = card.querySelector(".tool-dur");
       if (durationMs != null) {
         durEl.textContent = durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${Math.round(durationMs)}ms`;
       } else if (status === "run") {
-        durEl.textContent = "running";
+        durEl.textContent = "실행 중";
       }
 
       const bodyEl = card.querySelector(".tool-body");
       const parts = [];
-      if (args && Object.keys(args).length > 0) {
-        parts.push("args: " + JSON.stringify(args, null, 2));
+      if (effectiveArgs && Object.keys(effectiveArgs).length > 0) {
+        parts.push("args: " + JSON.stringify(effectiveArgs, null, 2));
       }
-      if (outputText) {
-        parts.push("output:\n" + outputText.slice(0, 3000));
+      if (effectiveOutput) {
+        parts.push("output:\n" + effectiveOutput.slice(0, 4000));
       }
-      bodyEl.textContent = parts.join("\n\n") || "(no details)";
+      bodyEl.textContent = parts.join("\n\n") || "(세부 출력 없음)";
       scrollChatToBottom(false);
       return card;
     }
@@ -3266,7 +3360,7 @@
           if (Array.isArray(m.content)) {
             for (const blk of m.content) {
               if (blk.type === "thinking" && blk.thinking) {
-                appendThoughtCard(blk.thinking, { collapsed: true });
+                appendThoughtCard(blk.thinking, { collapsed: null });
               } else if (blk.type === "toolCall" || blk.type === "tool_use") {
                 const tcId = blk.id || blk.toolCallId || `hist-${Math.random().toString(36).slice(2, 8)}`;
                 appendOrUpdateToolCard({
@@ -3602,6 +3696,15 @@
         sendPrompt();
       }
     });
+
+    // Global trace view toggle (간략히 보기 <-> 자세히 보기)
+    syncTraceModeUI();
+    $("btnTraceMode").onclick = () => {
+      state.traceMode = state.traceMode === "detailed" ? "compact" : "detailed";
+      localStorage.setItem("pidev.traceMode", state.traceMode);
+      syncTraceModeUI();
+      applyTraceModeToAllCards();
+    };
 
     // Live activity bar drawer toggle
     $("liveActivityHdr").onclick = () => {
@@ -3941,10 +4044,14 @@
           state.currentThoughtText = "";
           state.currentThoughtStart = Date.now();
           state.currentThoughtEl = appendThoughtCard("", { collapsed: false });
+          const titleEl = state.currentThoughtEl.querySelector(".thought-title");
+          if (titleEl) titleEl.textContent = "생각 중...";
         } else if (ae.type === "thinking_delta") {
           if (!state.currentThoughtEl) {
             state.currentThoughtStart = Date.now();
             state.currentThoughtEl = appendThoughtCard("", { collapsed: false });
+            const titleEl = state.currentThoughtEl.querySelector(".thought-title");
+            if (titleEl) titleEl.textContent = "생각 중...";
           }
           state.currentThoughtText += ae.delta || "";
           const bodyEl = state.currentThoughtEl.querySelector(".thought-body");
@@ -3952,15 +4059,17 @@
             bodyEl.textContent = state.currentThoughtText;
             bodyEl.scrollTop = bodyEl.scrollHeight;
           }
+          const prevEl = state.currentThoughtEl.querySelector(".thought-preview");
+          if (prevEl) prevEl.textContent = extractThoughtPreview(state.currentThoughtText);
           scrollChatToBottom(false);
         } else if (ae.type === "thinking_end") {
           if (state.currentThoughtEl) {
             const sec = Math.max(0.1, (Date.now() - (state.currentThoughtStart || Date.now())) / 1000);
             const titleEl = state.currentThoughtEl.querySelector(".thought-title");
-            const chevEl = state.currentThoughtEl.querySelector(".thought-chev");
-            if (titleEl) titleEl.textContent = `thought (${sec.toFixed(1)}s)`;
-            state.currentThoughtEl.classList.remove("open");
-            if (chevEl) chevEl.textContent = "▸";
+            if (titleEl) titleEl.textContent = `생각 완료 (${sec.toFixed(1)}s)`;
+            const prevEl = state.currentThoughtEl.querySelector(".thought-preview");
+            if (prevEl) prevEl.textContent = extractThoughtPreview(state.currentThoughtText);
+            setCardExpanded(state.currentThoughtEl, state.traceMode === "detailed");
             state.currentThoughtEl = null;
           }
         } else if (ae.type === "text_delta") {
