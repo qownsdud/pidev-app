@@ -678,16 +678,32 @@
     }
     .queue-item {
       display: flex; align-items: center; gap: 8px; padding: 7px 11px; border-radius: 10px;
-      border: 1px solid var(--border-strong); background: #fff; font-family: var(--sans); font-size: 12px;
-      box-shadow: var(--shadow-xs);
+      border: 1px solid var(--border-strong); background: #fff; font-family: var(--sans); font-size: 12.5px;
+      box-shadow: var(--shadow-xs); transition: border-color 0.12s, background 0.12s;
+    }
+    .queue-item.expanded {
+      align-items: flex-start;
+      border-color: #a5b4fc;
+      background: #fafbfe;
     }
     .queue-msg {
-      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-strong);
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: var(--text-strong); cursor: pointer; user-select: text;
+    }
+    .queue-msg:hover { color: var(--accent-hover); }
+    .queue-item.expanded .queue-msg {
+      white-space: pre-wrap; word-break: break-word; text-overflow: clip;
+      max-height: 220px; overflow-y: auto; line-height: 1.6; padding: 2px 0;
+    }
+    .queue-actions {
+      display: flex; align-items: center; gap: 5px; flex-shrink: 0;
     }
     .queue-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 24px; padding: 0 9px; line-height: 1;
       border: 1px solid var(--border-strong); background: var(--bg-panel); color: var(--text-strong);
-      padding: 4px 11px; border-radius: 7px; font-family: var(--sans); font-size: 11.5px; font-weight: 600;
-      cursor: pointer; flex-shrink: 0; transition: all 0.12s;
+      border-radius: 7px; font-family: var(--sans); font-size: 11px; font-weight: 600;
+      cursor: pointer; flex-shrink: 0; transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
     .queue-btn:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-hover); }
     .queue-btn.del:hover { border-color: #fda4af; color: var(--err); background: #ffe4e6; }
@@ -1442,7 +1458,7 @@
       queue: [],
       pendingAttachments: [],
       editingConvId: null,
-      editingQueueId: null,
+      expandedQueueIds: new Set(),
       draggingTabConvId: null,
       tabDropInfo: null,
       currentAssistantEl: null,
@@ -3423,7 +3439,7 @@
       const bar = $("queueBar");
       const items = state.queue || [];
       if (!items.length) {
-        state.editingQueueId = null;
+        state.expandedQueueIds.clear();
         bar.classList.remove("visible");
         bar.innerHTML = "";
         return;
@@ -3431,90 +3447,61 @@
       bar.classList.add("visible");
       bar.innerHTML = `<div class="queue-hdr">queued (${items.length})</div>`;
       for (const item of items) {
+        const isExpanded = state.expandedQueueIds.has(item.id);
         const row = document.createElement("div");
-        row.className = "queue-item";
-
-        if (state.editingQueueId === item.id) {
-          const inp = document.createElement("input");
-          inp.type = "text";
-          inp.className = "rename-input";
-          inp.value = item.message || "";
-          let done = false;
-          const commit = async (save) => {
-            if (done) return;
-            done = true;
-            state.editingQueueId = null;
-            const nextMsg = inp.value.trim();
-            if (save && (nextMsg || (item.attachments && item.attachments.length > 0)) && nextMsg !== item.message) {
-              await fetch(`/api/session/queue/${encodeURIComponent(item.id)}`, {
-                method: "PATCH",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  conversationId: state.activeConversationId,
-                  message: nextMsg,
-                }),
-              });
-            } else {
-              renderQueueBar();
-            }
-          };
-          inp.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              commit(true);
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              commit(false);
-            }
-          });
-          const saveBtn = document.createElement("button");
-          saveBtn.type = "button";
-          saveBtn.className = "queue-btn";
-          saveBtn.textContent = "✓";
-          saveBtn.title = "저장";
-          saveBtn.onmousedown = (e) => e.preventDefault();
-          saveBtn.onclick = () => commit(true);
-
-          const cancelBtn = document.createElement("button");
-          cancelBtn.type = "button";
-          cancelBtn.className = "queue-btn del";
-          cancelBtn.textContent = "×";
-          cancelBtn.title = "취소";
-          cancelBtn.onmousedown = (e) => e.preventDefault();
-          cancelBtn.onclick = () => commit(false);
-
-          row.appendChild(inp);
-          row.appendChild(saveBtn);
-          row.appendChild(cancelBtn);
-          bar.appendChild(row);
-          setTimeout(() => {
-            inp.focus();
-            inp.select();
-          }, 0);
-          continue;
-        }
+        row.className = "queue-item" + (isExpanded ? " expanded" : "");
 
         const attCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
         const attTag = attCount > 0 ? `[+${attCount} file${attCount > 1 ? "s" : ""}] ` : "";
         const label = `${attTag}${item.message || "(attachment)"}`;
         row.innerHTML = `
-          <span class="queue-msg" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
-          <button type="button" class="queue-btn" data-act="send-now" title="즉시 전송 (steer)">↗ send</button>
-          <button type="button" class="queue-btn" data-act="edit" title="수정">✎</button>
-          <button type="button" class="queue-btn del" data-act="del" title="삭제">×</button>
+          <span class="queue-msg" title="클릭하여 전체 내용 펼치기/접기">${escapeHtml(label)}</span>
+          <div class="queue-actions">
+            <button type="button" class="queue-btn" data-act="send-now" title="즉시 전송 (steer)">↗ send</button>
+            <button type="button" class="queue-btn" data-act="edit" title="큐 취소 후 입력창으로 되돌려 수정">✎</button>
+            <button type="button" class="queue-btn del" data-act="del" title="삭제">×</button>
+          </div>
         `;
+        row.querySelector(".queue-msg").onclick = () => {
+          if (state.expandedQueueIds.has(item.id)) {
+            state.expandedQueueIds.delete(item.id);
+            row.classList.remove("expanded");
+          } else {
+            state.expandedQueueIds.add(item.id);
+            row.classList.add("expanded");
+          }
+          keepChatPinnedAfterLayout();
+        };
         row.querySelector("[data-act='send-now']").onclick = async () => {
+          state.expandedQueueIds.delete(item.id);
           await fetch(`/api/session/queue/${encodeURIComponent(item.id)}/send`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ conversationId: state.activeConversationId }),
           });
         };
-        row.querySelector("[data-act='edit']").onclick = () => {
-          state.editingQueueId = item.id;
-          renderQueueBar();
+        row.querySelector("[data-act='edit']").onclick = async () => {
+          state.expandedQueueIds.delete(item.id);
+          await fetch(
+            `/api/session/queue/${encodeURIComponent(item.id)}?conversationId=${encodeURIComponent(state.activeConversationId || "")}`,
+            { method: "DELETE" }
+          );
+          const ta = $("promptInput");
+          const existing = ta.value;
+          const restored = item.message || "";
+          ta.value = existing ? `${restored}\n${existing}` : restored;
+          if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+            state.pendingAttachments = [...item.attachments, ...state.pendingAttachments];
+            renderAttachBar();
+          }
+          composerCollapsedPreview = false;
+          autoResizePromptInput();
+          updateSendButton();
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
         };
         row.querySelector("[data-act='del']").onclick = async () => {
+          state.expandedQueueIds.delete(item.id);
           await fetch(
             `/api/session/queue/${encodeURIComponent(item.id)}?conversationId=${encodeURIComponent(state.activeConversationId || "")}`,
             { method: "DELETE" }
