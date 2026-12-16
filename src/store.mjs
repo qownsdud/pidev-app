@@ -301,6 +301,126 @@ export function deleteConversation(convId) {
   return store;
 }
 
+function findSessionJsonlPath(convId) {
+  const dir = getSessionsDir();
+  if (!fs.existsSync(dir)) return null;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!ent.isFile() || !ent.name.endsWith(".jsonl")) continue;
+    if (!ent.name.includes(convId)) continue;
+    const full = path.join(dir, ent.name);
+    try {
+      const content = fs.readFileSync(full, "utf8");
+      const nl = content.indexOf("\n");
+      const firstLine = nl === -1 ? content : content.slice(0, nl);
+      const hdr = JSON.parse(firstLine);
+      if (hdr && hdr.type === "session" && hdr.id === convId) {
+        return full;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function getActiveBranchEntries(rawLines) {
+  const parsed = [];
+  for (const line of rawLines) {
+    if (!line.trim()) continue;
+    try {
+      parsed.push({ raw: line, obj: JSON.parse(line) });
+    } catch {}
+  }
+  if (parsed.length === 0) return { header: null, chain: [] };
+  const header = parsed[0];
+  const entries = parsed.slice(1);
+  if (entries.length === 0) return { header, chain: [] };
+
+  const byId = new Map();
+  for (const e of entries) {
+    if (e.obj && e.obj.id) byId.set(e.obj.id, e);
+  }
+  // Walk back from last entry along parentId to get the exact active branch
+  const leaf = entries[entries.length - 1];
+  if (!leaf.obj?.id) {
+    return { header, chain: entries };
+  }
+  const chain = [];
+  const seen = new Set();
+  let cur = leaf;
+  while (cur && cur.obj && !seen.has(cur.obj.id)) {
+    seen.add(cur.obj.id);
+    chain.push(cur);
+    cur = cur.obj.parentId ? byId.get(cur.obj.parentId) : null;
+  }
+  chain.reverse();
+  return { header, chain };
+}
+
+export function countSessionUserTurns(convId) {
+  const filePath = findSessionJsonlPath(convId);
+  if (!filePath) return 0;
+  try {
+    const rawLines = fs.readFileSync(filePath, "utf8").split("\n");
+    const { chain } = getActiveBranchEntries(rawLines);
+    let count = 0;
+    for (const e of chain) {
+      if (e.obj?.type === "message" && e.obj.message?.role === "user") count++;
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+export function truncateSessionBeforeUserTurn(convId, turnIndex) {
+  const filePath = findSessionJsonlPath(convId);
+  if (!filePath) {
+    return { found: false, originalAttachments: [] };
+  }
+  const rawLines = fs.readFileSync(filePath, "utf8").split("\n");
+  const { header, chain } = getActiveBranchEntries(rawLines);
+  if (!header) return { found: false, originalAttachments: [] };
+
+  let userIdx = 0;
+  let cutPos = -1;
+  let originalAttachments = [];
+
+  for (let i = 0; i < chain.length; i++) {
+    const obj = chain[i].obj;
+    if (obj?.type === "message" && obj.message?.role === "user") {
+      if (userIdx === turnIndex) {
+        cutPos = i;
+        // Extract original attachment metadata if present
+        const content = obj.message.content;
+        const text =
+          typeof content === "string"
+            ? content
+            : Array.isArray(content)
+              ? content.filter((b) => b.type === "text" && b.text).map((b) => b.text).join("\n")
+              : "";
+        const m = text.match(/^<!-- pidev-attachments: (\[.*?\]) -->\n/);
+        if (m) {
+          try {
+            originalAttachments = JSON.parse(m[1]);
+          } catch {}
+        }
+        break;
+      }
+      userIdx++;
+    }
+  }
+
+  if (cutPos === -1) {
+    throw new Error(`대화 턴 #${turnIndex + 1}을 찾을 수 없습니다.`);
+  }
+
+  const kept = [header.raw, ...chain.slice(0, cutPos).map((e) => e.raw)];
+  const tmpPath = `${filePath}.tmp.${Date.now()}`;
+  fs.writeFileSync(tmpPath, kept.join("\n") + "\n", "utf8");
+  fs.renameSync(tmpPath, filePath);
+
+  return { found: true, keptCount: cutPos, originalAttachments };
+}
+
 function updateSessionFileCwd(convId, newCwd) {
   const dir = getSessionsDir();
   if (!fs.existsSync(dir)) return false;

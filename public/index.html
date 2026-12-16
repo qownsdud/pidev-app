@@ -370,12 +370,13 @@
 
     .msg { position: relative; width: 100%; max-width: 1040px; margin: 0 auto; word-break: break-word; }
     .msg.user {
-      color: var(--text-strong); padding: 9px 14px; border-radius: var(--radius-lg);
+      color: var(--text-strong); padding: 11px 16px 10px; border-radius: var(--radius-lg);
       border: 1px solid #c7d2fe;
       background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 65%, #fdf2f8 100%);
       box-shadow: var(--shadow-xs);
+      display: flex; flex-direction: column;
     }
-    .msg-user-body { padding-right: 64px; }
+    .msg-user-body { min-width: 0; }
     .msg-user-text { white-space: pre-wrap; font-size: 13.5px; color: #1e293b; line-height: 1.65; }
     .msg.assistant {
       color: var(--text); padding: 11px 16px 10px; border-radius: var(--radius-lg);
@@ -385,28 +386,24 @@
     }
     .msg-body { min-width: 0; }
     .msg-actions {
-      display: flex; align-items: center; gap: 6px;
-      transition: opacity 0.15s;
-    }
-    .msg.user .msg-actions {
-      position: absolute; bottom: 7px; right: 9px; z-index: 5;
-      opacity: 0.78;
-    }
-    .msg.assistant .msg-actions {
       order: 2; align-self: flex-end; margin-top: 8px;
-      opacity: 0.85;
+      display: flex; align-items: center; gap: 5px;
+      opacity: 0.82; transition: opacity 0.15s;
     }
     .msg:hover .msg-actions,
     .msg:focus-within .msg-actions,
     .msg-actions.copied { opacity: 1; }
-    .msg-copy-btn, .code-copy-btn {
+    .msg-act-btn, .msg-copy-btn, .code-copy-btn {
       border: 1px solid var(--border-strong); background: #fff; color: var(--text);
       padding: 2px 9px; border-radius: 7px; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
       line-height: 1.35; cursor: pointer; user-select: none; box-shadow: var(--shadow-xs);
       transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
-    .msg-copy-btn:hover, .code-copy-btn:hover {
+    .msg-act-btn:hover, .msg-copy-btn:hover, .code-copy-btn:hover {
       border-color: var(--accent); color: var(--accent-hover); background: var(--accent-soft);
+    }
+    .msg-act-btn.danger:hover {
+      border-color: #fda4af; color: var(--err); background: #ffe4e6;
     }
     .msg-copy-btn.copied, .code-copy-btn.copied {
       border-color: #6ee7b7; color: #047857; background: #d1fae5;
@@ -859,6 +856,69 @@
     }
     .activity-drawer.open { display: block; }
 
+    .trace-group {
+      width: 100%; max-width: 1040px; margin: 0 auto; border-radius: var(--radius-md);
+      border: 1px solid var(--border); background: #ffffff;
+      font-family: var(--mono); font-size: 12px; box-shadow: var(--shadow-xs);
+      flex-shrink: 0; overflow: hidden;
+    }
+    .trace-group-hdr {
+      display: flex; align-items: center; gap: 7px; padding: 6px 12px;
+      cursor: pointer; color: var(--text); user-select: none;
+      background: #fafbfe; transition: background 0.12s;
+    }
+    .trace-group-hdr:hover { background: var(--bg-panel); color: var(--text-strong); }
+    .trace-pill.steps { background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe; }
+    .trace-group-summary {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: var(--text); font-family: var(--sans); font-size: 12px; font-weight: 500;
+    }
+    .trace-group-body {
+      display: none; flex-direction: column; gap: 5px;
+      padding: 7px 9px 9px; border-top: 1px solid var(--border);
+      background: #f6f8fc;
+    }
+    .trace-group.open .trace-group-body { display: flex; }
+
+    /* Turn Edit/Delete & Rollback Modal */
+    .modal-textarea {
+      width: 100%; min-height: 92px; max-height: 220px; padding: 10px 12px;
+      border-radius: 10px; border: 1.5px solid var(--border-strong); background: var(--bg);
+      color: var(--text-strong); font-family: var(--sans); font-size: 13px; line-height: 1.55;
+      outline: none; resize: vertical;
+    }
+    .modal-textarea:focus {
+      border-color: var(--accent); background: #fff;
+      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
+    }
+    .rollback-box {
+      margin-top: 12px; padding: 11px 13px; border-radius: 10px;
+      border: 1px solid var(--border-strong); background: var(--bg);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .rollback-opt {
+      display: flex; align-items: flex-start; gap: 8px; cursor: pointer;
+      font-size: 12.5px; color: var(--text-strong); font-weight: 500;
+    }
+    .rollback-opt input { margin-top: 2px; accent-color: var(--accent); cursor: pointer; }
+    .rollback-file-list {
+      display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto;
+      padding: 6px 8px; border-radius: 8px; background: #fff; border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 11.5px;
+    }
+    .rollback-file-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .rollback-tag {
+      font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; flex-shrink: 0;
+    }
+    .rollback-tag.restore { background: #e0f2fe; color: #0369a1; }
+    .rollback-tag.delete { background: #ffe4e6; color: #be123c; }
+    .cli-btn.danger {
+      background: #e11d48; color: #fff; border-color: transparent; font-weight: 600;
+    }
+    .cli-btn.danger:hover { filter: brightness(1.07); color: #fff; }
+
     .thought-card, .tool-card {
       width: 100%; max-width: 1040px; margin: 0 auto; border-radius: var(--radius-md);
       border: 1px solid var(--border); background: #ffffff;
@@ -1177,6 +1237,23 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="turnActionModal">
+    <div class="modal" style="width:520px;">
+      <div class="modal-hdr">
+        <h3 id="turnActionTitle">EDIT MESSAGE</h3>
+        <button class="icon-btn" id="btnCloseTurnModal">×</button>
+      </div>
+      <div id="turnActionDesc" style="font-size:12.5px; color:var(--muted); margin-bottom:10px;"></div>
+      <textarea class="modal-textarea" id="turnEditTextarea" placeholder="수정할 메시지를 입력하세요..."></textarea>
+      <div id="turnDeletePreview" style="display:none; padding:10px 12px; border-radius:10px; background:var(--bg); border:1px solid var(--border); font-size:12.5px; color:var(--text-strong); white-space:pre-wrap; max-height:120px; overflow-y:auto;"></div>
+      <div class="rollback-box" id="turnRollbackBox"></div>
+      <div class="modal-footer">
+        <button type="button" class="cli-btn" id="btnCancelTurnModal">취소</button>
+        <button type="button" class="cli-btn primary" id="btnConfirmTurnModal">적용</button>
+      </div>
+    </div>
+  </div>
+
   <div class="ctx-menu" id="tabContextMenu"></div>
   <div class="file-pick-pop" id="filePickPopover"></div>
 
@@ -1207,6 +1284,8 @@
       currentThoughtEl: null,
       currentThoughtText: "",
       currentThoughtStart: 0,
+      activeTraceGroup: null,
+      userTurnCounter: 0,
       toolCards: new Map(),
       touchedFiles: new Map(),
       fileIndex: {
@@ -2423,9 +2502,14 @@
       const log = $("chatLog");
       const empty = log.querySelector(".empty-state");
       if (empty) empty.remove();
+      if (cls === "user" || cls === "assistant") {
+        state.activeTraceGroup = null;
+      }
       const div = document.createElement("div");
       div.className = "msg " + cls;
       if (cls === "user") {
+        const turnIdx = state.userTurnCounter++;
+        div.dataset.turnIndex = String(turnIdx);
         let finalText = content;
         let finalAtts = Array.isArray(attachments) ? attachments : [];
         if (finalAtts.length === 0 && typeof content === "string" && content.startsWith("<!-- pidev-attachments:")) {
@@ -2437,7 +2521,11 @@
         for (const a of finalAtts) registerFileInIndex(a, a.root);
         const actions = document.createElement("div");
         actions.className = "msg-actions";
-        actions.innerHTML = `<button type="button" class="msg-copy-btn" title="메시지 복사">copy</button>`;
+        actions.innerHTML = `
+          <button type="button" class="msg-act-btn msg-edit-btn" title="이 메시지 수정 및 재실행">✎</button>
+          <button type="button" class="msg-act-btn danger msg-del-btn" title="이 메시지 및 이후 대화 삭제">×</button>
+          <button type="button" class="msg-copy-btn" title="메시지 복사">copy</button>
+        `;
         div.appendChild(actions);
 
         const bodyWrap = document.createElement("div");
@@ -2472,8 +2560,99 @@
     function setCardExpanded(card, open) {
       if (!card) return;
       card.classList.toggle("open", open);
-      const chev = card.querySelector(".trace-chev");
+      const chev = card.querySelector(":scope > div > .trace-chev");
       if (chev) chev.textContent = open ? "▾" : "▸";
+    }
+
+    function getOrCreateTraceGroup() {
+      const log = $("chatLog");
+      const empty = log.querySelector(".empty-state");
+      if (empty) empty.remove();
+      if (state.activeTraceGroup && log.contains(state.activeTraceGroup)) {
+        return state.activeTraceGroup;
+      }
+      const group = document.createElement("div");
+      group.className = "trace-group";
+      group.innerHTML = `
+        <div class="trace-group-hdr">
+          <span class="trace-chev">▸</span>
+          <span class="trace-pill steps">STEPS</span>
+          <span class="trace-group-summary">working...</span>
+          <span class="tool-dur"></span>
+          <span class="tool-status run">⠋</span>
+        </div>
+        <div class="trace-group-body"></div>
+      `;
+      group.querySelector(".trace-group-hdr").onclick = () => {
+        setCardExpanded(group, !group.classList.contains("open"));
+      };
+      log.appendChild(group);
+      state.activeTraceGroup = group;
+      scrollChatToBottom(false);
+      return group;
+    }
+
+    function updateTraceGroupSummary(group) {
+      if (!group) return;
+      const body = group.querySelector(".trace-group-body");
+      if (!body) return;
+      const cards = Array.from(body.children);
+      if (cards.length === 0) return;
+
+      const counts = new Map();
+      let anyRunning = false;
+      let anyError = false;
+      let lastRunningLabel = "";
+      let totalMs = 0;
+
+      for (const c of cards) {
+        const pill = c.querySelector(".trace-pill")?.textContent?.trim() || "STEP";
+        const pretty = pill.charAt(0).toUpperCase() + pill.slice(1).toLowerCase();
+        counts.set(pretty, (counts.get(pretty) || 0) + 1);
+
+        const st = c.querySelector(".tool-status");
+        if (st?.classList.contains("run")) {
+          anyRunning = true;
+          const sum = c.querySelector(".tool-summary")?.textContent?.trim() ||
+            c.querySelector(".thought-preview")?.textContent?.trim() || "";
+          lastRunningLabel = sum ? `${pretty} · ${sum}` : `${pretty}...`;
+        } else if (st?.classList.contains("err")) {
+          anyError = true;
+        }
+        if (typeof c._durationMs === "number") totalMs += c._durationMs;
+      }
+
+      const parts = [];
+      for (const [k, cnt] of counts.entries()) {
+        parts.push(cnt > 1 ? `${k} ×${cnt}` : k);
+      }
+      const summaryEl = group.querySelector(".trace-group-summary");
+      if (summaryEl) {
+        summaryEl.textContent = anyRunning && lastRunningLabel
+          ? `${lastRunningLabel} (${cards.length} steps)`
+          : `${parts.join(" · ")} (${cards.length} steps)`;
+      }
+
+      const durEl = group.querySelector(".trace-group-hdr .tool-dur");
+      if (durEl) {
+        if (totalMs >= 1000) durEl.textContent = `${(totalMs / 1000).toFixed(1)}s`;
+        else if (totalMs > 0) durEl.textContent = `${Math.round(totalMs)}ms`;
+        else durEl.textContent = "";
+      }
+
+      const stEl = group.querySelector(".trace-group-hdr .tool-status");
+      if (stEl) {
+        if (anyRunning) {
+          stEl.className = "tool-status run";
+          stEl.textContent = "⠋";
+        } else if (anyError) {
+          stEl.className = "tool-status err";
+          stEl.textContent = "✗";
+        } else {
+          stEl.className = "tool-status ok";
+          stEl.textContent = "✓";
+        }
+      }
     }
 
     function extractThoughtPreview(text) {
@@ -2483,12 +2662,13 @@
     }
 
     function appendThoughtCard(initialText = "", { collapsed = true, durationSec = null, running = false } = {}) {
-      const log = $("chatLog");
-      const empty = log.querySelector(".empty-state");
-      if (empty) empty.remove();
+      const group = getOrCreateTraceGroup();
+      const body = group.querySelector(".trace-group-body");
       const shouldOpen = !collapsed;
       const card = document.createElement("div");
       card.className = "thought-card" + (shouldOpen ? " open" : "");
+      card._traceGroup = group;
+      if (durationSec != null) card._durationMs = durationSec * 1000;
       const preview = extractThoughtPreview(initialText) || (running ? "..." : "");
       const durText = durationSec != null ? `${durationSec.toFixed(1)}s` : "";
       const stCls = running ? "run" : "ok";
@@ -2507,7 +2687,8 @@
       card.querySelector(".thought-hdr").onclick = () => {
         setCardExpanded(card, !card.classList.contains("open"));
       };
-      log.appendChild(card);
+      body.appendChild(card);
+      updateTraceGroupSummary(group);
       scrollChatToBottom(false);
       return card;
     }
@@ -2582,8 +2763,11 @@
       const badge = getToolBadgeInfo(toolName);
       let card = toolCallId ? state.toolCards.get(toolCallId) : null;
       if (!card) {
+        const group = getOrCreateTraceGroup();
+        const body = group.querySelector(".trace-group-body");
         card = document.createElement("div");
         card.className = "tool-card";
+        card._traceGroup = group;
         card.innerHTML = `
           <div class="tool-hdr">
             <span class="trace-chev">▸</span>
@@ -2598,7 +2782,7 @@
           if (e.target.closest(".file-ref")) return;
           setCardExpanded(card, !card.classList.contains("open"));
         };
-        log.appendChild(card);
+        body.appendChild(card);
         if (toolCallId) state.toolCards.set(toolCallId, card);
       }
 
@@ -2606,6 +2790,7 @@
       const effectiveArgs = card._toolArgs;
       if (outputText) card._toolOutput = outputText;
       const effectiveOutput = card._toolOutput || "";
+      if (durationMs != null) card._durationMs = durationMs;
 
       const stEl = card.querySelector(".tool-status");
       stEl.className = "tool-status " + status;
@@ -2638,6 +2823,7 @@
         parts.push("output:\n" + effectiveOutput.slice(0, 4000));
       }
       bodyEl.textContent = parts.join("\n\n") || "(세부 출력 없음)";
+      if (card._traceGroup) updateTraceGroupSummary(card._traceGroup);
       scrollChatToBottom(false);
       return card;
     }
@@ -2648,6 +2834,8 @@
       state.currentAssistantText = "";
       state.currentThoughtEl = null;
       state.currentThoughtText = "";
+      state.activeTraceGroup = null;
+      state.userTurnCounter = 0;
       state.toolCards.clear();
       state.autoScroll = true;
       state.hasUnreadBelow = false;
@@ -4419,7 +4607,180 @@
     $("chatLog").addEventListener("click", handleFileOrLinkClick);
     $("vpBody").addEventListener("click", handleFileOrLinkClick);
 
-    // Delegated click handler for code copy & message copy buttons
+    // --- Previous Turn Edit / Delete + Optional File Rollback ---
+    let pendingTurnAction = null;
+
+    function closeTurnActionModal() {
+      $("turnActionModal").classList.remove("open");
+      pendingTurnAction = null;
+    }
+
+    async function openTurnActionModal(action, turnIndex, rawText) {
+      if (!state.activeConversationId) return;
+      pendingTurnAction = { action, turnIndex, rawText };
+
+      const isEdit = action === "edit";
+      $("turnActionTitle").textContent = isEdit ? "EDIT MESSAGE & RE-RUN" : "DELETE MESSAGE";
+      $("turnActionDesc").textContent = isEdit
+        ? "이 메시지를 수정하면 이 메시지 이후의 대화 내역이 초기화되고 수정된 내용으로 다시 실행됩니다."
+        : "이 메시지와 그 이후의 모든 대화 내역이 삭제됩니다.";
+
+      const ta = $("turnEditTextarea");
+      const delPrev = $("turnDeletePreview");
+      const confirmBtn = $("btnConfirmTurnModal");
+
+      if (isEdit) {
+        ta.style.display = "block";
+        ta.value = rawText || "";
+        delPrev.style.display = "none";
+        confirmBtn.className = "cli-btn primary";
+        confirmBtn.textContent = "수정 후 재실행";
+      } else {
+        ta.style.display = "none";
+        delPrev.style.display = "block";
+        delPrev.textContent = rawText || "(파일 첨부 메시지)";
+        confirmBtn.className = "cli-btn danger";
+        confirmBtn.textContent = "삭제하기";
+      }
+
+      const rbBox = $("turnRollbackBox");
+      rbBox.innerHTML = `<div style="font-size:12px; color:var(--muted);">이후 변경된 파일 내역을 조회 중...</div>`;
+      $("turnActionModal").classList.add("open");
+      if (isEdit) setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 20);
+
+      try {
+        const res = await fetch(
+          `/api/conversations/${encodeURIComponent(state.activeConversationId)}/rollback-preview?fromTurn=${turnIndex}`
+        );
+        const data = await res.json();
+        const files = data.files || [];
+        if (files.length === 0) {
+          rbBox.innerHTML = `
+            <div style="font-size:12px; color:var(--muted);">
+              이 대화 이후 기록된 파일 변경 내역이 없습니다. (대화 내역만 ${isEdit ? "수정" : "삭제"}됩니다)
+            </div>
+          `;
+        } else {
+          const rowsHtml = files
+            .map((f) => {
+              const tagCls = f.willDo === "delete" ? "delete" : "restore";
+              const tagTxt = f.willDo === "delete" ? "생성 취소(삭제)" : "이전 내용 복원";
+              return `<div class="rollback-file-row"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeAttr(f.fullPath)}">${escapeHtml(f.relPath)}</span><span class="rollback-tag ${tagCls}">${tagTxt}</span></div>`;
+            })
+            .join("");
+          rbBox.innerHTML = `
+            <label class="rollback-opt">
+              <input type="radio" name="rbChoice" value="yes" checked />
+              <span>이 대화 이후 변경된 파일 롤백하기 (${files.length}개 파일)</span>
+            </label>
+            <div class="rollback-file-list">${rowsHtml}</div>
+            <label class="rollback-opt">
+              <input type="radio" name="rbChoice" value="no" />
+              <span>파일은 현재 상태 그대로 유지하고 대화만 ${isEdit ? "수정" : "삭제"}하기</span>
+            </label>
+          `;
+        }
+      } catch {
+        rbBox.innerHTML = `<div style="font-size:12px; color:var(--muted);">파일 변경 내역 조회 실패 — 대화만 ${isEdit ? "수정" : "삭제"}할 수 있습니다.</div>`;
+      }
+    }
+
+    async function confirmTurnActionModal() {
+      if (!pendingTurnAction || !state.activeConversationId) return;
+      const { action, turnIndex } = pendingTurnAction;
+      const newMessage = action === "edit" ? $("turnEditTextarea").value.trim() : "";
+      if (action === "edit" && !newMessage) {
+        alert("수정할 메시지를 입력하세요.");
+        return;
+      }
+      const rbRadio = document.querySelector("input[name='rbChoice']:checked");
+      const rollbackFiles = rbRadio ? rbRadio.value === "yes" : false;
+      const convId = state.activeConversationId;
+
+      const confirmBtn = $("btnConfirmTurnModal");
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "처리 중...";
+
+      try {
+        const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/turns/mutate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, turnIndex, newMessage, rollbackFiles }),
+        });
+        const data = await res.json();
+        confirmBtn.disabled = false;
+        if (!res.ok) {
+          confirmBtn.textContent = action === "edit" ? "수정 후 재실행" : "삭제하기";
+          return alert(data.error || "요청 처리 실패");
+        }
+
+        closeTurnActionModal();
+        state.projects = data.projects || state.projects;
+        state.conversations = data.conversations || state.conversations;
+        applyOpenedSession(data.conversation, data);
+
+        if (rollbackFiles && data.rollbackResult) {
+          const r = data.rollbackResult;
+          const totalRb = (r.restoredFiles?.length || 0) + (r.deletedFiles?.length || 0);
+          if (totalRb > 0) {
+            appendMsg(
+              "sys",
+              `[rollback] 복원 ${r.restoredFiles.length}개 · 삭제 ${r.deletedFiles.length}개`
+            );
+          }
+          // Refresh open viewer & cached sidebar folders + file index
+          const proj = state.projects.find((p) => p.id === state.activeProjectId);
+          if (proj) {
+            loadFileIndex(proj.path);
+            for (const dirPath of Array.from(state.dirCache.keys())) {
+              if (dirPath === proj.path || dirPath.startsWith(proj.path + "/")) {
+                const relDir = dirPath === proj.path ? "" : dirPath.slice(proj.path.length + 1);
+                fetchDirItems(proj.path, relDir, dirPath).then(() => renderSidebar());
+              }
+            }
+          }
+          if (state.viewerState?.type === "file" && !state.viewerState.isEditing) {
+            openFileViewer(
+              state.viewerState.root,
+              state.viewerState.relPath,
+              state.viewerState.fullPath
+            );
+          }
+        }
+
+        if (action === "edit" && data.editedDispatched) {
+          appendMsg("user", data.editedMessage || newMessage, false, data.editedAttachments || [], {
+            forceScroll: true,
+          });
+          state.isStreaming = true;
+          state.completedConvs.delete(convId);
+          state.runningConvs.add(convId);
+          state.activity = {
+            phase: "waiting",
+            detail: "수정된 메시지로 다시 응답 생성 중...",
+            startedAt: Date.now(),
+            lastEventAt: Date.now(),
+          };
+          updateSendButton();
+          renderActivityBar();
+          renderSidebar();
+          renderScopeTabs();
+        }
+      } catch (err) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = action === "edit" ? "수정 후 재실행" : "삭제하기";
+        alert(err.message || "오류가 발생했습니다.");
+      }
+    }
+
+    $("btnCloseTurnModal").onclick = closeTurnActionModal;
+    $("btnCancelTurnModal").onclick = closeTurnActionModal;
+    $("btnConfirmTurnModal").onclick = confirmTurnActionModal;
+    $("turnActionModal").onclick = (e) => {
+      if (e.target === $("turnActionModal")) closeTurnActionModal();
+    };
+
+    // Delegated click handler for code copy, message copy, and turn edit/delete buttons
     document.addEventListener("click", (e) => {
       const codeBtn = e.target.closest(".code-copy-btn");
       if (codeBtn) {
@@ -4427,6 +4788,24 @@
         e.stopPropagation();
         const codeEl = codeBtn.closest(".code-block")?.querySelector("pre code");
         if (codeEl) copyTextToClipboard(codeEl.textContent || "", codeBtn);
+        return;
+      }
+      const editBtn = e.target.closest(".msg-edit-btn");
+      if (editBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const msgEl = editBtn.closest(".msg.user");
+        if (!msgEl || msgEl.dataset.turnIndex == null) return;
+        openTurnActionModal("edit", Number(msgEl.dataset.turnIndex), msgEl.dataset.rawText || "");
+        return;
+      }
+      const delBtn = e.target.closest(".msg-del-btn");
+      if (delBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const msgEl = delBtn.closest(".msg.user");
+        if (!msgEl || msgEl.dataset.turnIndex == null) return;
+        openTurnActionModal("delete", Number(msgEl.dataset.turnIndex), msgEl.dataset.rawText || "");
         return;
       }
       const msgBtn = e.target.closest(".msg-copy-btn");
@@ -4630,10 +5009,14 @@
           }
           const prevEl = state.currentThoughtEl.querySelector(".thought-preview");
           if (prevEl) prevEl.textContent = extractThoughtPreview(state.currentThoughtText);
+          if (state.currentThoughtEl._traceGroup) {
+            updateTraceGroupSummary(state.currentThoughtEl._traceGroup);
+          }
           scrollChatToBottom(false);
         } else if (ae.type === "thinking_end") {
           if (state.currentThoughtEl) {
             const sec = Math.max(0.1, (Date.now() - (state.currentThoughtStart || Date.now())) / 1000);
+            state.currentThoughtEl._durationMs = sec * 1000;
             const durEl = state.currentThoughtEl.querySelector(".tool-dur");
             if (durEl) durEl.textContent = `${sec.toFixed(1)}s`;
             const stEl = state.currentThoughtEl.querySelector(".tool-status");
@@ -4644,6 +5027,9 @@
             const prevEl = state.currentThoughtEl.querySelector(".thought-preview");
             if (prevEl) prevEl.textContent = extractThoughtPreview(state.currentThoughtText);
             setCardExpanded(state.currentThoughtEl, false);
+            if (state.currentThoughtEl._traceGroup) {
+              updateTraceGroupSummary(state.currentThoughtEl._traceGroup);
+            }
             state.currentThoughtEl = null;
           }
         } else if (ae.type === "text_delta") {

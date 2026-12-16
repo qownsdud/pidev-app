@@ -13,6 +13,15 @@ import {
   resolveViewerRootAndRel,
 } from "./attachments.mjs";
 import {
+  beginTurnCheckpoint,
+  recordToolPreImage,
+  finalizeTurnCheckpoint,
+  getRollbackPreview,
+  rollbackFromTurn,
+  pruneCheckpointsFromTurn,
+  deleteConversationCheckpoints,
+} from "./checkpoints.mjs";
+import {
   loadStore,
   addProject,
   removeProject,
@@ -24,6 +33,8 @@ import {
   reorderScopeConversations,
   deleteConversation,
   getSessionsDir,
+  countSessionUserTurns,
+  truncateSessionBeforeUserTurn,
   assertAllowedRoot,
   listProjectDir,
   resolveProjectFile,
@@ -346,7 +357,17 @@ export function startUiServer({ port = 3742 } = {}) {
       return await sess.client.send({ type: "steer", ...rpcPayload });
     }
     const now = Date.now();
-    if (sess.conversationId) completedConvs.delete(sess.conversationId);
+    if (sess.conversationId && !sess.noSession) {
+      completedConvs.delete(sess.conversationId);
+      const turnIndex = countSessionUserTurns(sess.conversationId);
+      sess.activeTurnCheckpoint = beginTurnCheckpoint({
+        convId: sess.conversationId,
+        turnIndex,
+        userMessage: message,
+        projectRoot: getConvProjectRoot(sess.conversationId),
+        cwd: sess.cwd,
+      });
+    }
     sess.isStreaming = true;
     sess.liveAssistantText = "";
     sess.liveThinkingText = "";
@@ -542,6 +563,9 @@ export function startUiServer({ port = 3742 } = {}) {
             ? path.resolve(targetPath)
             : path.resolve(sess.cwd, targetPath);
           existedBefore = fs.existsSync(full);
+          if (sess.activeTurnCheckpoint) {
+            recordToolPreImage(sess.activeTurnCheckpoint, full);
+          }
         }
         const summary = summarizeToolActivity(ev.toolName, ev.args);
         const toolInfo = {
@@ -632,6 +656,12 @@ export function startUiServer({ port = 3742 } = {}) {
         sess.liveAssistantText = "";
         sess.liveThinkingText = "";
       } else if (ev.type === "agent_settled") {
+        if (sess.activeTurnCheckpoint) {
+          try {
+            finalizeTurnCheckpoint(sess.activeTurnCheckpoint);
+          } catch {}
+          sess.activeTurnCheckpoint = null;
+        }
         sess.isStreaming = false;
         sess.liveAssistantText = "";
         sess.liveThinkingText = "";
@@ -785,6 +815,7 @@ export function startUiServer({ port = 3742 } = {}) {
       for (const c of prevStore.conversations) {
         if (c.projectId === delId) {
           completedConvs.delete(c.id);
+          deleteConversationCheckpoints(c.id);
           const s = sessions.get(c.id);
           if (s) {
             s.client.stop();
@@ -938,11 +969,109 @@ export function startUiServer({ port = 3742 } = {}) {
       return;
     }
 
+    const rollbackPreviewMatch =
+      req.method === "GET" && pathname.match(/^\/api\/conversations\/([^/]+)\/rollback-preview$/);
+    if (rollbackPreviewMatch) {
+      try {
+        const convId = decodeURIComponent(rollbackPreviewMatch[1]);
+        const fromTurn = Math.max(0, Number(url.searchParams.get("fromTurn") || 0));
+        const preview = getRollbackPreview(convId, fromTurn);
+        sendJson(res, 200, { ok: true, ...preview });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return;
+    }
+
+    const mutateTurnMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/turns\/mutate$/);
+    if (mutateTurnMatch) {
+      try {
+        const convId = decodeURIComponent(mutateTurnMatch[1]);
+        const body = await readBody(req);
+        const action = body.action === "edit" ? "edit" : "delete";
+        const turnIndex = Number(body.turnIndex);
+        const rollbackFiles = Boolean(body.rollbackFiles);
+        const newMessage = String(body.newMessage || "").trim();
+
+        if (!Number.isInteger(turnIndex) || turnIndex < 0) {
+          return sendJson(res, 400, { error: "유효한 대화 위치(turnIndex)가 아닙니다." });
+        }
+        if (action === "edit" && !newMessage) {
+          return sendJson(res, 400, { error: "수정할 메시지를 입력하세요." });
+        }
+
+        const store = loadStore();
+        const conv = store.conversations.find((c) => c.id === convId);
+        if (!conv) return sendJson(res, 404, { error: "대화를 찾을 수 없습니다." });
+
+        // Stop any running RPC process for this conversation before rewriting JSONL
+        const prevSess = sessions.get(convId);
+        if (prevSess) {
+          if (prevSess.activeTurnCheckpoint) {
+            try {
+              finalizeTurnCheckpoint(prevSess.activeTurnCheckpoint);
+            } catch {}
+            prevSess.activeTurnCheckpoint = null;
+          }
+          prevSess.client.stop();
+          sessions.delete(convId);
+        }
+        completedConvs.delete(convId);
+
+        let rollbackResult = { restoredFiles: [], deletedFiles: [], skippedFiles: [] };
+        if (rollbackFiles) {
+          rollbackResult = rollbackFromTurn(convId, turnIndex);
+        } else {
+          pruneCheckpointsFromTurn(convId, turnIndex);
+        }
+
+        const trunc = truncateSessionBeforeUserTurn(convId, turnIndex);
+
+        // Re-open fresh RPC session reading the truncated JSONL
+        const session = await openRpcSession({ cwd: conv.cwd, conversationId: conv.id });
+
+        let editedDispatched = false;
+        if (action === "edit") {
+          const freshSess = sessions.get(convId);
+          if (freshSess) {
+            await dispatchPromptNow(freshSess, newMessage, {
+              attachments: trunc.originalAttachments || [],
+            });
+            editedDispatched = true;
+          }
+        }
+
+        const updatedStore = loadStore();
+        broadcast("workspace", updatedStore);
+        sendJson(res, 200, {
+          ok: true,
+          action,
+          rollbackFiles,
+          rollbackResult,
+          editedDispatched,
+          editedMessage: action === "edit" ? newMessage : "",
+          editedAttachments: action === "edit" ? trunc.originalAttachments || [] : [],
+          conversation: conv,
+          ...updatedStore,
+          ...session,
+          state: {
+            ...(session.state || {}),
+            isStreaming: editedDispatched,
+          },
+        });
+      } catch (e) {
+        sendJson(res, 500, { error: e.message });
+      }
+      return;
+    }
+
     const delConvMatch =
       req.method === "DELETE" && pathname.match(/^\/api\/conversations\/([^/]+)$/);
     if (delConvMatch) {
       const convId = decodeURIComponent(delConvMatch[1]);
       completedConvs.delete(convId);
+      deleteConversationCheckpoints(convId);
       const sess = sessions.get(convId);
       if (sess) {
         sess.client.stop();
