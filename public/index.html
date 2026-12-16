@@ -153,12 +153,18 @@
       font-family: var(--mono); font-size: 10px; color: var(--subtle);
       max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
     }
-    .conv-run-dot {
-      width: 8px; height: 8px; border-radius: 50%; background: #10b981; flex-shrink: 0;
-      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
-      animation: pulseDot 1.2s infinite ease-in-out;
+    .conv-spin {
+      width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0;
+      border: 2px solid #c7d2fe; border-top-color: #6366f1;
+      display: inline-block;
+      animation: spinRing 0.75s linear infinite;
     }
-    @keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    @keyframes spinRing { to { transform: rotate(360deg); } }
+    .conv-done-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: #10b981; flex-shrink: 0;
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+      display: inline-block;
+    }
     .rename-input {
       flex: 1; min-width: 0; border: 1px solid var(--accent); background: #fff;
       color: var(--text-strong); font-family: var(--mono); font-size: 12px;
@@ -1160,6 +1166,7 @@
       activeCwd: null,
       isStreaming: false,
       runningConvs: new Set(),
+      completedConvs: new Set(),
       runningActivities: {},
       activity: null,
       activityDrawerOpen: false,
@@ -2897,18 +2904,36 @@
       ).length;
     }
 
-    function getScopeRunningDetail(projectId, scopePath) {
+    function renderConvStatusHtml(convId) {
+      if (state.runningConvs.has(convId)) {
+        const act = state.runningActivities[convId];
+        return `<span class="conv-spin" title="${escapeAttr(act?.detail || "응답 생성 중...")}"></span>`;
+      }
+      if (state.completedConvs.has(convId)) {
+        return `<span class="conv-done-dot" title="응답 완료"></span>`;
+      }
+      return "";
+    }
+
+    function renderScopeStatusHtml(projectId, scopePath) {
+      let hasCompleted = false;
       for (const c of state.conversations) {
         if (c.projectId !== projectId) continue;
         const sp = c.scopePath || c.cwd || "";
         if (sp === scopePath || sp.startsWith(scopePath + "/")) {
           if (state.runningConvs.has(c.id)) {
             const act = state.runningActivities[c.id];
-            return act?.detail || "실행 중...";
+            return `<span class="conv-spin" title="${escapeAttr(act?.detail || "응답 생성 중...")}"></span>`;
+          }
+          if (state.completedConvs.has(c.id)) {
+            hasCompleted = true;
           }
         }
       }
-      return null;
+      if (hasCompleted) {
+        return `<span class="conv-done-dot" title="응답 완료"></span>`;
+      }
+      return "";
     }
 
     async function fetchDirItems(projectRoot, relDir, fullPath) {
@@ -2979,12 +3004,12 @@
 
         const isOpen = item.isDir && state.expandedDirs.has(item.fullPath);
         const count = item.isDir ? countConvsForScope(proj.id, item.fullPath) : 0;
-        const runDetail = item.isDir ? getScopeRunningDetail(proj.id, item.fullPath) : null;
+        const statusHtml = item.isDir ? renderScopeStatusHtml(proj.id, item.fullPath) : "";
 
         row.innerHTML = `
           <span class="tree-chev" data-act="${item.isDir ? "toggle" : ""}">${item.isDir ? (isOpen ? "v" : ">") : ""}</span>
           <span class="tree-ico">${fileIconSvg(item.name, item.isDir)}</span>
-          ${runDetail ? `<span class="conv-run-dot" title="${escapeAttr(runDetail)}"></span>` : ""}
+          ${statusHtml}
           <span class="tree-label" title="${escapeHtml(item.fullPath)}">${escapeHtml(item.name)}</span>
           ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
         `;
@@ -3030,7 +3055,7 @@
         const isOpen = state.expandedDirs.has(proj.path);
         const isSelected = state.activeProjectId === proj.id && state.activeScopePath === proj.path;
         const count = countConvsForScope(proj.id, proj.path);
-        const runDetail = getScopeRunningDetail(proj.id, proj.path);
+        const statusHtml = renderScopeStatusHtml(proj.id, proj.path);
 
         const row = document.createElement("div");
         row.className = "tree-row" + (isSelected ? " active" : "");
@@ -3038,7 +3063,7 @@
         row.innerHTML = `
           <span class="tree-chev" data-act="toggle">${isOpen ? "v" : ">"}</span>
           <span class="tree-ico">${SVG_DIR}</span>
-          ${runDetail ? `<span class="conv-run-dot" title="${escapeAttr(runDetail)}"></span>` : ""}
+          ${statusHtml}
           <span class="tree-label proj-root" title="${escapeHtml(proj.path)}">${escapeHtml(proj.name)}</span>
           ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
           <span class="row-actions">
@@ -3149,7 +3174,7 @@
 
         row.innerHTML = `
           <span class="tree-ico">${SVG_CHAT}</span>
-          ${isRunning ? `<span class="conv-run-dot" title="${escapeAttr(runAct?.detail || "백그라운드 실행 중")}"></span>` : ""}
+          ${renderConvStatusHtml(c.id)}
           <span class="tree-label" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>
           <span class="row-actions">
             <button class="mini-btn" data-act="ren" title="이름 변경">✎</button>
@@ -3410,7 +3435,7 @@
         }
 
         tab.innerHTML = `
-          ${isRunning ? `<span class="conv-run-dot" title="${escapeAttr(runAct?.detail || "실행 중")}"></span>` : ""}
+          ${renderConvStatusHtml(c.id)}
           <span class="scope-tab-title" title="${escapeHtml(c.title)} (드래그: 순서 변경·폴더 이동, 우클릭: 메뉴)">${escapeHtml(c.title)}</span>
         `;
         tab.oncontextmenu = (e) => {
@@ -3442,6 +3467,7 @@
       state.projects = data.projects || [];
       state.conversations = data.conversations || [];
       if (Array.isArray(data.runningConvs)) state.runningConvs = new Set(data.runningConvs);
+      if (Array.isArray(data.completedConvs)) state.completedConvs = new Set(data.completedConvs);
       if (data.runningActivities) state.runningActivities = data.runningActivities;
       renderSidebar();
     }
@@ -3699,6 +3725,7 @@
       const data = await res.json();
       state.conversations = data.conversations;
       state.runningConvs.delete(convId);
+      state.completedConvs.delete(convId);
       if (state.activeConversationId === convId) {
         state.activeConversationId = null;
         state.isStreaming = false;
@@ -4034,6 +4061,10 @@
       state.currentThoughtEl = null;
       state.currentThoughtText = "";
       state.isStreaming = true;
+      if (state.activeConversationId) {
+        state.completedConvs.delete(state.activeConversationId);
+        state.runningConvs.add(state.activeConversationId);
+      }
       state.activity = {
         phase: "waiting",
         detail: "모델 응답 대기 중...",
@@ -4042,6 +4073,8 @@
       };
       updateSendButton();
       renderActivityBar();
+      renderSidebar();
+      renderScopeTabs();
 
       const res = await fetch("/api/session/prompt", {
         method: "POST",
@@ -4412,8 +4445,16 @@
     es.addEventListener("status", (e) => {
       const d = JSON.parse(e.data);
       if (d.runningActivities) state.runningActivities = d.runningActivities;
+      let changed = false;
       if (Array.isArray(d.runningConvs)) {
         state.runningConvs = new Set(d.runningConvs);
+        changed = true;
+      }
+      if (Array.isArray(d.completedConvs)) {
+        state.completedConvs = new Set(d.completedConvs);
+        changed = true;
+      }
+      if (changed) {
         renderSidebar();
         renderScopeTabs();
       }

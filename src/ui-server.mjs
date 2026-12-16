@@ -161,6 +161,7 @@ function sendJson(res, status, obj) {
 export function startUiServer({ port = 3742 } = {}) {
   // Multi-session map: conversationId -> { client, cwd, conversationId, isStreaming, queue, liveAssistantText, noSession }
   const sessions = new Map();
+  const completedConvs = new Set();
   let activeCwd = null;
   let activeConversationId = null;
   let cachedAuthProfile = null;
@@ -256,6 +257,7 @@ export function startUiServer({ port = 3742 } = {}) {
       running: Boolean(activeSess?.client?.proc),
       isStreaming: Boolean(activeSess?.isStreaming),
       runningConvs: getRunningConvs(),
+      completedConvs: Array.from(completedConvs),
       runningActivities: getRunningActivities(),
       activity: activeSess?.activity || null,
       ...extra,
@@ -344,6 +346,7 @@ export function startUiServer({ port = 3742 } = {}) {
       return await sess.client.send({ type: "steer", ...rpcPayload });
     }
     const now = Date.now();
+    if (sess.conversationId) completedConvs.delete(sess.conversationId);
     sess.isStreaming = true;
     sess.liveAssistantText = "";
     sess.liveThinkingText = "";
@@ -473,6 +476,7 @@ export function startUiServer({ port = 3742 } = {}) {
       let shouldBroadcastAct = false;
 
       if (ev.type === "agent_start") {
+        if (sess.conversationId) completedConvs.delete(sess.conversationId);
         sess.isStreaming = true;
         const act = ensureActivity();
         act.phase = "waiting";
@@ -633,6 +637,13 @@ export function startUiServer({ port = 3742 } = {}) {
         sess.liveThinkingText = "";
         sess.activeToolMap.clear();
         sess.activity = null;
+        if (sess.conversationId) {
+          if (!ev.aborted && sess.queue.length === 0) {
+            completedConvs.add(sess.conversationId);
+          } else if (ev.aborted) {
+            completedConvs.delete(sess.conversationId);
+          }
+        }
         shouldBroadcastAct = true;
         broadcastStatus();
 
@@ -730,6 +741,7 @@ export function startUiServer({ port = 3742 } = {}) {
           running: Boolean(activeSess?.client?.proc),
           isStreaming: Boolean(activeSess?.isStreaming),
           runningConvs: getRunningConvs(),
+          completedConvs: Array.from(completedConvs),
           runningActivities: getRunningActivities(),
           activity: activeSess?.activity || null,
         })}\n\n`
@@ -749,6 +761,7 @@ export function startUiServer({ port = 3742 } = {}) {
         activeCwd,
         running: Boolean(activeSess?.client?.proc),
         runningConvs: getRunningConvs(),
+        completedConvs: Array.from(completedConvs),
         runningActivities: getRunningActivities(),
       });
       return;
@@ -771,6 +784,7 @@ export function startUiServer({ port = 3742 } = {}) {
       const prevStore = loadStore();
       for (const c of prevStore.conversations) {
         if (c.projectId === delId) {
+          completedConvs.delete(c.id);
           const s = sessions.get(c.id);
           if (s) {
             s.client.stop();
@@ -937,6 +951,7 @@ export function startUiServer({ port = 3742 } = {}) {
       req.method === "DELETE" && pathname.match(/^\/api\/conversations\/([^/]+)$/);
     if (delConvMatch) {
       const convId = decodeURIComponent(delConvMatch[1]);
+      completedConvs.delete(convId);
       const sess = sessions.get(convId);
       if (sess) {
         sess.client.stop();
