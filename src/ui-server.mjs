@@ -787,25 +787,32 @@ export function startUiServer({ port = 3742 } = {}) {
       return;
     }
 
-    // Select a folder or file scope -> open its latest conversation or create one
+    // Select a folder or file scope -> open its latest conversation if one exists, otherwise return empty scope
     if (req.method === "POST" && pathname === "/api/scope/select") {
       try {
         const body = await readBody(req);
-        const { scopePath } = resolveScope(body.projectId || null, body.scopePath || null);
-        let store = loadStore();
-        let conv = store.conversations.find(
+        const { scopePath, cwd, isFile } = resolveScope(body.projectId || null, body.scopePath || null);
+        const store = loadStore();
+        const conv = store.conversations.find(
           (c) => (c.projectId || null) === (body.projectId || null) && (c.scopePath || c.cwd) === scopePath
         );
         if (!conv) {
-          const created = createConversation({
+          activeCwd = cwd;
+          activeConversationId = null;
+          broadcastStatus();
+          sendJson(res, 200, {
+            ok: true,
+            empty: true,
             projectId: body.projectId || null,
             scopePath,
+            cwd,
+            isFile,
+            ...store,
           });
-          conv = created.conversation;
-          store = created.store;
+          return;
         }
         const session = await openRpcSession({ cwd: conv.cwd, conversationId: conv.id });
-        sendJson(res, 200, { ok: true, conversation: conv, ...store, ...session });
+        sendJson(res, 200, { ok: true, empty: false, conversation: conv, ...store, ...session });
       } catch (e) {
         sendJson(res, 500, { error: e.message });
       }

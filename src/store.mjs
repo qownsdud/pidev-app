@@ -242,8 +242,9 @@ export function createConversation({ projectId = null, scopePath = null, title }
   const { scopePath: resolvedScope, cwd, isFile } = resolveScope(projectId, scopePath);
   const store = loadStore();
   const now = Date.now();
-  const defaultTitle = title?.trim()
-    ? title.trim()
+  const trimmedTitle = title?.trim() || "";
+  const defaultTitle = trimmedTitle
+    ? trimmedTitle
     : resolvedScope
       ? path.basename(resolvedScope)
       : "New Conversation";
@@ -255,6 +256,7 @@ export function createConversation({ projectId = null, scopePath = null, title }
     cwd,
     isFile,
     title: defaultTitle,
+    customTitle: Boolean(trimmedTitle),
     createdAt: now,
     updatedAt: now,
   };

@@ -883,6 +883,43 @@
       padding: 7px 10px; border-radius: 7px; cursor: pointer; font-family: var(--mono); font-size: 12px;
     }
     .file-pick-item:hover { background: var(--accent-soft); color: var(--accent-hover); }
+
+    /* Tab right-click context menu */
+    .ctx-menu {
+      position: fixed; z-index: 180; background: #ffffff; border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong); padding: 5px;
+      display: none; flex-direction: column; gap: 2px; min-width: 156px;
+      box-shadow: var(--shadow-md); font-family: var(--sans); font-size: 12.5px;
+    }
+    .ctx-menu.open { display: flex; }
+    .ctx-item {
+      border: none; background: transparent; color: var(--text-strong); text-align: left;
+      padding: 7px 11px; border-radius: 7px; cursor: pointer; font-family: var(--sans);
+      font-size: 12.5px; font-weight: 500; display: flex; align-items: center; gap: 8px;
+    }
+    .ctx-item:hover { background: var(--accent-soft); color: var(--accent-hover); }
+    .ctx-item.danger { color: var(--err); }
+    .ctx-item.danger:hover { background: #ffe4e6; color: #be123c; }
+    .ctx-sep { height: 1px; background: var(--border); margin: 3px 6px; }
+
+    /* New Conversation Naming Modal Input */
+    .modal-input {
+      width: 100%; height: 38px; padding: 0 12px; border-radius: 10px;
+      border: 1.5px solid var(--border-strong); background: var(--bg);
+      color: var(--text-strong); font-family: var(--sans); font-size: 13.5px; outline: none;
+    }
+    .modal-input:focus {
+      border-color: var(--accent); background: #fff;
+      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
+    }
+    .modal-scope-pill {
+      display: inline-flex; align-items: center; gap: 6px; margin-bottom: 10px;
+      padding: 3px 10px; border-radius: 999px; font-family: var(--mono); font-size: 11px; font-weight: 600;
+      background: var(--accent-soft); color: #3730a3; border: 1px solid #c7d2fe;
+    }
+    .modal-footer {
+      display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;
+    }
   </style>
 </head>
 <body>
@@ -1075,6 +1112,22 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="newConvModal">
+    <div class="modal" style="width:440px;">
+      <div class="modal-hdr">
+        <h3>NEW CONVERSATION</h3>
+        <button class="icon-btn" id="btnCloseNewConvModal">×</button>
+      </div>
+      <div id="newConvScopeBadge" class="modal-scope-pill"></div>
+      <input type="text" class="modal-input" id="newConvTitleInput" placeholder="대화 이름을 입력하세요 (비워두면 기본 이름 사용)" autocomplete="off" />
+      <div class="modal-footer">
+        <button type="button" class="cli-btn" id="btnCancelNewConv">취소</button>
+        <button type="button" class="cli-btn primary" id="btnConfirmNewConv">시작하기</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ctx-menu" id="tabContextMenu"></div>
   <div class="file-pick-pop" id="filePickPopover"></div>
 
   <script>
@@ -3048,9 +3101,45 @@
       }
     }
 
+    function closeTabContextMenu() {
+      const menu = $("tabContextMenu");
+      if (!menu) return;
+      menu.classList.remove("open");
+      menu.innerHTML = "";
+    }
+
+    function openTabContextMenu(conv, clientX, clientY) {
+      const menu = $("tabContextMenu");
+      if (!menu) return;
+      menu.innerHTML = `
+        <button type="button" class="ctx-item" data-act="ren">이름 바꾸기</button>
+        <button type="button" class="ctx-item" data-act="mv">폴더로 이동</button>
+        <div class="ctx-sep"></div>
+        <button type="button" class="ctx-item danger" data-act="del">삭제</button>
+      `;
+      menu.querySelector("[data-act='ren']").onclick = () => {
+        closeTabContextMenu();
+        state.editingConvId = conv.id;
+        renderScopeTabs();
+      };
+      menu.querySelector("[data-act='mv']").onclick = () => {
+        closeTabContextMenu();
+        openMoveConvModal(conv.id);
+      };
+      menu.querySelector("[data-act='del']").onclick = () => {
+        closeTabContextMenu();
+        deleteConvById(conv.id);
+      };
+      const left = Math.min(window.innerWidth - 170, Math.max(8, clientX));
+      const top = Math.min(window.innerHeight - 135, Math.max(8, clientY));
+      menu.style.left = left + "px";
+      menu.style.top = top + "px";
+      menu.classList.add("open");
+    }
+
     function renderScopeTabs() {
       const bar = $("scopeTabs");
-      if (!state.activeConversationId || !state.activeProjectId) {
+      if (!state.activeProjectId || !state.activeScopePath) {
         bar.classList.remove("visible");
         bar.innerHTML = "";
         return;
@@ -3111,34 +3200,19 @@
 
         tab.innerHTML = `
           ${isRunning ? `<span class="conv-run-dot" title="${escapeAttr(runAct?.detail || "실행 중")}"></span>` : ""}
-          <span class="scope-tab-title" title="${escapeHtml(c.title)} (더블클릭: 이름 변경, 드래그: 폴더 이동)">${escapeHtml(c.title)}</span>
-          <button class="scope-tab-act" data-act="ren" title="이름 변경">✎</button>
-          <button class="scope-tab-act" data-act="mv" title="다른 폴더/독립 대화로 이동">→</button>
-          <button class="scope-tab-x" data-act="del" title="삭제">×</button>
+          <span class="scope-tab-title" title="${escapeHtml(c.title)} (우클릭: 이름 변경·이동·삭제)">${escapeHtml(c.title)}</span>
         `;
+        tab.oncontextmenu = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openTabContextMenu(c, e.clientX, e.clientY);
+        };
         tab.ondblclick = (e) => {
           e.stopPropagation();
           state.editingConvId = c.id;
           renderScopeTabs();
         };
-        tab.onclick = (e) => {
-          const act = e.target.closest("[data-act]")?.dataset.act;
-          if (act === "ren") {
-            e.stopPropagation();
-            state.editingConvId = c.id;
-            renderScopeTabs();
-            return;
-          }
-          if (act === "mv") {
-            e.stopPropagation();
-            openMoveConvModal(c.id);
-            return;
-          }
-          if (act === "del") {
-            e.stopPropagation();
-            deleteConvById(c.id);
-            return;
-          }
+        tab.onclick = () => {
           if (c.id !== state.activeConversationId) openConversation(c.id);
         };
         bar.appendChild(tab);
@@ -3147,7 +3221,7 @@
       const newBtn = document.createElement("button");
       newBtn.className = "scope-tab-new";
       newBtn.textContent = "+ new";
-      newBtn.onclick = () => createAndOpenConversation(state.activeProjectId, state.activeScopePath);
+      newBtn.onclick = () => openNewConvModal(state.activeProjectId, state.activeScopePath);
       bar.appendChild(newBtn);
     }
 
@@ -3201,10 +3275,60 @@
       renderSidebar();
     }
 
+    function getScopeDisplayLabel(projectId, scopePath) {
+      if (!projectId) return "standalone (독립 대화)";
+      const proj = state.projects.find((p) => p.id === projectId);
+      if (!proj) return scopePath || "project";
+      if (!scopePath || scopePath === proj.path) return proj.name;
+      if (scopePath.startsWith(proj.path + "/") || scopePath.startsWith(proj.path + "\\")) {
+        return `${proj.name}/${scopePath.slice(proj.path.length + 1)}`;
+      }
+      return proj.name;
+    }
+
+    function renderEmptyScopeState(projectId, scopePath, cwd) {
+      clearChat();
+      const label = getScopeDisplayLabel(projectId, scopePath);
+      const log = $("chatLog");
+      const box = document.createElement("div");
+      box.className = "empty-state";
+      box.innerHTML = `
+        <h2>${escapeHtml(label)}</h2>
+        <div>이 폴더에는 아직 시작된 대화가 없습니다. 새 대화를 추가하면 <code>${escapeHtml(cwd || scopePath || "")}</code> 및 하위 폴더·파일을 워크스페이스로 인식해 작업을 시작할 수 있습니다.</div>
+        <div class="empty-actions">
+          <button type="button" class="cli-btn primary" id="btnScopeNewConv">+ 새 대화 추가</button>
+        </div>
+      `;
+      box.querySelector("#btnScopeNewConv").onclick = () => openNewConvModal(projectId, scopePath);
+      log.appendChild(box);
+    }
+
+    let pendingNewConvTarget = { projectId: null, scopePath: null };
+
+    function openNewConvModal(projectId = null, scopePath = null) {
+      pendingNewConvTarget = { projectId, scopePath };
+      const label = getScopeDisplayLabel(projectId, scopePath);
+      $("newConvScopeBadge").textContent = projectId ? `folder: ${label}` : label;
+      const inp = $("newConvTitleInput");
+      inp.value = "";
+      $("newConvModal").classList.add("open");
+      setTimeout(() => inp.focus(), 20);
+    }
+
+    function closeNewConvModal() {
+      $("newConvModal").classList.remove("open");
+    }
+
+    async function confirmNewConvModal() {
+      const title = $("newConvTitleInput").value.trim();
+      const { projectId, scopePath } = pendingNewConvTarget;
+      closeNewConvModal();
+      await createAndOpenConversation(projectId, scopePath, title);
+    }
+
     async function selectScope(projectId, scopePath) {
       clearChat();
       appendMsg("sys", `[scope] ${scopePath}`);
-      appendMsg("sys", "[init] attaching pi --mode rpc...");
       const res = await fetch("/api/scope/select", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3218,16 +3342,46 @@
       }
       state.projects = data.projects;
       state.conversations = data.conversations;
+
+      if (data.empty) {
+        state.activeConversationId = null;
+        state.activeProjectId = data.projectId || projectId || null;
+        state.activeScopePath = data.scopePath || scopePath || null;
+        state.activeCwd = data.cwd || scopePath || null;
+        state.isStreaming = false;
+        state.activity = null;
+        state.queue = [];
+        state.pendingAttachments = [];
+        state.touchedFiles.clear();
+
+        const proj = state.projects.find((p) => p.id === state.activeProjectId);
+        if (proj) loadFileIndex(proj.path);
+
+        const label = getScopeDisplayLabel(state.activeProjectId, state.activeScopePath);
+        $("activeScopePath").textContent = label;
+        $("activeScopePath").title = state.activeScopePath || "";
+
+        setComposerEnabled(false);
+        updateSendButton();
+        renderAttachBar();
+        renderActivityBar();
+        renderQueueBar();
+        renderSidebar();
+        renderScopeTabs();
+        renderEmptyScopeState(state.activeProjectId, state.activeScopePath, state.activeCwd);
+        return;
+      }
+
       applyOpenedSession(data.conversation, data);
     }
 
-    async function createAndOpenConversation(projectId = null, scopePath = null) {
+    async function createAndOpenConversation(projectId = null, scopePath = null, title = "") {
       clearChat();
       appendMsg("sys", "[init] creating new session...");
       const res = await fetch("/api/conversations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, scopePath }),
+        body: JSON.stringify({ projectId, scopePath, title }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -3336,7 +3490,6 @@
       state.runningConvs.delete(convId);
       if (state.activeConversationId === convId) {
         state.activeConversationId = null;
-        state.activeCwd = null;
         state.isStreaming = false;
         state.activity = null;
         state.queue = [];
@@ -3346,7 +3499,21 @@
         renderQueueBar();
         clearChat();
         setComposerEnabled(false);
-        $("activeScopePath").textContent = "no scope selected";
+        if (state.activeProjectId && state.activeScopePath) {
+          const remaining = state.conversations.filter(
+            (c) => c.projectId === state.activeProjectId && (c.scopePath || c.cwd) === state.activeScopePath
+          );
+          if (remaining.length > 0) {
+            openConversation(remaining[0].id);
+            renderSidebar();
+            renderScopeTabs();
+            return;
+          }
+          renderEmptyScopeState(state.activeProjectId, state.activeScopePath, state.activeCwd);
+        } else {
+          state.activeCwd = null;
+          $("activeScopePath").textContent = "no scope selected";
+        }
       }
       renderSidebar();
       renderScopeTabs();
@@ -3697,8 +3864,24 @@
 
     $("btnAddProject").onclick = addProjectFlow;
     $("btnEmptyAddProj").onclick = addProjectFlow;
-    $("btnNewStandalone").onclick = () => createAndOpenConversation(null, null);
-    $("btnEmptyNewConv").onclick = () => createAndOpenConversation(null, null);
+    $("btnNewStandalone").onclick = () => openNewConvModal(null, null);
+    $("btnEmptyNewConv").onclick = () => openNewConvModal(null, null);
+
+    $("btnCloseNewConvModal").onclick = closeNewConvModal;
+    $("btnCancelNewConv").onclick = closeNewConvModal;
+    $("btnConfirmNewConv").onclick = confirmNewConvModal;
+    $("newConvModal").onclick = (e) => {
+      if (e.target === $("newConvModal")) closeNewConvModal();
+    };
+    $("newConvTitleInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        confirmNewConvModal();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeNewConvModal();
+      }
+    });
 
     $("btnGoogleLogin").onclick = triggerGoogleLogin;
     $("btnGoogleLogout").onclick = triggerGoogleLogout;
@@ -3864,6 +4047,12 @@
       if (!e.target.closest("#filePickPopover") && !e.target.closest(".file-ref")) {
         closeFilePickPopover();
       }
+      if (!e.target.closest("#tabContextMenu")) {
+        closeTabContextMenu();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeTabContextMenu();
     });
 
     function handleFileOrLinkClick(e) {
