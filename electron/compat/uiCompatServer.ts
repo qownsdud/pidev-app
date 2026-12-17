@@ -2508,9 +2508,14 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     }
 
     if (req.method === "POST" && pathname === "/api/auth/login") {
-      const started = await quotaService.startOfficialLoginSession(() => {
-        broadcast("auth-done", { ok: true });
-      });
+      const body = await readJsonBody(req);
+      const openBrowser = body.openBrowser !== false;
+      const started = await quotaService.startOfficialLoginSession(
+        () => {
+          broadcast("auth-done", { ok: true });
+        },
+        { openBrowser }
+      );
       if (!started.ok) {
         sendJson(res, 500, { error: started.error });
         return;

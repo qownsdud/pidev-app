@@ -744,12 +744,22 @@ export class AgyQuotaService {
       this.activeLoginTimer = null;
     }
     if (this.activeLoginProc) {
+      const oldProc = this.activeLoginProc;
+      this.activeLoginProc = null;
       try {
-        this.activeLoginProc.kill("SIGTERM");
+        oldProc.kill("SIGTERM");
       } catch {
         // ignore
       }
-      this.activeLoginProc = null;
+      setTimeout(() => {
+        try {
+          if (oldProc.exitCode === null && !oldProc.killed) {
+            oldProc.kill("SIGKILL");
+          }
+        } catch {
+          // ignore
+        }
+      }, 400).unref();
     }
     this.activeLoginExitPromise = null;
     this.activeLoginOutput = "";
@@ -757,10 +767,13 @@ export class AgyQuotaService {
 
   /**
    * Starts an official `agy login --no-browser` session, captures the Google OAuth URL,
-   * opens it in the user's default browser, and keeps `stdin` open so the user can paste
-   * the authorization code (or callback URL) directly in pidev's login modal.
+   * optionally opens it in the user's default browser, and keeps `stdin` open so the user
+   * can paste the authorization code (or callback URL) directly in pidev's login modal.
    */
-  async startOfficialLoginSession(onComplete?: () => void): Promise<{
+  async startOfficialLoginSession(
+    onComplete?: () => void,
+    opts: { openBrowser?: boolean } = {}
+  ): Promise<{
     ok: boolean;
     authUrl?: string;
     waitingForCode?: boolean;
@@ -868,21 +881,23 @@ export class AgyQuotaService {
       return { ok: false, error: urlResult.error || "로그인 URL 추출 실패" };
     }
 
-    // Open the official Google OAuth URL in the user's system browser automatically
-    try {
-      if (process.platform === "win32") {
-        spawn("cmd", ["/c", "start", "", urlResult.authUrl], {
-          detached: true,
-          stdio: "ignore",
-          windowsHide: true,
-        }).unref();
-      } else if (process.platform === "darwin") {
-        spawn("open", [urlResult.authUrl], { detached: true, stdio: "ignore" }).unref();
-      } else {
-        spawn("xdg-open", [urlResult.authUrl], { detached: true, stdio: "ignore" }).unref();
+    // Open the official Google OAuth URL in the user's system browser when requested
+    if (opts.openBrowser !== false) {
+      try {
+        if (process.platform === "win32") {
+          spawn("cmd", ["/c", "start", "", urlResult.authUrl], {
+            detached: true,
+            stdio: "ignore",
+            windowsHide: true,
+          }).unref();
+        } else if (process.platform === "darwin") {
+          spawn("open", [urlResult.authUrl], { detached: true, stdio: "ignore" }).unref();
+        } else {
+          spawn("xdg-open", [urlResult.authUrl], { detached: true, stdio: "ignore" }).unref();
+        }
+      } catch {
+        // User can still open or copy the URL from the login modal
       }
-    } catch {
-      // User can still open or copy the URL from the login modal
     }
 
     return {

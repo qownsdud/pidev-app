@@ -4993,10 +4993,11 @@
       pendingAuthLoginUrl = "";
 
       try {
+        const useDesktopShell = Boolean(window.pidevDesktop?.openExternal);
         const res = await fetch("/api/auth/login", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ provider: "antigravity" }),
+          body: JSON.stringify({ provider: "antigravity", openBrowser: !useDesktopShell }),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
@@ -5004,6 +5005,9 @@
           return;
         }
         pendingAuthLoginUrl = data.authUrl || "";
+        if (useDesktopShell && pendingAuthLoginUrl) {
+          await window.pidevDesktop.openExternal(pendingAuthLoginUrl);
+        }
         $("btnSubmitAuthCode").disabled = false;
         $("authCodeStatus").textContent = "브라우저가 열렸습니다. 로그인 후 인증번호를 붙여넣고 [인증 완료]를 누르세요.";
         setTimeout(() => $("authCodeInput").focus(), 60);
