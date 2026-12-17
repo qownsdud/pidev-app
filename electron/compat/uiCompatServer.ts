@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -2122,15 +2123,54 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       return;
     }
 
+    const SENSITIVE_PATH_RE =
+      /(?:^|[\\/])\.(?:ssh|gnupg|aws|kube|netrc|git-credentials)(?:$|[\\/])|(?:^|[\\/])id_(?:rsa|ed25519|ecdsa)(?:\.pub)?$/i;
+
+    const assertReadableLocalPath = (rawPath: string): string => {
+      const cleaned = String(rawPath || "").trim();
+      if (!cleaned) throw new Error("경로가 비어 있습니다.");
+      const resolved = fs.existsSync(cleaned)
+        ? fs.realpathSync(cleaned)
+        : path.resolve(cleaned);
+      if (SENSITIVE_PATH_RE.test(resolved)) {
+        throw new Error("민감한 보안 파일에는 접근할 수 없습니다.");
+      }
+      const home = fs.realpathSync(os.homedir());
+      const tmp = fs.realpathSync(os.tmpdir());
+      const underHome = resolved === home || resolved.startsWith(home + path.sep);
+      const underTmp = resolved === tmp || resolved.startsWith(tmp + path.sep);
+      if (!underHome && !underTmp) {
+        // Also allow if inside an explicitly registered project root
+        assertAllowedRoot(path.dirname(resolved));
+      }
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+        throw new Error("파일을 찾을 수 없습니다.");
+      }
+      return resolved;
+    };
+
     if (req.method === "GET" && pathname === "/api/files/read") {
       try {
+        const fullParam = url.searchParams.get("fullPath") || "";
         const root = url.searchParams.get("root") || activeCwd;
         const filePath = url.searchParams.get("path") || "";
+        if (fullParam) {
+          const safeFull = assertReadableLocalPath(fullParam);
+          const data = readProjectFileCompat(path.dirname(safeFull), path.basename(safeFull));
+          sendJson(res, 200, data);
+          return;
+        }
         if (!root || !filePath) {
           return sendJson(res, 400, { error: "root와 path 파라미터가 필요합니다." });
         }
-        const safeRoot = assertAllowedRoot(root);
-        const data = readProjectFileCompat(safeRoot, filePath);
+        let safeRoot: string;
+        try {
+          safeRoot = assertAllowedRoot(root);
+        } catch {
+          const safeFull = assertReadableLocalPath(path.resolve(root, filePath));
+          safeRoot = path.dirname(safeFull);
+        }
+        const data = readProjectFileCompat(safeRoot, path.basename(filePath) === filePath ? filePath : path.relative(safeRoot, path.resolve(root, filePath)));
         sendJson(res, 200, data);
       } catch (e) {
         sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
@@ -2157,13 +2197,39 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
 
     if (req.method === "GET" && pathname === "/api/files/raw") {
       try {
+        const fullParam = url.searchParams.get("fullPath") || "";
+        if (fullParam) {
+          const safeFull = assertReadableLocalPath(fullParam);
+          const st = fs.statSync(safeFull);
+          const ext = path.extname(safeFull).toLowerCase();
+          const mime = MIME_MAP[ext] || "application/octet-stream";
+          res.writeHead(200, {
+            "Content-Type": mime,
+            "Content-Length": st.size,
+            "Content-Disposition": "inline",
+            "Cache-Control": "no-store",
+          });
+          fs.createReadStream(safeFull).pipe(res);
+          return;
+        }
         const root = url.searchParams.get("root") || activeCwd;
         const filePath = url.searchParams.get("path") || "";
         if (!root || !filePath) {
           return sendJson(res, 400, { error: "root와 path 파라미터가 필요합니다." });
         }
-        const safeRoot = assertAllowedRoot(root);
-        const info = resolveProjectFileCompat(safeRoot, filePath);
+        let info: { fullPath: string; size: number; ext: string };
+        try {
+          const safeRoot = assertAllowedRoot(root);
+          info = resolveProjectFileCompat(safeRoot, filePath);
+        } catch {
+          const safeFull = assertReadableLocalPath(path.resolve(root, filePath));
+          const st = fs.statSync(safeFull);
+          info = {
+            fullPath: safeFull,
+            size: st.size,
+            ext: path.extname(safeFull).toLowerCase(),
+          };
+        }
         const mime = MIME_MAP[info.ext] || "application/octet-stream";
         res.writeHead(200, {
           "Content-Type": mime,

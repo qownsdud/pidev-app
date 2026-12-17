@@ -974,12 +974,26 @@
     /* Clickable file references in AI messages */
     .file-ref {
       display: inline-flex; align-items: center; gap: 4px; border-radius: 6px;
-      font-family: var(--sans); font-size: 12px; line-height: 1.4; font-weight: 500;
+      font-family: var(--sans); font-size: 12px; line-height: 1.45; font-weight: 500;
       padding: 1px 7px; margin: 0 1px; cursor: pointer; vertical-align: baseline;
       border: 1px solid #7dd3fc;
       background: #e0f2fe;
       color: #0369a1; transition: all 0.12s;
     }
+    .md-img-wrap {
+      display: block; margin: 7px 0 4px; max-width: 100%;
+    }
+    .md-inline-img {
+      display: block; max-width: min(100%, 540px); max-height: 360px; width: auto; height: auto;
+      border-radius: 10px; border: 1px solid var(--border); background: #fff;
+      box-shadow: var(--shadow-xs); cursor: zoom-in; object-fit: contain;
+      transition: transform 0.14s, box-shadow 0.14s, border-color 0.14s;
+    }
+    .md-inline-img:hover {
+      border-color: #818cf8; box-shadow: 0 4px 16px rgba(99, 102, 241, 0.16);
+    }
+    .md-table .md-img-wrap { margin: 6px 0 2px; }
+    .md-table .md-inline-img { max-width: 280px; max-height: 170px; border-radius: 8px; }
     .file-ref:hover {
       background: #bae6fd;
       border-color: #0284c7; color: #0c4a6e; text-decoration: underline;
@@ -1858,6 +1872,64 @@
       return `<span class="${cls.join(" ")}" data-root="${escapeAttr(p.root)}" data-rel="${escapeAttr(p.relPath)}" data-full="${escapeAttr(p.fullPath)}"${lineAttr}${candsAttr} title="${escapeAttr(tip)}">${badge}<span>${displayLabel}</span></span>`;
     }
 
+    function safeDecodeUri(str) {
+      try {
+        return decodeURIComponent(str);
+      } catch {
+        return str;
+      }
+    }
+
+    function decodeLocalFileHref(rawHref) {
+      let s = String(rawHref || "").trim();
+      if (!s) return null;
+      let line = null;
+      const hashLine = s.match(/^(.*?)#L(\d+)(?:-L?\d+)?$/i);
+      if (hashLine) {
+        s = hashLine[1];
+        line = Number(hashLine[2]);
+      }
+      if (/^file:\/\//i.test(s)) {
+        s = s.replace(/^file:\/\//i, "");
+        // Windows file:///C:/... -> C:/...
+        if (/^\/[A-Za-z]:\//.test(s)) s = s.slice(1);
+        s = safeDecodeUri(s);
+        return { fullPath: s, line };
+      }
+      if (/^\/(?:home|Users|mnt|tmp|opt|var|media|srv|Volumes|data|workspace|projects)\//i.test(s) || /^[A-Za-z]:[\\/]/.test(s)) {
+        return { fullPath: safeDecodeUri(s), line };
+      }
+      return null;
+    }
+
+    function isImageFilePath(filePath) {
+      return /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(String(filePath || "").split(/[?#]/)[0]);
+    }
+
+    function splitDirAndBase(fullPath) {
+      const norm = String(fullPath || "").replace(/\\/g, "/");
+      const idx = norm.lastIndexOf("/");
+      if (idx <= 0) return { dir: norm, base: norm };
+      return { dir: norm.slice(0, idx), base: norm.slice(idx + 1) };
+    }
+
+    function buildExternalFileRefHtml(displayLabel, fullPath, line = null) {
+      const { dir, base } = splitDirAndBase(fullPath);
+      const label = displayLabel && !/^file:\/\//i.test(displayLabel) && !displayLabel.startsWith("/")
+        ? safeDecodeUri(displayLabel)
+        : base;
+      const lineAttr = line ? ` data-line="${line}"` : "";
+      const tip = `클릭하여 열기: ${fullPath}${line ? `:${line}` : ""}`;
+      return `<span class="file-ref" data-root="${escapeAttr(dir)}" data-rel="${escapeAttr(base)}" data-full="${escapeAttr(fullPath)}"${lineAttr} title="${escapeAttr(tip)}"><span>${escapeHtml(label)}</span></span>`;
+    }
+
+    function buildInlineImagePreviewHtml(fullPath, altText = "") {
+      const { dir, base } = splitDirAndBase(fullPath);
+      const src = `/api/files/raw?fullPath=${encodeURIComponent(fullPath)}`;
+      const alt = altText || base;
+      return `<span class="md-img-wrap"><img class="md-inline-img" src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" data-root="${escapeAttr(dir)}" data-rel="${escapeAttr(base)}" data-full="${escapeAttr(fullPath)}" loading="lazy" title="클릭하여 크게 보기: ${escapeAttr(fullPath)}" onerror="this.closest('.md-img-wrap')?.remove()" /></span>`;
+    }
+
     // --- Clipboard Copy Helper ---
     async function copyTextToClipboard(text, btnEl) {
       const value = String(text ?? "");
@@ -1994,30 +2066,91 @@
 
       let s = String(rawText || "");
 
-      // 1. Inline code spans (supports ``code with ` inside`` and `code`)
-      s = s.replace(/(`+)([^\n`]+?)\1/g, (full, _ticks, inner) => {
-        const trimmed = inner.trim();
-        if (enableFileLinks) {
-          const hit = resolveFileMention(trimmed);
-          if (hit) return pushTok(buildFileRefHtml(escapeHtml(inner), hit));
+      // 1. Markdown images ![alt](src) — render local files via /api/files/raw and remote http(s) images
+      s = s.replace(/!\[((?:[^\]\n]|\[[^\]\n]*\])*)\]\((file:\/\/[^)\n]+|[^)\s]+)(?:\s+"[^"]*")?\)/g, (full, alt, rawSrc) => {
+        const cleanSrc = rawSrc.trim();
+        const cleanAlt = safeDecodeUri(alt.trim());
+        if (/^https?:\/\//i.test(cleanSrc)) {
+          return pushTok(
+            `<span class="md-img-wrap"><img class="md-inline-img" src="${escapeAttr(cleanSrc)}" alt="${escapeAttr(cleanAlt)}" loading="lazy" /></span>`
+          );
         }
-        return pushTok(`<code>${escapeHtml(inner)}</code>`);
+        const local = decodeLocalFileHref(cleanSrc);
+        if (local) {
+          return pushTok(
+            buildExternalFileRefHtml(cleanAlt || splitDirAndBase(local.fullPath).base, local.fullPath, local.line) +
+              buildInlineImagePreviewHtml(local.fullPath, cleanAlt)
+          );
+        }
+        if (enableFileLinks) {
+          const hit = resolveFileMention(cleanSrc);
+          if (hit) {
+            return pushTok(
+              buildFileRefHtml(escapeHtml(cleanAlt || hit.primary.name), hit) +
+                buildInlineImagePreviewHtml(hit.primary.fullPath, cleanAlt || hit.primary.name)
+            );
+          }
+        }
+        return full;
       });
 
-      // 2. Markdown links [label](url) — safe protocols only
-      s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (full, label, href) => {
+      // 2. Markdown links [label](url) — run BEFORE bare inline code so [`file.png`](file:///...) works cleanly!
+      s = s.replace(/\[((?:[^\]\n]|\[[^\]\n]*\])+)\]\((file:\/\/[^)\n]+|[^)\s]+)(?:\s+"[^"]*")?\)/g, (full, rawLabel, href) => {
         const cleanHref = href.trim();
+        const strippedLabel = rawLabel.trim().replace(/^`+([^`]+)`+$/, "$1").trim();
         if (/^(?:https?:\/\/|mailto:)/i.test(cleanHref)) {
-          const innerLabel = renderInlineMarkdown(label, { enableFileLinks: false });
+          const innerLabel = renderInlineMarkdown(rawLabel, { enableFileLinks: false });
           return pushTok(
             `<a href="${escapeAttr(cleanHref)}" target="_blank" rel="noopener noreferrer">${innerLabel}</a>`
           );
         }
+        const local = decodeLocalFileHref(cleanHref);
+        if (local) {
+          const hit = enableFileLinks ? resolveFileMention(local.fullPath) : null;
+          const displayLabel =
+            strippedLabel && !/^file:\/\//i.test(strippedLabel)
+              ? safeDecodeUri(strippedLabel)
+              : splitDirAndBase(local.fullPath).base;
+          const pillHtml = hit
+            ? buildFileRefHtml(escapeHtml(displayLabel), { ...hit, line: local.line ?? hit.line })
+            : buildExternalFileRefHtml(displayLabel, local.fullPath, local.line);
+          const imgHtml = isImageFilePath(local.fullPath)
+            ? buildInlineImagePreviewHtml(local.fullPath, displayLabel)
+            : "";
+          return pushTok(pillHtml + imgHtml);
+        }
         if (enableFileLinks) {
           const hit = resolveFileMention(cleanHref);
-          if (hit) return pushTok(buildFileRefHtml(escapeHtml(label), hit));
+          if (hit) {
+            const pillHtml = buildFileRefHtml(escapeHtml(strippedLabel), hit);
+            const imgHtml = isImageFilePath(hit.primary.fullPath)
+              ? buildInlineImagePreviewHtml(hit.primary.fullPath, strippedLabel)
+              : "";
+            return pushTok(pillHtml + imgHtml);
+          }
         }
         return full;
+      });
+
+      // 3. Inline code spans (supports ``code with ` inside`` and `code`)
+      s = s.replace(/(`+)([^\n`]+?)\1/g, (full, _ticks, inner) => {
+        const trimmed = inner.trim();
+        if (enableFileLinks) {
+          const local = decodeLocalFileHref(trimmed);
+          if (local) {
+            const hit = resolveFileMention(local.fullPath);
+            const pillHtml = hit
+              ? buildFileRefHtml(escapeHtml(hit.primary.name), { ...hit, line: local.line ?? hit.line })
+              : buildExternalFileRefHtml(splitDirAndBase(local.fullPath).base, local.fullPath, local.line);
+            const imgHtml = isImageFilePath(local.fullPath)
+              ? buildInlineImagePreviewHtml(local.fullPath, splitDirAndBase(local.fullPath).base)
+              : "";
+            return pushTok(pillHtml + imgHtml);
+          }
+          const hit = resolveFileMention(trimmed);
+          if (hit) return pushTok(buildFileRefHtml(escapeHtml(inner), hit));
+        }
+        return pushTok(`<code>${escapeHtml(inner)}</code>`);
       });
 
       // Escape remaining HTML safely
@@ -5499,7 +5632,16 @@
         }
       }
 
-      // 2. Highlighted file reference click
+      // 2. Inline image thumbnail click -> open in right-hand zoomable viewer
+      const imgEl = e.target.closest(".md-inline-img");
+      if (imgEl && imgEl.dataset.full) {
+        e.preventDefault();
+        e.stopPropagation();
+        openFileViewer(imgEl.dataset.root, imgEl.dataset.rel, imgEl.dataset.full, {});
+        return;
+      }
+
+      // 3. Highlighted file reference click
       const ref = e.target.closest(".file-ref");
       if (!ref) return;
       e.preventDefault();
@@ -5537,6 +5679,10 @@
       const root = ref.dataset.root;
       const rel = ref.dataset.rel;
       const full = ref.dataset.full;
+      if (full && /\.(?:pptx?|docx?|xlsx?|hwp|hwpx|zip|tar|gz)$/i.test(full) && window.pidevDesktop?.openPath) {
+        window.pidevDesktop.openPath(full);
+        return;
+      }
       if (root && rel) {
         openFileViewer(root, rel, full || `${root}/${rel}`, { line });
         renderSidebar();

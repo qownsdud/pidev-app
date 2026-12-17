@@ -121,6 +121,17 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     assert.ok(htmlText.includes('id="authCodeModal"'));
     assert.ok(htmlText.includes('id="authCodeInput"'));
     assert.ok(htmlText.includes('id="btnSubmitAuthCode"'));
+    assert.ok(htmlText.includes("function decodeLocalFileHref("));
+    assert.ok(htmlText.includes("md-inline-img"));
+
+    // 1b. /api/files/raw?fullPath=... serves readable local image inline
+    const samplePngPath = path.join(wsProjectDir, "sample.png");
+    fs.writeFileSync(samplePngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const rawImgRes = await fetch(
+      `${started.url}/api/files/raw?fullPath=${encodeURIComponent(samplePngPath)}`
+    );
+    assert.equal(rawImgRes.status, 200);
+    assert.equal(rawImgRes.headers.get("content-type"), "image/png");
 
     // 2. Auth status reports exact Google account email + plan name + live quota
     const authRes = await fetch(`${started.url}/api/auth/status`);
