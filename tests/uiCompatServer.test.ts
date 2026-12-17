@@ -117,6 +117,7 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     assert.ok(htmlText.includes('<span class="sel-k">model</span>'));
     assert.ok(htmlText.includes('<span class="sel-k">range</span>'));
     assert.ok(htmlText.includes('<span class="sel-k">think</span>'));
+    assert.ok(htmlText.includes("function formatResetCountdown("));
 
     // 2. Auth status reports exact Google account email + plan name + live quota
     const authRes = await fetch(`${started.url}/api/auth/status`);

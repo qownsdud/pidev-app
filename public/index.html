@@ -676,6 +676,7 @@
     .quota-pill .q-plan { font-weight: 600; color: var(--text-strong); }
     .quota-pill .q-sep { color: var(--subtle); }
     .quota-pill .q-rem { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+    .quota-pill .q-cd { font-family: var(--mono); font-size: 10px; color: var(--subtle); margin-left: 2px; }
     .send-btn {
       height: 28px; padding: 0 14px; border-radius: 8px; border: 1px solid transparent;
       background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #fff;
@@ -4704,6 +4705,7 @@
     let authLoggedIn = false;
 
     let latestQuotaSnapshot = null;
+    let lastAutoRefreshResetKey = "";
 
     function formatResetTimeShort(iso) {
       if (!iso) return "";
@@ -4720,6 +4722,26 @@
       } catch {
         return "";
       }
+    }
+
+    function formatResetCountdown(iso, style = "compact") {
+      if (!iso) return "";
+      const ts = new Date(iso).getTime();
+      if (Number.isNaN(ts)) return "";
+      const diffMs = ts - Date.now();
+      if (diffMs <= 0) return style === "ko" ? "곧 초기화" : "0m";
+      const totalMin = Math.max(1, Math.ceil(diffMs / 60_000));
+      const days = Math.floor(totalMin / (60 * 24));
+      const hours = Math.floor((totalMin % (60 * 24)) / 60);
+      const mins = totalMin % 60;
+      if (style === "ko") {
+        if (days > 0) return hours > 0 ? `${days}일 ${hours}시간 후 초기화` : `${days}일 후 초기화`;
+        if (hours > 0) return mins > 0 ? `${hours}시간 ${mins}분 후 초기화` : `${hours}시간 후 초기화`;
+        return `${mins}분 후 초기화`;
+      }
+      if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+      if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+      return `${mins}m`;
     }
 
     function renderComposerQuotaBadge() {
@@ -4763,24 +4785,61 @@
       dot.className = minPct < 15 ? "q-dot err" : minPct < 30 ? "q-dot warn" : "q-dot ok";
       planEl.textContent = planShort;
 
-      const remParts = [];
-      if (typeof p5h === "number") remParts.push(`5h ${p5h}%`);
-      if (typeof pWk === "number") remParts.push(`7d ${pWk}%`);
-      remEl.textContent = remParts.length > 0 ? remParts.join(" · ") : "--";
+      const cd5h = formatResetCountdown(q.gemini5hResetTime, "compact");
+      const cdWk = formatResetCountdown(q.geminiWeeklyResetTime, "compact");
+      const remHtmlParts = [];
+      if (typeof p5h === "number") {
+        remHtmlParts.push(
+          `5h ${p5h}%${cd5h ? `<span class="q-cd">(${escapeHtml(cd5h)})</span>` : ""}`
+        );
+      }
+      if (typeof pWk === "number") {
+        remHtmlParts.push(
+          `7d ${pWk}%${cdWk ? `<span class="q-cd">(${escapeHtml(cdWk)})</span>` : ""}`
+        );
+      }
+      remEl.innerHTML = remHtmlParts.length > 0 ? remHtmlParts.join(" · ") : "--";
+
+      // If a reset window just elapsed, automatically refresh quota once after a short buffer
+      const expiredResetIso =
+        (q.gemini5hResetTime && new Date(q.gemini5hResetTime).getTime() <= Date.now()
+          ? q.gemini5hResetTime
+          : "") ||
+        (q.geminiWeeklyResetTime && new Date(q.geminiWeeklyResetTime).getTime() <= Date.now()
+          ? q.geminiWeeklyResetTime
+          : "");
+      if (expiredResetIso && lastAutoRefreshResetKey !== expiredResetIso) {
+        lastAutoRefreshResetKey = expiredResetIso;
+        setTimeout(() => loadAuthStatus(true), 4000);
+      }
 
       const tipLines = [
         `요금제: ${planFull}`,
         q.accountEmail ? `계정: ${q.accountEmail}` : "",
         typeof p5h === "number"
-          ? `5시간 잔량: ${p5h}%${q.gemini5hResetTime ? ` (리셋 ${formatResetTimeShort(q.gemini5hResetTime)})` : ""}`
+          ? `5시간 잔량: ${p5h}%${
+              q.gemini5hResetTime
+                ? ` (${formatResetCountdown(q.gemini5hResetTime, "ko")} · ${formatResetTimeShort(q.gemini5hResetTime)})`
+                : ""
+            }`
           : "",
         typeof pWk === "number"
-          ? `주간(7d) 잔량: ${pWk}%${q.geminiWeeklyResetTime ? ` (리셋 ${formatResetTimeShort(q.geminiWeeklyResetTime)})` : ""}`
+          ? `주간(7d) 잔량: ${pWk}%${
+              q.geminiWeeklyResetTime
+                ? ` (${formatResetCountdown(q.geminiWeeklyResetTime, "ko")} · ${formatResetTimeShort(q.geminiWeeklyResetTime)})`
+                : ""
+            }`
           : "",
         "클릭하면 실시간 잔량을 새로고침합니다.",
       ].filter(Boolean);
       badge.title = tipLines.join("\n");
     }
+
+    setInterval(() => {
+      if (latestQuotaSnapshot && latestQuotaSnapshot.loggedIn) {
+        renderComposerQuotaBadge();
+      }
+    }, 30_000);
 
     async function loadAuthStatus(refresh = false) {
       try {
