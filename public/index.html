@@ -1466,6 +1466,37 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="authCodeModal">
+    <div class="modal" style="width:480px;">
+      <div class="modal-hdr">
+        <h3>ANTIGRAVITY GOOGLE LOGIN</h3>
+        <button class="icon-btn" id="btnCloseAuthCodeModal">×</button>
+      </div>
+      <div style="font-size:12px; color:var(--muted); line-height:1.55; margin-bottom:10px;">
+        1. 브라우저에서 Google 계정 로그인을 완료하면 표시되는 <strong>인증번호</strong>(또는 콜백 URL 전체)를 복사하세요.<br />
+        2. 아래 입력창에 붙여넣고 <strong>인증 완료</strong>를 누르면 바로 연결됩니다.
+      </div>
+      <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+        <button type="button" class="cli-btn" id="btnOpenAuthUrl">브라우저 다시 열기</button>
+        <button type="button" class="cli-btn" id="btnCopyAuthUrl">로그인 URL 복사</button>
+      </div>
+      <input
+        type="text"
+        class="modal-input"
+        id="authCodeInput"
+        placeholder="안티그래비티 인증번호 또는 콜백 URL 붙여넣기"
+        autocomplete="off"
+        spellcheck="false"
+        style="margin-bottom:8px; font-family:var(--mono); font-size:12px;"
+      />
+      <div id="authCodeStatus" class="check-detail" style="min-height:18px; margin-bottom:10px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button type="button" class="cli-btn" id="btnCancelAuthCode">취소</button>
+        <button type="button" class="send-btn" id="btnSubmitAuthCode">인증 완료</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="moveConvModal">
     <div class="modal" style="width:440px;">
       <div class="modal-hdr">
@@ -4903,16 +4934,82 @@
       await loadAuthStatus(false);
     }
 
-    async function triggerGoogleLogin() {
-      if (authLoggedIn) {
+    let pendingAuthLoginUrl = "";
+
+    function closeAuthCodeModal(cancelBackend = true) {
+      $("authCodeModal").classList.remove("open");
+      $("authCodeInput").value = "";
+      $("authCodeStatus").textContent = "";
+      $("btnSubmitAuthCode").disabled = false;
+      pendingAuthLoginUrl = "";
+      if (cancelBackend) {
+        fetch("/api/auth/login/cancel", { method: "POST" }).catch(() => {});
+      }
+    }
+
+    async function submitAuthCode() {
+      const code = ($("authCodeInput").value || "").trim();
+      if (!code) {
+        $("authCodeStatus").textContent = "인증번호를 입력해 주세요.";
+        $("authCodeInput").focus();
+        return;
+      }
+      $("btnSubmitAuthCode").disabled = true;
+      $("authCodeStatus").textContent = "인증번호 확인 중...";
+      try {
+        const res = await fetch("/api/auth/login/code", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          $("authCodeStatus").textContent = `실패: ${data.error || "인증번호가 올바르지 않거나 만료되었습니다."}`;
+          $("btnSubmitAuthCode").disabled = false;
+          $("authCodeInput").focus();
+          return;
+        }
+        $("authCodeStatus").textContent = "로그인 완료! 계정 및 요금제 정보를 불러오는 중...";
+        await loadAuthStatus(true);
+        if ($("settingsModal").classList.contains("open")) {
+          await runDoctorCheck(false);
+        }
+        closeAuthCodeModal(false);
+      } catch (err) {
+        $("authCodeStatus").textContent = `오류: ${err?.message || "네트워크 오류"}`;
+        $("btnSubmitAuthCode").disabled = false;
+      }
+    }
+
+    async function triggerGoogleLogin(forceNewLogin = false) {
+      if (authLoggedIn && !forceNewLogin) {
         await loadAuthStatus(true);
         return;
       }
-      await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "antigravity-pro" }),
-      });
+      $("authCodeModal").classList.add("open");
+      $("authCodeInput").value = "";
+      $("btnSubmitAuthCode").disabled = true;
+      $("authCodeStatus").textContent = "Google 로그인 세션을 준비하는 중...";
+      pendingAuthLoginUrl = "";
+
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider: "antigravity" }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          $("authCodeStatus").textContent = `시작 실패: ${data.error || "agy login 실행 오류"}`;
+          return;
+        }
+        pendingAuthLoginUrl = data.authUrl || "";
+        $("btnSubmitAuthCode").disabled = false;
+        $("authCodeStatus").textContent = "브라우저가 열렸습니다. 로그인 후 인증번호를 붙여넣고 [인증 완료]를 누르세요.";
+        setTimeout(() => $("authCodeInput").focus(), 60);
+      } catch (err) {
+        $("authCodeStatus").textContent = `오류: ${err?.message || "로그인 시작 실패"}`;
+      }
     }
 
     async function triggerGoogleLogout() {
@@ -5117,19 +5214,40 @@
       }
     });
 
-    $("btnGoogleLogin").onclick = triggerGoogleLogin;
+    $("btnGoogleLogin").onclick = () => triggerGoogleLogin(false);
     $("btnGoogleLogout").onclick = triggerGoogleLogout;
+    $("btnSubmitAuthCode").onclick = submitAuthCode;
+    $("btnCancelAuthCode").onclick = () => closeAuthCodeModal(true);
+    $("btnCloseAuthCodeModal").onclick = () => closeAuthCodeModal(true);
+    $("authCodeModal").onclick = (e) => {
+      if (e.target === $("authCodeModal")) closeAuthCodeModal(true);
+    };
+    $("authCodeInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitAuthCode();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeAuthCodeModal(true);
+      }
+    });
+    $("btnOpenAuthUrl").onclick = () => {
+      if (!pendingAuthLoginUrl) return;
+      if (window.pidevDesktop?.openExternal) {
+        window.pidevDesktop.openExternal(pendingAuthLoginUrl);
+      } else {
+        window.open(pendingAuthLoginUrl, "_blank", "noopener");
+      }
+    };
+    $("btnCopyAuthUrl").onclick = async () => {
+      if (!pendingAuthLoginUrl) return;
+      await copyTextToClipboard(pendingAuthLoginUrl, $("btnCopyAuthUrl"));
+    };
     if ($("composerQuotaBadge")) {
       $("composerQuotaBadge").onclick = () => loadAuthStatus(true);
     }
     $("btnModalRefreshQuota").onclick = () => runDoctorCheck(true);
-    $("btnModalAgyLogin").onclick = async () => {
-      await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "antigravity-pro" }),
-      });
-    };
+    $("btnModalAgyLogin").onclick = () => triggerGoogleLogin(true);
     $("btnModalOpenPty").onclick = () => {
       $("settingsModal").classList.remove("open");
       openPtyViewer({ launchAgy: false });

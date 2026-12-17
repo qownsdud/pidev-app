@@ -118,6 +118,9 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     assert.ok(htmlText.includes('<span class="sel-k">range</span>'));
     assert.ok(htmlText.includes('<span class="sel-k">think</span>'));
     assert.ok(htmlText.includes("function formatResetCountdown("));
+    assert.ok(htmlText.includes('id="authCodeModal"'));
+    assert.ok(htmlText.includes('id="authCodeInput"'));
+    assert.ok(htmlText.includes('id="btnSubmitAuthCode"'));
 
     // 2. Auth status reports exact Google account email + plan name + live quota
     const authRes = await fetch(`${started.url}/api/auth/status`);
@@ -131,6 +134,38 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     assert.equal(authJson.email, "dev@gmail.com");
     assert.equal(authJson.planName, "Google AI Pro");
     assert.equal(authJson.quota.gemini5hPercent, 85);
+
+    // 2b. Interactive OAuth authorization code flow endpoints
+    const loginStartRes = await fetch(`${started.url}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "antigravity" }),
+    });
+    assert.equal(loginStartRes.status, 200);
+    const loginStartJson = (await loginStartRes.json()) as {
+      ok: boolean;
+      authUrl: string;
+      waitingForCode: boolean;
+    };
+    assert.equal(loginStartJson.ok, true);
+    assert.equal(loginStartJson.waitingForCode, true);
+    assert.ok(loginStartJson.authUrl.startsWith("https://accounts.google.com/"));
+
+    const emptyCodeRes = await fetch(`${started.url}/api/auth/login/code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "" }),
+    });
+    assert.equal(emptyCodeRes.status, 400);
+
+    const submitCodeRes = await fetch(`${started.url}/api/auth/login/code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "4/mock-auth-code" }),
+    });
+    assert.equal(submitCodeRes.status, 200);
+    const submitCodeJson = (await submitCodeRes.json()) as { ok: boolean };
+    assert.equal(submitCodeJson.ok, true);
 
     // 3. Register project & open conversation (defaults to `eco:gemini-4-hydrogen`)
     const addProjRes = await fetch(`${started.url}/api/projects`, {

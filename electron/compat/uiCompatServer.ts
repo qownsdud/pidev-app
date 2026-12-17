@@ -2508,14 +2508,38 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     }
 
     if (req.method === "POST" && pathname === "/api/auth/login") {
-      const started = quotaService.triggerOfficialLogin(() => {
+      const started = await quotaService.startOfficialLoginSession(() => {
         broadcast("auth-done", { ok: true });
       });
       if (!started.ok) {
         sendJson(res, 500, { error: started.error });
         return;
       }
-      sendJson(res, 200, { ok: true, provider: "antigravity-pro" });
+      sendJson(res, 200, {
+        ok: true,
+        provider: "antigravity",
+        authUrl: started.authUrl,
+        waitingForCode: Boolean(started.waitingForCode),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/auth/login/code") {
+      const body = await readJsonBody(req);
+      const code = typeof body.code === "string" ? body.code : "";
+      const submitted = await quotaService.submitOfficialLoginCode(code);
+      if (submitted.ok) {
+        broadcast("auth-done", { ok: true });
+        sendJson(res, 200, submitted);
+      } else {
+        sendJson(res, 400, submitted);
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/auth/login/cancel") {
+      quotaService.cancelOfficialLoginSession();
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -2530,6 +2554,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
   });
 
   const shutdown = async (): Promise<void> => {
+    quotaService.cancelOfficialLoginSession();
     agyManager.shutdownAll();
     ptyManager.shutdownAll();
     serenaPool.shutdownAll();

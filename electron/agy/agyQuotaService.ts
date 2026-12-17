@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { enrichProcessPath, findExecutable, getPaths } from "../shared/paths.ts";
 
 export interface AgyQuotaBucket {
@@ -355,6 +355,10 @@ export class AgyQuotaService {
   private inflightQuota: Promise<AgyQuotaSnapshot> | null = null;
   private inflightPlanTier: Promise<{ planTier: string | null; email: string | null }> | null = null;
   private cachedPlanTier: CachedPlanTier | null = null;
+  private activeLoginProc: ChildProcess | null = null;
+  private activeLoginTimer: NodeJS.Timeout | null = null;
+  private activeLoginOutput = "";
+  private activeLoginExitPromise: Promise<{ code: number | null; output: string }> | null = null;
   private installedSlugs = new Set<string>();
   private slugsFetched = false;
   private disabledForMock = false;
@@ -734,32 +738,222 @@ export class AgyQuotaService {
     }
   }
 
+  cancelOfficialLoginSession(): void {
+    if (this.activeLoginTimer) {
+      clearTimeout(this.activeLoginTimer);
+      this.activeLoginTimer = null;
+    }
+    if (this.activeLoginProc) {
+      try {
+        this.activeLoginProc.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      this.activeLoginProc = null;
+    }
+    this.activeLoginExitPromise = null;
+    this.activeLoginOutput = "";
+  }
+
   /**
-   * Triggers official `agy acp --login` interactive Google sign-in without third-party OAuth client IDs.
+   * Starts an official `agy login --no-browser` session, captures the Google OAuth URL,
+   * opens it in the user's default browser, and keeps `stdin` open so the user can paste
+   * the authorization code (or callback URL) directly in pidev's login modal.
    */
-  triggerOfficialLogin(onComplete?: () => void): { ok: boolean; error?: string } {
+  async startOfficialLoginSession(onComplete?: () => void): Promise<{
+    ok: boolean;
+    authUrl?: string;
+    waitingForCode?: boolean;
+    error?: string;
+  }> {
+    if (this.disabledForMock) {
+      return {
+        ok: true,
+        authUrl: "https://accounts.google.com/o/oauth2/auth?mock=1",
+        waitingForCode: true,
+      };
+    }
     const agyBin = this.getAgyExecutable();
     if (!agyBin) {
       return { ok: false, error: "agy CLI가 설치되어 있지 않습니다." };
     }
-    const child = spawn(agyBin, ["acp", "--login"], {
-      stdio: "ignore",
+
+    this.cancelOfficialLoginSession();
+
+    const child = spawn(agyBin, ["login", "--no-browser"], {
+      stdio: ["pipe", "pipe", "pipe"],
       env: process.env,
-      windowsHide: false,
+      windowsHide: true,
+      shell: process.platform === "win32" && /\.(?:cmd|bat)$/i.test(agyBin),
     });
-    child.on("close", () => {
+
+    this.activeLoginProc = child;
+    this.activeLoginOutput = "";
+
+    this.activeLoginExitPromise = new Promise((resolve) => {
+      child.on("close", (code) => {
+        if (this.activeLoginProc === child) {
+          this.activeLoginProc = null;
+        }
+        if (this.activeLoginTimer) {
+          clearTimeout(this.activeLoginTimer);
+          this.activeLoginTimer = null;
+        }
+        if (code === 0) {
+          this.cachedQuota = null;
+          this.cachedPlanTier = null;
+          clearCachedPlanTier();
+          onComplete?.();
+        }
+        resolve({ code, output: this.activeLoginOutput.trim() });
+      });
+      child.on("error", (err) => {
+        this.activeLoginOutput += `\n${err.message}`;
+        if (this.activeLoginProc === child) {
+          this.activeLoginProc = null;
+        }
+        resolve({ code: 1, output: this.activeLoginOutput.trim() });
+      });
+    });
+
+    // Auto-expire abandoned login process after 5 minutes
+    this.activeLoginTimer = setTimeout(() => {
+      if (this.activeLoginProc === child) {
+        this.cancelOfficialLoginSession();
+      }
+    }, 5 * 60 * 1000);
+
+    const urlResult = await new Promise<{ authUrl?: string; error?: string }>((resolve) => {
+      let settled = false;
+      const finish = (val: { authUrl?: string; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(waitTimer);
+        resolve(val);
+      };
+
+      const checkChunk = (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        this.activeLoginOutput += text;
+        const m = this.activeLoginOutput.match(/https:\/\/accounts\.google\.com\/[^\s]+/i);
+        if (m) {
+          finish({ authUrl: m[0] });
+        }
+      };
+
+      child.stdout?.on("data", checkChunk);
+      child.stderr?.on("data", checkChunk);
+      child.on("close", (code) => {
+        finish({
+          error:
+            this.activeLoginOutput.trim() ||
+            `agy login 프로세스가 종료되었습니다 (code ${code ?? -1})`,
+        });
+      });
+      child.on("error", (err) => {
+        finish({ error: err.message });
+      });
+
+      const waitTimer = setTimeout(() => {
+        finish({
+          error:
+            this.activeLoginOutput.trim() ||
+            "Google 로그인 URL을 받는 데 시간이 초과되었습니다.",
+        });
+      }, 8_000);
+    });
+
+    if (!urlResult.authUrl) {
+      this.cancelOfficialLoginSession();
+      return { ok: false, error: urlResult.error || "로그인 URL 추출 실패" };
+    }
+
+    // Open the official Google OAuth URL in the user's system browser automatically
+    try {
+      if (process.platform === "win32") {
+        spawn("cmd", ["/c", "start", "", urlResult.authUrl], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        }).unref();
+      } else if (process.platform === "darwin") {
+        spawn("open", [urlResult.authUrl], { detached: true, stdio: "ignore" }).unref();
+      } else {
+        spawn("xdg-open", [urlResult.authUrl], { detached: true, stdio: "ignore" }).unref();
+      }
+    } catch {
+      // User can still open or copy the URL from the login modal
+    }
+
+    return {
+      ok: true,
+      authUrl: urlResult.authUrl,
+      waitingForCode: true,
+    };
+  }
+
+  async submitOfficialLoginCode(
+    rawCode: string
+  ): Promise<{ ok: boolean; output: string; error?: string }> {
+    const code = (rawCode || "").trim();
+    if (!code) {
+      return { ok: false, output: "", error: "인증번호를 입력해 주세요." };
+    }
+    if (this.disabledForMock) {
+      return { ok: true, output: "Signed in (mock)" };
+    }
+    const child = this.activeLoginProc;
+    const exitPromise = this.activeLoginExitPromise;
+    if (!child || !child.stdin || !exitPromise) {
+      return {
+        ok: false,
+        output: "",
+        error: "진행 중인 로그인 세션이 없습니다. 다시 로그인을 시작해 주세요.",
+      };
+    }
+
+    try {
+      child.stdin.write(code + "\n");
+      child.stdin.end();
+    } catch (err) {
+      return {
+        ok: false,
+        output: this.activeLoginOutput.trim(),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const result = await Promise.race([
+      exitPromise,
+      new Promise<{ code: number | null; output: string }>((resolve) =>
+        setTimeout(
+          () => resolve({ code: 1, output: "인증 응답 시간이 초과되었습니다." }),
+          15_000
+        )
+      ),
+    ]);
+
+    if (result.code === 0) {
       this.cachedQuota = null;
       this.cachedPlanTier = null;
       clearCachedPlanTier();
-      onComplete?.();
-    });
-    child.on("error", () => {
-      onComplete?.();
-    });
-    return { ok: true };
+      return { ok: true, output: result.output || "로그인 완료" };
+    }
+
+    return {
+      ok: false,
+      output: result.output,
+      error:
+        result.output
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .pop() || "인증번호가 올바르지 않거나 만료되었습니다.",
+    };
   }
 
   triggerOfficialLogout(): { ok: boolean; output: string } {
+    this.cancelOfficialLoginSession();
     const agyBin = this.getAgyExecutable();
     if (!agyBin) return { ok: false, output: "agy not installed" };
     const res = spawnSync(agyBin, ["logout"], {
