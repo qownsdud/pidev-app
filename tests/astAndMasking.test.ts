@@ -263,6 +263,25 @@ test("decideModelAndTokenBudget (RouteLLM + AutoMix + TALE + CoD + Range Auto): 
   assert.equal(deepAuto.primaryFamily, "gemini-pro-orchestrator-neon");
   assert.ok(Boolean(deepAuto.agentReason));
 
+  const gitQuestionAuto = decideModelAndTokenBudget({
+    userMessage: "현재 git status 상태 어때?",
+    uiModelId: "auto:auto",
+    thinkingLevel: "auto",
+    targetFileCount: 1,
+    hasWorkspace: true,
+  });
+  assert.equal(gitQuestionAuto.resolvedGear, "agent");
+  assert.equal(gitQuestionAuto.primaryFamily, "gemini-pro-orchestrator-neon");
+
+  const missingTargetEditAuto = decideModelAndTokenBudget({
+    userMessage: "로그인 버그 고쳐줘",
+    uiModelId: "auto:auto",
+    thinkingLevel: "auto",
+    targetFileCount: 0,
+    hasWorkspace: true,
+  });
+  assert.equal(missingTargetEditAuto.resolvedGear, "agent");
+
   const largeMultiFileAuto = decideModelAndTokenBudget({
     userMessage: "파일들 정리해줘",
     uiModelId: "auto:auto",

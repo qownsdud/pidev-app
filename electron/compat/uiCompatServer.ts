@@ -193,6 +193,15 @@ function normalizeStoredModelId(saved?: string): string {
   return DEFAULT_UI_MODELS[0].id;
 }
 
+const TOOL_DENIAL_REFUSAL_RE =
+  /거부\s*규칙|deny\s*rule|도구\s*실행이\s*차단|권한.{0,12}(?:차단|없어|열\s*수\s*없)|명령.{0,16}실행할\s*수\s*없|터미널.{0,16}(?:차단|접근할\s*수\s*없|사용할\s*수\s*없)|unsandboxed|run_command.{0,12}(?:차단|blocked|denied)|tools?\s+(?:are|is)\s+(?:blocked|disabled|denied)|cannot\s+(?:execute|run)\s+(?:shell|terminal|git|commands?)/i;
+
+function detectToolDeniedRefusal(rawText: string): boolean {
+  if (!rawText) return false;
+  if (rawText.includes("[PIDEV-PATCH-V1]")) return false;
+  return TOOL_DENIAL_REFUSAL_RE.test(rawText);
+}
+
 function findUiModelOption(uiModelId: string): UIModelOption {
   return (
     DEFAULT_UI_MODELS.find((m) => m.id === uiModelId) || DEFAULT_UI_MODELS[0]
@@ -619,6 +628,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       uiModelId: sess.uiModelId,
       thinkingLevel: sess.thinkingLevel,
       targetFileCount: initialEcoPlan ? initialEcoPlan.fullRelPaths.length : 0,
+      hasWorkspace: Boolean(hasWorkspace && workspaceRoot),
       isRetryOrDelta: isExplicitRetry,
     });
 
@@ -693,13 +703,29 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       };
       broadcastActivity(sess);
 
+      // When switching from Eco -> Agent (or starting a fresh Agent process), inherit masked prior conversation history
+      const agentWarmState = agyManager.getWarmSentHashes(
+        sess.conversationId,
+        "agent",
+        agentSlug,
+        sess.cwd
+      );
+      let effectiveAgentPrompt = agentPromptText;
+      if (!agentWarmState.isWarmContinuation && !sess.noSession) {
+        const priorMsgs = readSessionMessages(sess.conversationId).slice(0, -1);
+        const maskedPrior = buildObservationMaskedHistory(priorMsgs, 3);
+        if (maskedPrior) {
+          effectiveAgentPrompt = `${maskedPrior}\n\n${agentPromptText}`;
+        }
+      }
+
       const turnRes = await agyManager.runTurn(
         {
           conversationId: sess.conversationId,
           gear: "agent",
           modelSlug: agentSlug,
           workspaceCwd: sess.cwd,
-          prompt: agentPromptText,
+          prompt: effectiveAgentPrompt,
         },
         {
           onProseDelta: (delta) => {
@@ -1096,9 +1122,39 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           });
         }
 
-        // `range: Auto` safety net: if Eco (+ AutoMix Neon) STILL failed local VerifyGate,
-        // escalate ONCE to Agent with the compressed failure delta, then next turn returns to Eco automatically!
+        // `range: Auto` safety net #1: if Eco refused because tools/commands were denied,
+        // seamlessly re-run ONCE in Agent mode (with full tool access), then return to Eco on next turn!
+        const hitToolDenial = !canApplyPatch && detectToolDeniedRefusal(lastTurnResText);
         if (
+          hitToolDenial &&
+          routeDecision.allowAgentEscalation &&
+          sess.abortToken === runToken
+        ) {
+          if (sess.liveAssistantText) {
+            const sep = "\n\n---\n\n";
+            sess.liveAssistantText += sep;
+            broadcast("rpc", {
+              conversationId: sess.conversationId,
+              event: {
+                type: "message_update",
+                assistantMessageEvent: { type: "text_delta", delta: sep },
+              },
+            });
+          }
+          const agentRetryPrompt = [
+            externalAttachmentPromptSection,
+            effectiveUserPrompt || "첨부한 파일을 확인해 주세요.",
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          finalAssistantMd = await runDeepAgentTurn(
+            agentRetryPrompt,
+            agentEscalationSlug,
+            "Eco 도구 제한 감지 → Agent 자동 승격 실행 (완료 후 다음 턴 Eco 자동 복귀)"
+          );
+        } else if (
+          // `range: Auto` safety net #2: if Eco (+ AutoMix Neon) STILL failed local VerifyGate,
+          // escalate ONCE to Agent with the compressed failure delta, then next turn returns to Eco automatically!
           routeDecision.allowAgentEscalation &&
           !cascadeOutcome.passed &&
           cascadeOutcome.failureDelta &&
@@ -1120,6 +1176,11 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           sess.lastFailureDelta = null;
           finalAssistantMd = [agentFollowupMd, ...extraMarkdownNotes].filter(Boolean).join("\n\n");
         } else {
+          if (hitToolDenial && routeDecision.selectedRange === "eco") {
+            extraMarkdownNotes.push(
+              "> **[안내]** 현재 `range: Eco` 고정 모드라 터미널·도구 실행이 차단되어 있습니다. 하단 `range`를 `Auto` 또는 `Agent`로 바꾸면 바로 실행됩니다."
+            );
+          }
           const cleanBody = stripPatchAndDirectivesFromMarkdown(lastTurnResText, patchedRelPaths);
           finalAssistantMd = [cleanBody, ...extraMarkdownNotes].filter(Boolean).join("\n\n");
         }

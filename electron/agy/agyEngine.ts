@@ -276,8 +276,7 @@ function writeIsolatedSettingsFiles(): { ecoSettingsPath: string; agentSettingsP
   };
 
   const agentConfig = {
-    agentMode: "accept-edits",
-    toolPermission: "proceed-in-sandbox",
+    agentMode: "auto",
     disableSlashCommands: true,
     showFeedbackSurvey: false,
     showTips: false,
@@ -524,12 +523,15 @@ export class AgySessionManager {
     const settingsFile = gear === "eco" ? ecoSettingsPath : agentSettingsPath;
 
     // IMPORTANT: Never pass `--agent` so we never trigger the 4.00x custom agent quota multiplier!
+    // In `agent` gear (`stream-json` has no interactive Y/N terminal prompt), pass `--dangerously-skip-permissions`
+    // so git, build, test, and shell tools execute cleanly without hitting silent sandbox/deny blocks.
     const args = [
       "--model",
       modelSlug,
       "--settings",
       settingsFile,
       "--disable-slash-commands",
+      ...(gear === "agent" ? ["--dangerously-skip-permissions"] : []),
       "--input-format",
       "stream-json",
       "--output-format",
