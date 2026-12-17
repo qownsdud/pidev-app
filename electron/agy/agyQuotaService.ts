@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { enrichProcessPath, findExecutable } from "../shared/paths.ts";
+import { enrichProcessPath, findExecutable, getPaths } from "../shared/paths.ts";
 
 export interface AgyQuotaBucket {
   id: string;
@@ -28,14 +31,42 @@ export interface AgyQuotaSnapshot {
 }
 
 export interface UIModelOption {
-  provider: "antigravity-eco" | "antigravity-agent";
+  provider: "antigravity-auto" | "antigravity-eco" | "antigravity-agent";
   id: string;
   name: string;
-  gear: "eco" | "agent";
+  gear: "auto" | "eco" | "agent";
   family: string;
 }
 
 export const DEFAULT_UI_MODELS: UIModelOption[] = [
+  {
+    provider: "antigravity-auto",
+    id: "auto:auto",
+    name: "Auto",
+    gear: "auto",
+    family: "auto",
+  },
+  {
+    provider: "antigravity-auto",
+    id: "auto:gemini-4-hydrogen",
+    name: "Hydrogen",
+    gear: "auto",
+    family: "gemini-4-hydrogen",
+  },
+  {
+    provider: "antigravity-auto",
+    id: "auto:gemini-4-neon",
+    name: "Neon",
+    gear: "auto",
+    family: "gemini-4-neon",
+  },
+  {
+    provider: "antigravity-auto",
+    id: "auto:gemini-4-carbon",
+    name: "Carbon",
+    gear: "auto",
+    family: "gemini-4-carbon",
+  },
   {
     provider: "antigravity-eco",
     id: "eco:auto",
@@ -133,9 +164,197 @@ function execAgyJson(agyBin: string, args: string[], timeoutMs = 12_000): Promis
   });
 }
 
+interface CachedPlanTier {
+  email: string;
+  planTier: string;
+  updatedAt: number;
+}
+
+const PLAN_TIER_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function getPlanTierCachePath(): string {
+  const dir = path.dirname(getPaths().workspaceStoreFile);
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, "agy-plan-tier.json");
+}
+
+function readCachedPlanTier(email: string | null): CachedPlanTier | null {
+  if (!email) return null;
+  try {
+    const p = getPlanTierCachePath();
+    if (!fs.existsSync(p)) return null;
+    const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Partial<CachedPlanTier>;
+    if (
+      typeof raw.email === "string" &&
+      raw.email.toLowerCase() === email.toLowerCase() &&
+      typeof raw.planTier === "string" &&
+      raw.planTier.trim().length > 0 &&
+      typeof raw.updatedAt === "number"
+    ) {
+      return {
+        email: raw.email,
+        planTier: raw.planTier.trim(),
+        updatedAt: raw.updatedAt,
+      };
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+function writeCachedPlanTier(email: string, planTier: string): void {
+  try {
+    const p = getPlanTierCachePath();
+    fs.writeFileSync(
+      p,
+      JSON.stringify({ email, planTier, updatedAt: Date.now() }, null, 2) + "\n",
+      "utf8"
+    );
+  } catch {
+    // ignore write failures
+  }
+}
+
+function clearCachedPlanTier(): void {
+  try {
+    const p = getPlanTierCachePath();
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Probes the authenticated account's exact `plan_tier` (e.g. "Google AI Ultra", "Google AI Pro")
+ * via the documented Antigravity CLI `statusLine` JSON payload at 0 LLM tokens.
+ */
+function probeOfficialPlanTierViaStatusLine(
+  agyBin: string,
+  timeoutMs = 7_500
+): Promise<{ planTier: string | null; email: string | null }> {
+  if (process.platform === "win32") {
+    return Promise.resolve({ planTier: null, email: null });
+  }
+  const pyBin = findExecutable("python3");
+  if (!pyBin) {
+    return Promise.resolve({ planTier: null, email: null });
+  }
+
+  const outFile = path.join(
+    os.tmpdir(),
+    `pidev-agy-tier-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.json`
+  );
+  const pyScript = [
+    "import json, os, pty, select, subprocess, time",
+    "agy_bin = os.environ['PIDEV_AGY_BIN']",
+    "out_file = os.environ['PIDEV_SL_OUT']",
+    "timeout_s = float(os.environ.get('PIDEV_SL_TIMEOUT', '7.5'))",
+    "settings = json.dumps({'statusLine': {'type': 'command', 'command': 'cat > ' + out_file}})",
+    "master, slave = pty.openpty()",
+    "proc = subprocess.Popen([agy_bin, '--settings', settings], stdin=slave, stdout=slave, stderr=slave, close_fds=True)",
+    "os.close(slave)",
+    "t0 = time.time()",
+    "found = None",
+    "try:",
+    "    while time.time() - t0 < timeout_s:",
+    "        r, _, _ = select.select([master], [], [], 0.12)",
+    "        if r:",
+    "            try:",
+    "                os.read(master, 4096)",
+    "            except OSError:",
+    "                break",
+    "        if os.path.exists(out_file) and os.path.getsize(out_file) > 10:",
+    "            try:",
+    "                raw = open(out_file, 'r', encoding='utf-8').read()",
+    "                obj = json.loads(raw)",
+    "                if obj.get('plan_tier'):",
+    "                    found = {'planTier': obj.get('plan_tier'), 'email': obj.get('email')}",
+    "                    break",
+    "            except Exception:",
+    "                pass",
+    "finally:",
+    "    try: proc.terminate()",
+    "    except Exception: pass",
+    "    try: proc.wait(timeout=1.5)",
+    "    except Exception:",
+    "        try: proc.kill()",
+    "        except Exception: pass",
+    "    try: os.close(master)",
+    "    except Exception: pass",
+    "    try:",
+    "        if os.path.exists(out_file): os.remove(out_file)",
+    "    except Exception: pass",
+    "print(json.dumps(found or {}))",
+  ].join("\n");
+
+  return new Promise((resolve) => {
+    const child = spawn(pyBin, ["-c", pyScript], {
+      stdio: ["ignore", "pipe", "ignore"],
+      env: {
+        ...process.env,
+        PIDEV_AGY_BIN: agyBin,
+        PIDEV_SL_OUT: outFile,
+        PIDEV_SL_TIMEOUT: String(timeoutMs / 1000),
+      },
+      windowsHide: true,
+    });
+    let stdout = "";
+    const guard = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      try {
+        if (fs.existsSync(outFile)) fs.unlinkSync(outFile);
+      } catch {
+        // ignore
+      }
+      resolve({ planTier: null, email: null });
+    }, timeoutMs + 2500);
+
+    child.stdout.on("data", (d: Buffer) => {
+      stdout += d.toString("utf8");
+    });
+    child.on("error", () => {
+      clearTimeout(guard);
+      resolve({ planTier: null, email: null });
+    });
+    child.on("close", () => {
+      clearTimeout(guard);
+      try {
+        if (fs.existsSync(outFile)) fs.unlinkSync(outFile);
+      } catch {
+        // ignore
+      }
+      const line = stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith("{") && l.endsWith("}"))
+        .pop();
+      if (!line) {
+        resolve({ planTier: null, email: null });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(line) as { planTier?: string; email?: string };
+        resolve({
+          planTier: typeof parsed.planTier === "string" && parsed.planTier.trim() ? parsed.planTier.trim() : null,
+          email: typeof parsed.email === "string" && parsed.email.trim() ? parsed.email.trim() : null,
+        });
+      } catch {
+        resolve({ planTier: null, email: null });
+      }
+    });
+  });
+}
+
 export class AgyQuotaService {
   private cachedQuota: AgyQuotaSnapshot | null = null;
   private inflightQuota: Promise<AgyQuotaSnapshot> | null = null;
+  private inflightPlanTier: Promise<{ planTier: string | null; email: string | null }> | null = null;
+  private cachedPlanTier: CachedPlanTier | null = null;
   private installedSlugs = new Set<string>();
   private slugsFetched = false;
   private disabledForMock = false;
@@ -179,7 +398,7 @@ export class AgyQuotaService {
   } {
     const isAgent = uiModelId.startsWith("agent:");
     const gear: "eco" | "agent" = isAgent ? "agent" : "eco";
-    let family = uiModelId.replace(/^(?:eco|agent):/, "") || "gemini-4-hydrogen";
+    let family = uiModelId.replace(/^(?:auto|eco|agent):/, "") || "gemini-4-hydrogen";
     if (!/^(?:auto|gemini-)/i.test(family)) {
       family = "auto";
     }
@@ -256,13 +475,60 @@ export class AgyQuotaService {
       return this.inflightQuota;
     }
 
-    this.inflightQuota = this.fetchQuotaInternal().finally(() => {
+    this.inflightQuota = this.fetchQuotaInternal(forceRefresh).finally(() => {
       this.inflightQuota = null;
     });
     return this.inflightQuota;
   }
 
-  private async fetchQuotaInternal(): Promise<AgyQuotaSnapshot> {
+  private async getVerifiedPlanTier(
+    agyBin: string,
+    accountEmail: string | null,
+    forceRefresh: boolean
+  ): Promise<string | null> {
+    if (!forceRefresh && accountEmail) {
+      if (
+        this.cachedPlanTier &&
+        this.cachedPlanTier.email.toLowerCase() === accountEmail.toLowerCase() &&
+        Date.now() - this.cachedPlanTier.updatedAt < PLAN_TIER_CACHE_TTL_MS
+      ) {
+        return this.cachedPlanTier.planTier;
+      }
+      const disk = readCachedPlanTier(accountEmail);
+      if (disk && Date.now() - disk.updatedAt < PLAN_TIER_CACHE_TTL_MS) {
+        this.cachedPlanTier = disk;
+        return disk.planTier;
+      }
+    }
+
+    if (!this.inflightPlanTier) {
+      this.inflightPlanTier = probeOfficialPlanTierViaStatusLine(agyBin).finally(() => {
+        this.inflightPlanTier = null;
+      });
+    }
+    const probed = await this.inflightPlanTier;
+    if (probed.planTier) {
+      const emailKey = accountEmail || probed.email || "";
+      if (emailKey) {
+        this.cachedPlanTier = {
+          email: emailKey,
+          planTier: probed.planTier,
+          updatedAt: Date.now(),
+        };
+        writeCachedPlanTier(emailKey, probed.planTier);
+      }
+      return probed.planTier;
+    }
+
+    // If live probe returned nothing (e.g. Windows without POSIX PTY), keep last known disk value if same email
+    if (accountEmail) {
+      const disk = readCachedPlanTier(accountEmail);
+      if (disk) return disk.planTier;
+    }
+    return null;
+  }
+
+  private async fetchQuotaInternal(forceRefresh: boolean): Promise<AgyQuotaSnapshot> {
     const agyBin = this.getAgyExecutable();
     if (!agyBin) {
       const snap: AgyQuotaSnapshot = {
@@ -306,12 +572,13 @@ export class AgyQuotaService {
 
     if (res.code !== 0 || !trimmedLine) {
       const errText = (res.stderr || res.stdout || "").trim();
+      const cachedTier = readCachedPlanTier(accountEmail)?.planTier || null;
       const snap: AgyQuotaSnapshot = {
         agyInstalled: true,
         agyBinPath: agyBin,
         loggedIn: Boolean(accountEmail),
         accountEmail,
-        planName: accountEmail ? "Google AI Pro" : "로그인 필요",
+        planName: accountEmail ? cachedTier || "Google AI" : "로그인 필요",
         gemini5hPercent: null,
         geminiWeeklyPercent: null,
         gemini5hResetTime: null,
@@ -397,22 +664,29 @@ export class AgyQuotaService {
       const c5h = buckets.find((b) => b.id === "3p-5h");
       const cWk = buckets.find((b) => b.id === "3p-weekly");
 
-      // Derive human-readable plan label from official usage metadata
+      // Derive exact subscription plan label from official `statusLine` `plan_tier` first (0 LLM tokens),
+      // falling back to usage metadata without ever falsely guessing Pro when Ultra/other.
+      const verifiedTier = await this.getVerifiedPlanTier(agyBin, accountEmail, forceRefresh);
+      const explicitUsageTier = (dataObj?.tier || dataObj?.plan || "").trim();
       const metaBlob = [
-        dataObj?.tier || "",
-        dataObj?.plan || "",
+        verifiedTier || "",
+        explicitUsageTier,
         dataObj?.description || "",
         ...groups.map((g) => `${g.name || ""} ${g.description || ""}`),
       ].join(" ");
-      let planName = "Google AI Pro";
-      if (/\bultra\b/i.test(metaBlob)) {
-        planName = "Google AI Ultra";
-      } else if (/\benterprise\b|\bworkspace\b/i.test(metaBlob)) {
-        planName = "Google AI Enterprise";
-      } else if (process.env.GEMINI_API_KEY && !accountEmail) {
-        planName = "Gemini API";
-      } else if (!/Neon|Carbon|Claude|Opus|Sonnet/i.test(metaBlob)) {
-        planName = "Google AI Free";
+      let planName = verifiedTier || explicitUsageTier || "";
+      if (!planName) {
+        if (/\bultra\b/i.test(metaBlob)) {
+          planName = "Google AI Ultra";
+        } else if (/\benterprise\b|\bworkspace\b/i.test(metaBlob)) {
+          planName = "Gemini Enterprise";
+        } else if (process.env.GEMINI_API_KEY && !accountEmail) {
+          planName = "Gemini API";
+        } else if (!/Neon|Carbon|Claude|Opus|Sonnet/i.test(metaBlob)) {
+          planName = "Google AI Free";
+        } else {
+          planName = "Google AI";
+        }
       }
 
       const parts = [planName];
@@ -475,6 +749,8 @@ export class AgyQuotaService {
     });
     child.on("close", () => {
       this.cachedQuota = null;
+      this.cachedPlanTier = null;
+      clearCachedPlanTier();
       onComplete?.();
     });
     child.on("error", () => {
@@ -492,6 +768,8 @@ export class AgyQuotaService {
       windowsHide: true,
     });
     this.cachedQuota = null;
+    this.cachedPlanTier = null;
+    clearCachedPlanTier();
     return {
       ok: res.status === 0,
       output: ((res.stdout || "") + "\n" + (res.stderr || "")).trim(),

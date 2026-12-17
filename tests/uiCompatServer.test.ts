@@ -111,9 +111,12 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     const htmlText = await htmlRes.text();
     assert.ok(htmlText.includes('font-family: "PidevAcademic"'));
     assert.ok(!htmlText.includes("btnModalOpenGemini"));
-    assert.ok(htmlText.includes("Antigravity Pro 쿼터 & 초절감 엔진"));
+    assert.ok(htmlText.includes("Antigravity 쿼터 & 초절감 엔진"));
     assert.ok(htmlText.includes('id="composerQuotaBadge"'));
     assert.ok(htmlText.includes('id="gearSelect"'));
+    assert.ok(htmlText.includes('<span class="sel-k">model</span>'));
+    assert.ok(htmlText.includes('<span class="sel-k">range</span>'));
+    assert.ok(htmlText.includes('<span class="sel-k">think</span>'));
 
     // 2. Auth status reports exact Google account email + plan name + live quota
     const authRes = await fetch(`${started.url}/api/auth/status`);
@@ -151,7 +154,7 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
       models: Array<{ id: string }>;
     };
     const convId = convJson.conversation.id;
-    assert.equal(convJson.state.model.id, "eco:auto");
+    assert.equal(convJson.state.model.id, "auto:auto");
     assert.equal(convJson.state.thinkingLevel, "auto");
     assert.ok(convJson.models.some((m) => m.id === "agent:gemini-4-carbon"));
     assert.ok(!convJson.models.some((m) => m.id.includes("claude")));

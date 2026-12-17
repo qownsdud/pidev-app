@@ -641,6 +641,24 @@
       cursor: pointer; outline: none; transition: background 0.12s, border-color 0.12s;
     }
     .sel:hover:not(:disabled) { border-color: var(--accent); background: #fff; }
+    .sel-field {
+      height: 28px; display: inline-flex; align-items: center; gap: 4px;
+      padding: 0 6px 0 8px; border-radius: 8px;
+      border: 1px solid var(--border-strong); background: var(--bg-panel);
+      transition: background 0.12s, border-color 0.12s;
+      cursor: pointer;
+    }
+    .sel-field:hover:not(:has(select:disabled)) { border-color: var(--accent); background: #fff; }
+    .sel-field:has(select:disabled) { opacity: 0.55; cursor: not-allowed; }
+    .sel-field .sel-k {
+      font-family: var(--sans); font-size: 10px; font-weight: 600;
+      color: var(--subtle); letter-spacing: 0.01em; line-height: 1; user-select: none;
+    }
+    .sel-field .sel {
+      height: 26px; border: none; background: transparent; border-radius: 0;
+      padding: 0 2px 0 1px; font-size: 11px; font-weight: 600; color: var(--text-strong);
+    }
+    .sel-field .sel:hover:not(:disabled) { border-color: transparent; background: transparent; }
     .quota-pill {
       height: 28px; display: inline-flex; align-items: center; gap: 6px;
       padding: 0 10px; border-radius: 8px;
@@ -1319,23 +1337,33 @@
             <div class="composer-left">
               <button class="attach-btn" id="btnAttachFile" title="파일 첨부 (드래그앤드롭 또는 클립보드 붙여넣기도 가능)" disabled>+ file</button>
               <input type="file" id="hiddenFileInput" multiple style="display:none;" />
-              <select class="sel" id="modelSelect" title="모델 (Auto: 난이도별 Hydrogen → Neon 자동 승격)" disabled>
-                <option value="auto">Auto</option>
-              </select>
-              <select class="sel" id="gearSelect" title="실행 모드 (Eco: 1-Shot 초절감 · Agent: 자율 탐색)" disabled>
-                <option value="eco" selected>Eco</option>
-                <option value="agent">Agent</option>
-              </select>
-              <select class="sel" id="thinkingSelect" title="생각 깊이 (Auto: 작업별 자동 조절)" disabled>
-                <option value="auto" selected>Auto</option>
-                <option value="off">Off</option>
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-              </select>
+              <label class="sel-field" title="모델 (Auto: 난이도별 Hydrogen → Neon 자동 승격)">
+                <span class="sel-k">model</span>
+                <select class="sel" id="modelSelect" disabled>
+                  <option value="auto">Auto</option>
+                </select>
+              </label>
+              <label class="sel-field" title="탐색 범위 (Auto: 평소 Eco · 딥 디버깅/대공사 시 Agent 자동 전환 후 Eco 복귀)">
+                <span class="sel-k">range</span>
+                <select class="sel" id="gearSelect" disabled>
+                  <option value="auto" selected>Auto</option>
+                  <option value="eco">Eco</option>
+                  <option value="agent">Agent</option>
+                </select>
+              </label>
+              <label class="sel-field" title="생각 깊이 (Auto: 작업별 자동 조절)">
+                <span class="sel-k">think</span>
+                <select class="sel" id="thinkingSelect" disabled>
+                  <option value="auto" selected>Auto</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </label>
               <button type="button" class="quota-pill" id="composerQuotaBadge" title="클릭하여 요금제 및 토큰 잔량 새로고침">
                 <span class="q-dot" id="composerQuotaDot"></span>
-                <span class="q-plan" id="composerQuotaPlan">Pro</span>
+                <span class="q-plan" id="composerQuotaPlan">...</span>
                 <span class="q-sep">·</span>
                 <span class="q-rem" id="composerQuotaRem">--</span>
               </button>
@@ -1394,7 +1422,7 @@
 
       <div style="padding:9px 11px; border-radius:10px; border:1px solid var(--border); background:var(--bg); margin-bottom:12px;">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
-          <strong style="font-size:11.5px; color:var(--text-strong);">Antigravity Pro 쿼터 & 초절감 엔진 (Eco 1-Shot / Deep Agent)</strong>
+          <strong style="font-size:11.5px; color:var(--text-strong);">Antigravity 쿼터 & 초절감 엔진 (Auto / Eco / Agent)</strong>
         </div>
         <div id="modalQuotaText" class="check-detail" style="font-family:var(--mono); word-break:break-all;">쿼터 확인 중...</div>
       </div>
@@ -4620,16 +4648,20 @@
       state.models = data.models || [];
       const sel = $("modelSelect");
       const gearSel = $("gearSelect");
-      const currentModelId = data.state?.model?.id || "eco:auto";
-      const activeGear = currentModelId.startsWith("agent:") ? "agent" : "eco";
-      const activeFamily = currentModelId.replace(/^(?:eco|agent):/, "") || "auto";
+      const currentModelId = data.state?.model?.id || "auto:auto";
+      const activeGear = currentModelId.startsWith("agent:")
+        ? "agent"
+        : currentModelId.startsWith("eco:")
+          ? "eco"
+          : "auto";
+      const activeFamily = currentModelId.replace(/^(?:auto|eco|agent):/, "") || "auto";
       if (gearSel) gearSel.value = activeGear;
 
       sel.innerHTML = "";
       const seenFamilies = new Set();
       const familyItems = [];
       for (const m of state.models) {
-        const fam = (m.family || String(m.id || "").replace(/^(?:eco|agent):/, "")) || "auto";
+        const fam = (m.family || String(m.id || "").replace(/^(?:auto|eco|agent):/, "")) || "auto";
         if (seenFamilies.has(fam)) continue;
         seenFamilies.add(fam);
         familyItems.push({ family: fam, label: m.name || fam });
@@ -4706,8 +4738,20 @@
         return;
       }
 
-      const planFull = q.planName || "Google AI Pro";
-      const planShort = planFull.replace(/^Google\s+AI\s+/i, "");
+      const planFull = q.planName || "Google AI";
+      const planShort = /\bultra\b/i.test(planFull)
+        ? "Ultra"
+        : /\benterprise\b/i.test(planFull)
+          ? "Enterprise"
+          : /\bteam\b/i.test(planFull)
+            ? "Team"
+            : /\bpro\b/i.test(planFull)
+              ? "Pro"
+              : /\bfree\b/i.test(planFull)
+                ? "Free"
+                : /\bapi\b/i.test(planFull)
+                  ? "API"
+                  : planFull.replace(/^Google\s+AI\s+/i, "") || "Google AI";
 
       const p5h = q.gemini5hPercent;
       const pWk = q.geminiWeeklyPercent;
@@ -4751,14 +4795,14 @@
           // 좌측 하단: 현재 로그인된 구글 계정 이메일 표시
           const accountDisplay = a.email || a.quota?.accountEmail || "Google Account";
           $("authLabel").textContent = accountDisplay;
-          $("btnGoogleLogin").title = `${accountDisplay} (${a.planName || "Google AI Pro"}) — 클릭하여 새로고침`;
+          $("btnGoogleLogin").title = `${accountDisplay} (${a.planName || "Google AI"}) — 클릭하여 새로고침`;
           if ($("modalQuotaText") && a.quota) {
             $("modalQuotaText").textContent = `${accountDisplay} · ${a.quota.summaryLabel}`;
           }
         } else {
           $("authDot").className = "dot warn";
           $("authLabel").textContent = "Google 로그인";
-          $("btnGoogleLogin").title = "클릭하여 공식 Antigravity Pro 로그인 실행";
+          $("btnGoogleLogin").title = "클릭하여 공식 Antigravity Google 로그인 실행";
           if ($("modalQuotaText")) {
             $("modalQuotaText").textContent = a.quota?.error || "로그인이 필요합니다.";
           }
@@ -5545,8 +5589,14 @@
 
     async function syncModelAndGearSelection() {
       const fam = $("modelSelect")?.value || "auto";
-      const gear = $("gearSelect")?.value === "agent" ? "agent" : "eco";
-      const provider = gear === "agent" ? "antigravity-agent" : "antigravity-eco";
+      const rawGear = $("gearSelect")?.value || "auto";
+      const gear = rawGear === "agent" ? "agent" : rawGear === "eco" ? "eco" : "auto";
+      const provider =
+        gear === "agent"
+          ? "antigravity-agent"
+          : gear === "eco"
+            ? "antigravity-eco"
+            : "antigravity-auto";
       const modelId = `${gear}:${fam}`;
       renderComposerQuotaBadge();
       await fetch("/api/session/model", {

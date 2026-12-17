@@ -181,7 +181,15 @@ interface CompatSession {
 function normalizeStoredModelId(saved?: string): string {
   if (!saved) return DEFAULT_UI_MODELS[0].id;
   if (DEFAULT_UI_MODELS.some((m) => m.id === saved)) return saved;
-  if (saved.startsWith("eco:") || saved.startsWith("agent:")) return saved;
+  if (
+    saved.startsWith("auto:") ||
+    saved.startsWith("eco:") ||
+    saved.startsWith("agent:")
+  ) {
+    const prefix = saved.slice(0, saved.indexOf(":") + 1);
+    const fam = saved.slice(saved.indexOf(":") + 1);
+    return /^(?:auto|gemini-)/i.test(fam) ? saved : `${prefix}auto`;
+  }
   return DEFAULT_UI_MODELS[0].id;
 }
 
@@ -614,9 +622,8 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       isRetryOrDelta: isExplicitRetry,
     });
 
-    const isAgentGear = sess.uiModelId.startsWith("agent:");
     const resolvedModel = quotaService.resolveConcreteModelSlug(
-      `${isAgentGear ? "agent" : "eco"}:${routeDecision.primaryFamily}`,
+      `${routeDecision.resolvedGear}:${routeDecision.primaryFamily}`,
       routeDecision.resolvedEffort
     );
     const escalateModelSlug = routeDecision.escalateFamily
@@ -625,6 +632,11 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           "medium"
         ).slug
       : null;
+    const rawModelFamily = sess.uiModelId.replace(/^(?:auto|eco|agent):/, "") || "auto";
+    const agentEscalationSlug = quotaService.resolveConcreteModelSlug(
+      `agent:${rawModelFamily}`,
+      routeDecision.resolvedEffort
+    ).slug;
 
     sess.activity = {
       phase: "tool_preparing",
@@ -653,6 +665,189 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       totalTokens: 0,
     };
     let finalAssistantMd = "";
+
+    const runDeepAgentTurn = async (agentPromptText: string, agentSlug: string, reasonLabel?: string) => {
+      if (reasonLabel) {
+        const autoSwitchStep = emitToolStep(sess, {
+          toolName: "find_context",
+          args: { name_path_pattern: `range:auto → Agent (${agentSlug})` },
+          outputText: reasonLabel,
+        });
+        allToolCalls.push(autoSwitchStep.toolBlock);
+        allToolResults.push(autoSwitchStep.resultEntry);
+      }
+
+      const openAgentTools = new Map<
+        number,
+        { toolCallId: string; uiToolName: string; args: Record<string, unknown>; targetPath: string | null }
+      >();
+
+      sess.activity = {
+        phase: "thinking",
+        detail: `Agent (${agentSlug}) 자율 탐색 중...`,
+        startedAt,
+        lastEventAt: Date.now(),
+        thinkingPreview: "",
+        toolOutputPreview: "",
+        activeTools: [],
+      };
+      broadcastActivity(sess);
+
+      const turnRes = await agyManager.runTurn(
+        {
+          conversationId: sess.conversationId,
+          gear: "agent",
+          modelSlug: agentSlug,
+          workspaceCwd: sess.cwd,
+          prompt: agentPromptText,
+        },
+        {
+          onProseDelta: (delta) => {
+            if (sess.abortToken !== runToken) return;
+            sess.liveAssistantText += delta;
+            broadcast("rpc", {
+              conversationId: sess.conversationId,
+              event: {
+                type: "message_update",
+                assistantMessageEvent: {
+                  type: "text_delta",
+                  delta,
+                },
+              },
+            });
+          },
+          onAgentToolStart: (ev) => {
+            if (sess.abortToken !== runToken) return;
+            const uiToolName = mapAgyToolToUiToolName(ev.toolName);
+            const rawTarget = extractAgyToolFileTarget(ev.parameters);
+            let resolvedTargetFull: string | null = null;
+            let resolvedRel = rawTarget || "";
+
+            if (rawTarget && hasWorkspace && workspaceRoot) {
+              resolvedTargetFull = path.isAbsolute(rawTarget)
+                ? rawTarget
+                : path.resolve(sess.cwd, rawTarget);
+              if (resolvedTargetFull.startsWith(workspaceRoot)) {
+                resolvedRel = path.relative(workspaceRoot, resolvedTargetFull).replace(/\\/g, "/");
+              }
+              // Capture pre-edit image BEFORE `agy` writes to disk so `✎`/`×` turn rollback works in Deep Agent mode too!
+              if (AGY_WRITE_TOOLS.has(ev.toolName) && sess.activeTurnTracker) {
+                capturePrePatchFileImage(
+                  sess.activeTurnTracker,
+                  resolvedTargetFull,
+                  resolvedRel
+                );
+              }
+            }
+
+            const toolCallId = `tc-${Date.now()}-${ev.stepIndex}`;
+            const uiArgs: Record<string, unknown> = resolvedRel
+              ? { path: resolvedRel, ...ev.parameters }
+              : ev.parameters;
+
+            openAgentTools.set(ev.stepIndex, {
+              toolCallId,
+              uiToolName,
+              args: uiArgs,
+              targetPath: resolvedTargetFull,
+            });
+
+            sess.activity = {
+              phase: "tool_running",
+              detail: `${ev.toolName}${resolvedRel ? `: ${resolvedRel}` : ""}`,
+              startedAt,
+              lastEventAt: Date.now(),
+              thinkingPreview: "",
+              toolOutputPreview: "",
+              activeTools: [
+                {
+                  toolCallId,
+                  toolName: uiToolName,
+                  summary: `${ev.toolName} ${resolvedRel}`,
+                  startedAt: Date.now(),
+                },
+              ],
+            };
+            broadcastActivity(sess);
+            broadcast("rpc", {
+              conversationId: sess.conversationId,
+              event: {
+                type: "tool_execution_start",
+                toolCallId,
+                toolName: uiToolName,
+                args: uiArgs,
+              },
+            });
+          },
+          onAgentToolEnd: (ev) => {
+            if (sess.abortToken !== runToken) return;
+            const tracked = openAgentTools.get(ev.stepIndex);
+            if (!tracked) return;
+            openAgentTools.delete(ev.stepIndex);
+
+            const outTxt = (ev.output || "").slice(0, 4000);
+            broadcast("rpc", {
+              conversationId: sess.conversationId,
+              event: {
+                type: "tool_execution_end",
+                toolCallId: tracked.toolCallId,
+                toolName: tracked.uiToolName,
+                isError: Boolean(ev.isError),
+                durationMs: ev.durationMs ?? 20,
+                result: {
+                  content: [{ type: "text", text: outTxt }],
+                },
+              },
+            });
+
+            allToolCalls.push({
+              type: "toolCall",
+              id: tracked.toolCallId,
+              name: tracked.uiToolName,
+              arguments: tracked.args,
+            });
+            allToolResults.push({
+              toolCallId: tracked.toolCallId,
+              text: outTxt,
+              isError: Boolean(ev.isError),
+            });
+
+            if (
+              AGY_WRITE_TOOLS.has(ev.toolName) &&
+              !ev.isError &&
+              tracked.targetPath &&
+              fs.existsSync(tracked.targetPath)
+            ) {
+              const viewerInfo = resolveViewerRootAndRel(tracked.targetPath, [
+                projectRoot,
+                sess.cwd,
+              ]);
+              const touched: TouchedFileRecord = {
+                root: viewerInfo.root,
+                relPath: viewerInfo.relPath,
+                fullPath: viewerInfo.fullPath,
+                name: path.basename(viewerInfo.fullPath),
+                action: ev.toolName === "write_to_file" ? "created" : "modified",
+                updatedAt: Date.now(),
+              };
+              sess.touchedFiles.set(touched.fullPath, touched);
+              patchedRelPaths.push(touched.relPath);
+              broadcast("file_touched", {
+                conversationId: sess.conversationId,
+                file: touched,
+              });
+            }
+          },
+        }
+      );
+
+      if (sess.abortToken !== runToken) throw new Error("ABORTED");
+      totalTurnUsage = addUsage(totalTurnUsage, turnRes.usage);
+      if (turnRes.status !== "SUCCESS") {
+        throw new Error(turnRes.error || `Deep Agent 오류 (${turnRes.status})`);
+      }
+      return stripPatchAndDirectivesFromMarkdown(turnRes.rawResponse, patchedRelPaths);
+    };
 
     try {
       if (resolvedModel.gear === "eco") {
@@ -874,8 +1069,12 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           sess.thinkingLevel !== "off" &&
           detectValidPatchForWorkspace(lastTurnResText, workspaceRoot);
 
+        let cascadeOutcome: { passed: boolean; failureDelta: string | null } = {
+          passed: true,
+          failureDelta: null,
+        };
         if (canApplyPatch && workspaceRoot) {
-          await applyAndVerifyLocalCascade({
+          cascadeOutcome = await applyAndVerifyLocalCascade({
             sess,
             runToken,
             startedAt,
@@ -885,6 +1084,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
             resolvedModelSlug: resolvedModel.slug,
             escalateModelSlug,
             forceRunVerify: routeDecision.runVerifyGate,
+            suppressManualRetryNote: routeDecision.allowAgentEscalation,
             settings,
             allToolCalls,
             allToolResults,
@@ -896,26 +1096,35 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           });
         }
 
-        const cleanBody = stripPatchAndDirectivesFromMarkdown(lastTurnResText, patchedRelPaths);
-        finalAssistantMd = [cleanBody, ...extraMarkdownNotes].filter(Boolean).join("\n\n");
+        // `range: Auto` safety net: if Eco (+ AutoMix Neon) STILL failed local VerifyGate,
+        // escalate ONCE to Agent with the compressed failure delta, then next turn returns to Eco automatically!
+        if (
+          routeDecision.allowAgentEscalation &&
+          !cascadeOutcome.passed &&
+          cascadeOutcome.failureDelta &&
+          sess.abortToken === runToken
+        ) {
+          const escalationPrompt = [
+            "Eco 1-Shot 패치 후 로컬 검증에서 오류가 남아 1회 한정 Agent 자동 승격으로 전환되었습니다.",
+            "아래 압축된 오류 로그를 기준으로 최소한의 탐색과 수정으로 오류를 끝까지 해결하세요.",
+            "",
+            cascadeOutcome.failureDelta,
+            "",
+            `원래 사용자 요청: ${effectiveUserPrompt}`,
+          ].join("\n");
+          const agentFollowupMd = await runDeepAgentTurn(
+            escalationPrompt,
+            agentEscalationSlug,
+            "Eco + AutoMix 검증 미통과 → Agent 1회 자동 승격 (해결 후 다음 턴 Eco 자동 복귀)"
+          );
+          sess.lastFailureDelta = null;
+          finalAssistantMd = [agentFollowupMd, ...extraMarkdownNotes].filter(Boolean).join("\n\n");
+        } else {
+          const cleanBody = stripPatchAndDirectivesFromMarkdown(lastTurnResText, patchedRelPaths);
+          finalAssistantMd = [cleanBody, ...extraMarkdownNotes].filter(Boolean).join("\n\n");
+        }
       } else {
-        // --- GEAR 2: DEEP AGENT (Full Autonomous `agy` Workspace Agent) ---
-        const openAgentTools = new Map<
-          number,
-          { toolCallId: string; uiToolName: string; args: Record<string, unknown>; targetPath: string | null }
-        >();
-
-        sess.activity = {
-          phase: "thinking",
-          detail: `Deep Agent (${resolvedModel.slug}) 자율 탐색 중...`,
-          startedAt,
-          lastEventAt: Date.now(),
-          thinkingPreview: "",
-          toolOutputPreview: "",
-          activeTools: [],
-        };
-        broadcastActivity(sess);
-
+        // --- GEAR 2: DEEP AGENT (Explicit `range: Agent` or `range: Auto` deep-task escalation) ---
         const agentPrompt = [
           externalAttachmentPromptSection,
           effectiveUserPrompt || "첨부한 파일을 확인해 주세요.",
@@ -923,162 +1132,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           .filter(Boolean)
           .join("\n\n");
 
-        const turnRes = await agyManager.runTurn(
-          {
-            conversationId: sess.conversationId,
-            gear: "agent",
-            modelSlug: resolvedModel.slug,
-            workspaceCwd: sess.cwd,
-            prompt: agentPrompt,
-          },
-          {
-            onProseDelta: (delta) => {
-              if (sess.abortToken !== runToken) return;
-              sess.liveAssistantText += delta;
-              broadcast("rpc", {
-                conversationId: sess.conversationId,
-                event: {
-                  type: "message_update",
-                  assistantMessageEvent: {
-                    type: "text_delta",
-                    delta,
-                  },
-                },
-              });
-            },
-            onAgentToolStart: (ev) => {
-              if (sess.abortToken !== runToken) return;
-              const uiToolName = mapAgyToolToUiToolName(ev.toolName);
-              const rawTarget = extractAgyToolFileTarget(ev.parameters);
-              let resolvedTargetFull: string | null = null;
-              let resolvedRel = rawTarget || "";
-
-              if (rawTarget && hasWorkspace && workspaceRoot) {
-                resolvedTargetFull = path.isAbsolute(rawTarget)
-                  ? rawTarget
-                  : path.resolve(sess.cwd, rawTarget);
-                if (resolvedTargetFull.startsWith(workspaceRoot)) {
-                  resolvedRel = path.relative(workspaceRoot, resolvedTargetFull).replace(/\\/g, "/");
-                }
-                // Capture pre-edit image BEFORE `agy` writes to disk so `✎`/`×` turn rollback works in Deep Agent mode too!
-                if (AGY_WRITE_TOOLS.has(ev.toolName) && sess.activeTurnTracker) {
-                  capturePrePatchFileImage(
-                    sess.activeTurnTracker,
-                    resolvedTargetFull,
-                    resolvedRel
-                  );
-                }
-              }
-
-              const toolCallId = `tc-${Date.now()}-${ev.stepIndex}`;
-              const uiArgs: Record<string, unknown> = resolvedRel
-                ? { path: resolvedRel, ...ev.parameters }
-                : ev.parameters;
-
-              openAgentTools.set(ev.stepIndex, {
-                toolCallId,
-                uiToolName,
-                args: uiArgs,
-                targetPath: resolvedTargetFull,
-              });
-
-              sess.activity = {
-                phase: "tool_running",
-                detail: `${ev.toolName}${resolvedRel ? `: ${resolvedRel}` : ""}`,
-                startedAt,
-                lastEventAt: Date.now(),
-                thinkingPreview: "",
-                toolOutputPreview: "",
-                activeTools: [
-                  {
-                    toolCallId,
-                    toolName: uiToolName,
-                    summary: `${ev.toolName} ${resolvedRel}`,
-                    startedAt: Date.now(),
-                  },
-                ],
-              };
-              broadcastActivity(sess);
-              broadcast("rpc", {
-                conversationId: sess.conversationId,
-                event: {
-                  type: "tool_execution_start",
-                  toolCallId,
-                  toolName: uiToolName,
-                  args: uiArgs,
-                },
-              });
-            },
-            onAgentToolEnd: (ev) => {
-              if (sess.abortToken !== runToken) return;
-              const tracked = openAgentTools.get(ev.stepIndex);
-              if (!tracked) return;
-              openAgentTools.delete(ev.stepIndex);
-
-              const outTxt = (ev.output || "").slice(0, 4000);
-              broadcast("rpc", {
-                conversationId: sess.conversationId,
-                event: {
-                  type: "tool_execution_end",
-                  toolCallId: tracked.toolCallId,
-                  toolName: tracked.uiToolName,
-                  isError: Boolean(ev.isError),
-                  durationMs: ev.durationMs ?? 20,
-                  result: {
-                    content: [{ type: "text", text: outTxt }],
-                  },
-                },
-              });
-
-              allToolCalls.push({
-                type: "toolCall",
-                id: tracked.toolCallId,
-                name: tracked.uiToolName,
-                arguments: tracked.args,
-              });
-              allToolResults.push({
-                toolCallId: tracked.toolCallId,
-                text: outTxt,
-                isError: Boolean(ev.isError),
-              });
-
-              if (
-                AGY_WRITE_TOOLS.has(ev.toolName) &&
-                !ev.isError &&
-                tracked.targetPath &&
-                fs.existsSync(tracked.targetPath)
-              ) {
-                const viewerInfo = resolveViewerRootAndRel(tracked.targetPath, [
-                  projectRoot,
-                  sess.cwd,
-                ]);
-                const touched: TouchedFileRecord = {
-                  root: viewerInfo.root,
-                  relPath: viewerInfo.relPath,
-                  fullPath: viewerInfo.fullPath,
-                  name: path.basename(viewerInfo.fullPath),
-                  action: ev.toolName === "write_to_file" ? "created" : "modified",
-                  updatedAt: Date.now(),
-                };
-                sess.touchedFiles.set(touched.fullPath, touched);
-                patchedRelPaths.push(touched.relPath);
-                broadcast("file_touched", {
-                  conversationId: sess.conversationId,
-                  file: touched,
-                });
-              }
-            },
-          }
-        );
-
-        if (sess.abortToken !== runToken) throw new Error("ABORTED");
-        totalTurnUsage = addUsage(totalTurnUsage, turnRes.usage);
-        if (turnRes.status !== "SUCCESS") {
-          throw new Error(turnRes.error || `Deep Agent 오류 (${turnRes.status})`);
-        }
-        finalAssistantMd = stripPatchAndDirectivesFromMarkdown(
-          turnRes.rawResponse,
-          patchedRelPaths
+        finalAssistantMd = await runDeepAgentTurn(
+          agentPrompt,
+          resolvedModel.slug,
+          routeDecision.agentReason
         );
       }
 
@@ -1223,13 +1280,14 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     resolvedModelSlug: string;
     escalateModelSlug?: string | null;
     forceRunVerify?: boolean;
+    suppressManualRetryNote?: boolean;
     settings: ReturnType<typeof getEffectiveSettings>;
     allToolCalls: SessionMessageBlock[];
     allToolResults: Array<{ toolCallId: string; text: string; isError: boolean }>;
     patchedRelPaths: string[];
     extraMarkdownNotes: string[];
     onExtraUsage: (u: AgyTurnUsage) => void;
-  }): Promise<void> {
+  }): Promise<{ passed: boolean; failureDelta: string | null }> {
     const {
       sess,
       runToken,
@@ -1323,10 +1381,23 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           });
         }
       } else if (out.needsManualMerge) {
-        extraMarkdownNotes.push(
-          `> **[수동 병합 필요]** \`${out.relPath}\` 파일은 컨텍스트 차이가 커서 원본을 보존했습니다. 상단 \`STEPS\` 카드의 패치 스니펫을 참고해 우측 에디터(\`Ctrl+S\`)에서 반영하세요.`
-        );
+        if (!params.suppressManualRetryNote) {
+          extraMarkdownNotes.push(
+            `> **[수동 병합 필요]** \`${out.relPath}\` 파일은 컨텍스트 차이가 커서 원본을 보존했습니다. 상단 \`STEPS\` 카드의 패치 스니펫을 참고해 우측 에디터(\`Ctrl+S\`)에서 반영하세요.`
+          );
+        }
       }
+    }
+
+    const manualMergeFailures = preview.outcomes.filter((o) => o.needsManualMerge);
+    if (manualMergeFailures.length > 0 && params.suppressManualRetryNote) {
+      const mergeDelta = manualMergeFailures
+        .map(
+          (o) =>
+            `Patch match failed for ${o.relPath}: ${o.error || "context mismatch"}\n${o.rawPatchSnippet.slice(0, 1200)}`
+        )
+        .join("\n\n");
+      return { passed: false, failureDelta: mergeDelta };
     }
 
     const shouldVerify =
@@ -1337,7 +1408,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         sess.thinkingLevel === "high") &&
       settings.verifyEnabled;
 
-    if (!shouldVerify || sess.abortToken !== runToken) return;
+    if (!shouldVerify || sess.abortToken !== runToken) {
+      return { passed: true, failureDelta: null };
+    }
 
     const effectiveVerifyCmd =
       settings.verifyCommand || detectRecommendedVerifyCommand(workspaceRoot);
@@ -1495,19 +1568,31 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
 
           if (reVerify.passed) {
             sess.lastFailureDelta = null;
+            return { passed: true, failureDelta: null };
           } else {
-            extraMarkdownNotes.push(
-              `> **[검증 경고]** 자동 수리 후에도 진단을 통과하지 못했습니다. 채팅창에 \`/retry\` 를 입력하면 추가 수리를 진행합니다.`
+            const nextDelta = await buildTier2FailureDeltaPrompt(
+              workspaceRoot,
+              healPreview.outcomes,
+              reVerify
             );
+            sess.lastFailureDelta = nextDelta;
+            if (!params.suppressManualRetryNote) {
+              extraMarkdownNotes.push(
+                `> **[검증 경고]** 자동 수리 후에도 진단을 통과하지 못했습니다. 채팅창에 \`/retry\` 를 입력하면 추가 수리를 진행합니다.`
+              );
+            }
+            return { passed: false, failureDelta: nextDelta };
           }
         }
-      } else {
+      } else if (!params.suppressManualRetryNote) {
         extraMarkdownNotes.push(
           `> **[자동 검증 실패]** 진단 오류가 감지되었습니다. 채팅창에 \`/retry\` 를 입력하면 압축 에러 로그(Failure-Delta)로 즉시 수리합니다.`
         );
       }
+      return { passed: false, failureDelta: deltaPrompt };
     } else {
       sess.lastFailureDelta = null;
+      return { passed: true, failureDelta: null };
     }
   }
 

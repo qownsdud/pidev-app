@@ -178,7 +178,7 @@ export async function runDoctorDiagnostics(opts: {
   if (quota) {
     checks.push({
       id: "agy-quota",
-      name: "Google AI Pro 인증 & 쿼터",
+      name: "Google AI 인증 & 쿼터",
       ok: quota.loggedIn,
       warn: !quota.loggedIn,
       detail: quota.loggedIn

@@ -236,26 +236,51 @@ test("sliceLargeTargetFile (LongCodeZip / SWE-Pruner): slices 400-line file arou
   ]);
 });
 
-test("decideModelAndTokenBudget (RouteLLM + AutoMix + TALE + CoD): routes routine edits to Hydrogen with Neon escalation, complex architecture to Neon, and Agent+Auto to Orchestrator", () => {
-  const routine = decideModelAndTokenBudget({
+test("decideModelAndTokenBudget (RouteLLM + AutoMix + TALE + CoD + Range Auto): routes routine edits to Eco Hydrogen, deep tasks to Agent Orchestrator, and locks explicit Eco/Agent", () => {
+  const routineAuto = decideModelAndTokenBudget({
     userMessage: "버튼 텍스트 오타 수정해줘",
-    uiModelId: "eco:auto",
+    uiModelId: "auto:auto",
     thinkingLevel: "auto",
     targetFileCount: 1,
   });
-  assert.equal(routine.primaryFamily, "gemini-4-hydrogen");
-  assert.equal(routine.escalateFamily, "gemini-4-neon");
-  assert.equal(routine.resolvedEffort, "low");
-  assert.ok(routine.efficiencyDirective.includes("CoD/TALE"));
+  assert.equal(routineAuto.selectedRange, "auto");
+  assert.equal(routineAuto.resolvedGear, "eco");
+  assert.equal(routineAuto.allowAgentEscalation, true);
+  assert.equal(routineAuto.primaryFamily, "gemini-4-hydrogen");
+  assert.equal(routineAuto.escalateFamily, "gemini-4-neon");
+  assert.equal(routineAuto.resolvedEffort, "low");
+  assert.ok(routineAuto.efficiencyDirective.includes("CoD/TALE"));
 
-  const complexArch = decideModelAndTokenBudget({
+  const deepAuto = decideModelAndTokenBudget({
+    userMessage: "전체 저장소 전수 조사해서 테스트 돌려보고 빌드 에러 끝까지 잡아줘",
+    uiModelId: "auto:auto",
+    thinkingLevel: "auto",
+    targetFileCount: 2,
+  });
+  assert.equal(deepAuto.selectedRange, "auto");
+  assert.equal(deepAuto.resolvedGear, "agent");
+  assert.equal(deepAuto.allowAgentEscalation, false);
+  assert.equal(deepAuto.primaryFamily, "gemini-pro-orchestrator-neon");
+  assert.ok(Boolean(deepAuto.agentReason));
+
+  const largeMultiFileAuto = decideModelAndTokenBudget({
+    userMessage: "파일들 정리해줘",
+    uiModelId: "auto:auto",
+    thinkingLevel: "auto",
+    targetFileCount: 9,
+  });
+  assert.equal(largeMultiFileAuto.resolvedGear, "agent");
+
+  const complexEcoLocked = decideModelAndTokenBudget({
     userMessage: "전체 멀티스레드 동시성 파이프라인 아키텍처를 전면 재설계하고 데드락 원인을 리팩터링해줘",
     uiModelId: "eco:auto",
     thinkingLevel: "auto",
     targetFileCount: 5,
   });
-  assert.equal(complexArch.primaryFamily, "gemini-4-neon");
-  assert.equal(complexArch.resolvedEffort, "medium");
+  assert.equal(complexEcoLocked.resolvedGear, "eco");
+  assert.equal(complexEcoLocked.allowAgentEscalation, false);
+  assert.equal(complexEcoLocked.primaryFamily, "gemini-4-neon");
+  assert.equal(complexEcoLocked.resolvedEffort, "medium");
 
   const agentAuto = decideModelAndTokenBudget({
     userMessage: "Find root cause across repo",
@@ -263,5 +288,6 @@ test("decideModelAndTokenBudget (RouteLLM + AutoMix + TALE + CoD): routes routin
     thinkingLevel: "auto",
     targetFileCount: 0,
   });
+  assert.equal(agentAuto.resolvedGear, "agent");
   assert.equal(agentAuto.primaryFamily, "gemini-pro-orchestrator-neon");
 });

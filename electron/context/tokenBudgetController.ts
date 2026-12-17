@@ -1,9 +1,18 @@
 export type TaskComplexityTier = "trivial" | "standard" | "complex";
+export type SelectedRangeMode = "auto" | "eco" | "agent";
 
 export interface TaskRoutingDecision {
   tier: TaskComplexityTier;
   complexityScore: number;
   isPureQuestion: boolean;
+  /** User-selected range mode (`auto` | `eco` | `agent`) */
+  selectedRange: SelectedRangeMode;
+  /** Concrete gear chosen for this turn (`eco` for ~80% of turns, `agent` for deep tasks) */
+  resolvedGear: "eco" | "agent";
+  /** When `selectedRange === "auto"` and starting in `eco`, allow 1 bounded fallback to `agent` if VerifyGate still fails */
+  allowAgentEscalation: boolean;
+  /** Human-readable reason when `range: auto` pre-routes directly to `agent` */
+  agentReason?: string;
   /** Primary model family chosen when Model = `Auto` */
   primaryFamily: "gemini-4-hydrogen" | "gemini-4-neon" | "gemini-pro-orchestrator-neon";
   /** Fallback escalation model family if `AutoMix` VerifyGate fails on `Hydrogen` */
@@ -19,6 +28,9 @@ export interface TaskRoutingDecision {
 const ARCHITECTURAL_KEYWORDS =
   /\b(architecture|refactor|redesign|concurrency|race\s*condition|deadlock|migration|pipeline|security|distributed|algorithm|dead-?lock|bottleneck|performance)\b|아키텍처|전면|재설계|리팩터링|리팩토링|동시성|레이스\s*컨디션|데드락|마이그레이션|최적화|구조\s*개선|원인\s*분석/i;
 
+const DEEP_AGENT_KEYWORDS =
+  /\b(run\s+(?:the\s+)?(?:tests?|build|suite|server|script)|debug\s+end[- ]to[- ]end|investigate\s+across|full\s+codebase\s+refactor|search\s+the\s+entire\s+(?:repo|codebase)|install\s+and\s+verify|end[- ]to[- ]end\s+verify)\b|전수\s*조사|테스트\s*(?:돌려|실행)|빌드\s*(?:돌려|실행|에러\s*끝까지)|서버\s*띄워|실행해서\s*확인|끝까지\s*(?:해결|잡아|고쳐|수정)|딥\s*디버깅|전체\s*(?:파일|코드베이스|저장소|프로젝트).{0,16}(?:리팩터|리팩토|수정|전환|조사)|원인.{0,12}찾아.{0,12}(?:고쳐|해결|수정)/i;
+
 const LOCALIZED_EDIT_KEYWORDS =
   /\b(typo|rename|color|label|button|text|style|padding|margin|comment|import|export|log|badge)\b|오타|문구|텍스트|버튼|색상|글자|여백|주석|이름\s*변경|간단|짧게/i;
 
@@ -29,23 +41,30 @@ const EDIT_ACTION_PATTERNS =
   /\b(fix|add|update|implement|remove|delete|create|patch|change|write|modify|refactor)\b|수정|추가|삭제|구현|적용|바꿔|고쳐|만들어|넣어|빼줘|개선해/i;
 
 /**
- * Combines three peer-reviewed efficiency paradigms into a zero-token local controller:
- * 1. `RouteLLM` (ICLR 2025) + `AutoMix` (NeurIPS 2024): Routes routine edits to `Gemini 4 Hydrogen` (1.0x cost)
+ * Combines four peer-reviewed efficiency paradigms into a zero-token local controller:
+ * 1. `Range: Auto` Hybrid Gear Routing: runs ~80% of coding turns in 1-Shot `Eco` and auto-switches
+ *    to `Agent` ONLY for deep runtime/codebase investigations, >=8-file refactors, or post-VerifyGate failure,
+ *    automatically returning to `Eco` on the very next turn.
+ * 2. `RouteLLM` (ICLR 2025) + `AutoMix` (NeurIPS 2024): Routes routine edits to `Gemini 4 Hydrogen` (1.0x cost)
  *    and escalates to `Gemini 4 Neon` (2.0x) ONLY on high structural complexity or `VerifyGate` failure.
- * 2. `TALE` (ACL 2025): Assigns dynamic reasoning effort (`low`/`medium`/`high`) and explicit output token budgets.
- * 3. `Chain of Draft` (arXiv:2502.18600) + `Cross-Lingual Token Arbitrage` (arXiv 2026.06):
+ * 3. `TALE` (ACL 2025): Assigns dynamic reasoning effort (`low`/`medium`/`high`) and explicit output token budgets.
+ * 4. `Chain of Draft` (arXiv:2502.18600) + `Cross-Lingual Token Arbitrage` (arXiv 2026.06):
  *    Constrains internal reasoning to <=5-word shorthand drafts and caps non-diff prose so expensive 5x output tokens drop by ~70%.
  */
 export function decideModelAndTokenBudget(params: {
   userMessage: string;
-  uiModelId: string; // e.g. "eco:auto", "eco:gemini-4-hydrogen", "agent:auto"
+  uiModelId: string; // e.g. "auto:auto", "eco:auto", "eco:gemini-4-hydrogen", "agent:auto"
   thinkingLevel: "auto" | "off" | "low" | "medium" | "high";
   targetFileCount: number;
   isRetryOrDelta?: boolean;
 }): TaskRoutingDecision {
   const msg = (params.userMessage || "").trim();
-  const isAgentGear = params.uiModelId.startsWith("agent:");
-  const extractedFamily = params.uiModelId.replace(/^(?:eco|agent):/, "") || "auto";
+  const selectedRange: SelectedRangeMode = params.uiModelId.startsWith("agent:")
+    ? "agent"
+    : params.uiModelId.startsWith("eco:")
+      ? "eco"
+      : "auto";
+  const extractedFamily = params.uiModelId.replace(/^(?:auto|eco|agent):/, "") || "auto";
   const rawFamily = /^(?:auto|gemini-)/i.test(extractedFamily) ? extractedFamily : "auto";
 
   const hasEditVerb = EDIT_ACTION_PATTERNS.test(msg);
@@ -67,6 +86,29 @@ export function decideModelAndTokenBudget(params: {
 
   const tier: TaskComplexityTier =
     score >= 60 ? "complex" : score <= 28 ? "trivial" : "standard";
+
+  // 0. Resolve execution range (`Eco` vs `Agent`)
+  let resolvedGear: "eco" | "agent" = "eco";
+  let allowAgentEscalation = false;
+  let agentReason: string | undefined;
+
+  if (selectedRange === "agent") {
+    resolvedGear = "agent";
+  } else if (selectedRange === "eco") {
+    resolvedGear = "eco";
+  } else {
+    // `range: auto` — stay in ultra-low-quota Eco for ~80% of tasks; auto-switch to Agent only on deep triggers
+    if (!isPureQuestion && params.targetFileCount >= 8) {
+      resolvedGear = "agent";
+      agentReason = `대규모 다중 파일 작업 (${params.targetFileCount}개) 감지 → Agent 자동 실행 (완료 후 Eco 자동 복귀)`;
+    } else if (!isPureQuestion && DEEP_AGENT_KEYWORDS.test(msg)) {
+      resolvedGear = "agent";
+      agentReason = "딥 디버깅·실행/전수 조사 요청 감지 → Agent 자동 실행 (완료 후 Eco 자동 복귀)";
+    } else {
+      resolvedGear = "eco";
+      allowAgentEscalation = !isPureQuestion;
+    }
+  }
 
   // 1. Resolve effort (`TALE` adaptive reasoning budget when Thinking === "auto")
   let resolvedEffort: "low" | "medium" | "high";
@@ -91,7 +133,7 @@ export function decideModelAndTokenBudget(params: {
   let escalateFamily: "gemini-4-neon" | null = null;
 
   if (rawFamily === "auto") {
-    if (isAgentGear) {
+    if (resolvedGear === "agent") {
       // Official Google Antigravity hybrid planner (Neon) + executor (Hydrogen)
       primaryFamily = "gemini-pro-orchestrator-neon";
       escalateFamily = null;
@@ -133,6 +175,10 @@ export function decideModelAndTokenBudget(params: {
     tier,
     complexityScore: score,
     isPureQuestion,
+    selectedRange,
+    resolvedGear,
+    allowAgentEscalation,
+    agentReason,
     primaryFamily,
     escalateFamily,
     resolvedEffort,

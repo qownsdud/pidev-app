@@ -326,7 +326,7 @@ export function createConversation(opts: {
     tabOrder: opts.projectId
       ? getNextTabOrder(store.conversations, opts.projectId, resolvedScope)
       : undefined,
-    modelStrategy: "eco:auto",
+    modelStrategy: "auto:auto",
     verifyPolicy: "auto",
     createdAt: now,
     updatedAt: now,
