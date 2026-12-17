@@ -182,16 +182,40 @@ export class StreamingProseFilter {
   }
 }
 
-export function parseNeedFilesDirective(rawResponse: string): string[] {
+export interface NeedFileRequest {
+  relPath: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+export function parseNeedFilesRequests(rawResponse: string): NeedFileRequest[] {
   if (!rawResponse) return [];
   if (rawResponse.includes("[PIDEV-PATCH-V1]")) return [];
   const m = rawResponse.match(/\[NEED_FILES:\s*([^\]]+)\]/i);
   if (!m) return [];
-  return m[1]
-    .split(/[,;\n]+/)
-    .map((s) => s.trim().replace(/^[`'"]+|[`'"]+$/g, "").replace(/^\.\//, ""))
-    .filter((s) => s.length > 0 && !s.startsWith("/") && !s.includes(".."))
-    .slice(0, 6);
+
+  const results: NeedFileRequest[] = [];
+  for (const rawItem of m[1].split(/[,;\n]+/)) {
+    let token = rawItem.trim().replace(/^[`'"]+|[`'"]+$/g, "").replace(/^\.\//, "");
+    if (!token || token.startsWith("/") || token.includes("..")) continue;
+    const rangeMatch = token.match(/^(.+?):L?(\d{1,5})(?:[-~]L?(\d{1,5}))?$/i);
+    if (rangeMatch) {
+      const relPath = rangeMatch[1].trim();
+      const s = Number(rangeMatch[2]);
+      const e = rangeMatch[3] ? Number(rangeMatch[3]) : s + 80;
+      if (relPath && !relPath.includes("..") && s >= 1 && e >= s) {
+        results.push({ relPath, startLine: s, endLine: e });
+      }
+    } else {
+      results.push({ relPath: token });
+    }
+    if (results.length >= 6) break;
+  }
+  return results;
+}
+
+export function parseNeedFilesDirective(rawResponse: string): string[] {
+  return parseNeedFilesRequests(rawResponse).map((r) => r.relPath);
 }
 
 interface ActiveTurnExecution {

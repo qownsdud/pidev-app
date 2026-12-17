@@ -182,8 +182,8 @@ export async function runDoctorDiagnostics(opts: {
       ok: quota.loggedIn,
       warn: !quota.loggedIn,
       detail: quota.loggedIn
-        ? `${quota.summaryLabel}${quota.claude5hPercent !== null ? ` · 3P(Claude) 5h ${quota.claude5hPercent}%` : ""}`
-        : quota.error || "로그인이 필요합니다 (상단 Login 클릭 또는 터미널 `agy acp --login`)",
+        ? quota.summaryLabel
+        : quota.error || "로그인이 필요합니다 (좌측 하단 Login 클릭 또는 터미널 `agy acp --login`)",
     });
   }
 

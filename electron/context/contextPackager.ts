@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ContextMetrics, ContextPackageResult } from "../../src/types/pidevBridge.ts";
 import { pruneToAstSignatures } from "./astSignaturePruner.ts";
+import { type LineRange, sliceLargeTargetFile } from "./targetSymbolSlicer.ts";
 import {
   IGNORED_DIRS,
   assertInsideWorkspace,
@@ -406,6 +407,10 @@ export class ContextPackager {
     includeTreeOverview?: boolean;
     includePatchContract?: boolean;
     allowNeedFilesBounce?: boolean;
+    userMessageForSlicing?: string;
+    forceUnslicedRelPaths?: Set<string>;
+    requestedLineRanges?: Map<string, LineRange[]>;
+    efficiencyDirective?: string;
     taskPrompt: string;
   }): {
     payload: string;
@@ -413,6 +418,7 @@ export class ContextPackager {
     rawEquivalentTokens: number;
     savedPercent: number;
     transmittedFullFiles: string[];
+    transmittedSlicedFiles: string[];
     transmittedOutlineFiles: string[];
     reusedWarmSessionFiles: string[];
     updatedWarmHashes: Map<string, string>;
@@ -429,6 +435,7 @@ export class ContextPackager {
 
     const sections: string[] = [];
     const transmittedFullFiles: string[] = [];
+    const transmittedSlicedFiles: string[] = [];
     const transmittedOutlineFiles: string[] = [];
     const reusedWarmSessionFiles: string[] = [];
 
@@ -442,47 +449,82 @@ export class ContextPackager {
       );
     }
 
-    // 1. Primary Full-Text Files (Bucket A Frozen -> Bucket B Active Delta), skipping unchanged warm-session files
-    const frozenToSend: ResolvedFileRecord[] = [];
+    const renderTargetRecord = (f: ResolvedFileRecord): { block: string; warmKey: string; sliced: boolean } => {
+      const forceFull = Boolean(params.forceUnslicedRelPaths?.has(f.relPath));
+      const reqRanges = params.requestedLineRanges?.get(f.relPath);
+      const slicedRes = sliceLargeTargetFile(
+        f.relPath,
+        f.contentLf,
+        params.userMessageForSlicing || params.taskPrompt,
+        {
+          forceFullFile: forceFull,
+          requestedRanges: reqRanges,
+        }
+      );
+      if (!slicedRes.wasSliced) {
+        return {
+          block: slicedRes.renderedBlock,
+          warmKey: `full:${f.sha256}`,
+          sliced: false,
+        };
+      }
+      const rangeSig = slicedRes.includedRanges.map((r) => `${r.startLine}-${r.endLine}`).join(",");
+      return {
+        block: slicedRes.renderedBlock,
+        warmKey: `slice:${f.sha256}:${rangeSig}`,
+        sliced: true,
+      };
+    };
+
+    // 1. Primary Target Files (Bucket A Frozen -> Bucket B Active Delta), with LongCodeZip/SWE-Pruner slicing on large files
+    const frozenBlocks: string[] = [];
     for (const f of bucketA) {
       rawUnprunedBytes += f.byteLength;
-      const warmKey = `full:${f.sha256}`;
-      if (params.warmSessionSentHashes?.get(f.relPath) === warmKey) {
+      const existingWarm = params.warmSessionSentHashes?.get(f.relPath);
+      if (existingWarm === `full:${f.sha256}`) {
         reusedWarmSessionFiles.push(f.relPath);
-      } else {
-        frozenToSend.push(f);
-        nextWarmHashes.set(f.relPath, warmKey);
+        continue;
       }
+      const rendered = renderTargetRecord(f);
+      if (existingWarm === rendered.warmKey) {
+        reusedWarmSessionFiles.push(f.relPath);
+        continue;
+      }
+      frozenBlocks.push(rendered.block);
+      nextWarmHashes.set(f.relPath, rendered.warmKey);
+      transmittedFullFiles.push(f.relPath);
+      if (rendered.sliced) transmittedSlicedFiles.push(f.relPath);
     }
 
-    const deltaToSend: ResolvedFileRecord[] = [];
+    const deltaBlocks: string[] = [];
     for (const f of bucketB) {
       rawUnprunedBytes += f.byteLength;
-      const warmKey = `full:${f.sha256}`;
-      if (params.warmSessionSentHashes?.get(f.relPath) === warmKey) {
+      const existingWarm = params.warmSessionSentHashes?.get(f.relPath);
+      if (existingWarm === `full:${f.sha256}`) {
         reusedWarmSessionFiles.push(f.relPath);
-      } else {
-        deltaToSend.push(f);
-        nextWarmHashes.set(f.relPath, warmKey);
+        continue;
       }
+      const rendered = renderTargetRecord(f);
+      if (existingWarm === rendered.warmKey) {
+        reusedWarmSessionFiles.push(f.relPath);
+        continue;
+      }
+      deltaBlocks.push(rendered.block);
+      nextWarmHashes.set(f.relPath, rendered.warmKey);
+      transmittedFullFiles.push(f.relPath);
+      if (rendered.sliced) transmittedSlicedFiles.push(f.relPath);
     }
 
-    if (frozenToSend.length > 0) {
-      const block =
-        "# Primary Target Files (Frozen Prefix)\n\n" +
-        frozenToSend.map((f) => formatFileEntryBlock(f.relPath, f.contentLf)).join("\n\n");
+    if (frozenBlocks.length > 0) {
+      const block = "# Primary Target Files (Frozen Prefix)\n\n" + frozenBlocks.join("\n\n");
       sections.push(block);
       actualContextBytes += Buffer.byteLength(block, "utf8");
-      transmittedFullFiles.push(...frozenToSend.map((f) => f.relPath));
     }
 
-    if (deltaToSend.length > 0) {
-      const block =
-        "# Primary Target Files (Active Delta)\n\n" +
-        deltaToSend.map((f) => formatFileEntryBlock(f.relPath, f.contentLf)).join("\n\n");
+    if (deltaBlocks.length > 0) {
+      const block = "# Primary Target Files (Active Delta)\n\n" + deltaBlocks.join("\n\n");
       sections.push(block);
       actualContextBytes += Buffer.byteLength(block, "utf8");
-      transmittedFullFiles.push(...deltaToSend.map((f) => f.relPath));
     }
 
     // Update workspace lastShotFileHashes for Bucket A/B continuity
@@ -542,6 +584,9 @@ export class ContextPackager {
       }
     }
 
+    if (params.efficiencyDirective) {
+      sections.push(params.efficiencyDirective);
+    }
     sections.push(`# Task\n${params.taskPrompt.trim()}`);
 
     const payload = sections.join("\n\n");
@@ -561,6 +606,7 @@ export class ContextPackager {
       rawEquivalentTokens,
       savedPercent,
       transmittedFullFiles,
+      transmittedSlicedFiles,
       transmittedOutlineFiles,
       reusedWarmSessionFiles: Array.from(new Set(reusedWarmSessionFiles)),
       updatedWarmHashes: nextWarmHashes,

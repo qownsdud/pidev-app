@@ -38,59 +38,59 @@ export interface UIModelOption {
 export const DEFAULT_UI_MODELS: UIModelOption[] = [
   {
     provider: "antigravity-eco",
-    id: "eco:gemini-4-hydrogen",
-    name: "⚡ Eco 1-Shot · Gemini 4 Hydrogen (최소 쿼터 · 초고속)",
+    id: "eco:auto",
+    name: "Auto",
     gear: "eco",
-    family: "gemini-4-hydrogen",
+    family: "auto",
   },
   {
     provider: "antigravity-eco",
-    id: "eco:gemini-4-carbon",
-    name: "⚡ Eco 1-Shot · Gemini 4 Carbon (균형 Pro · 절약)",
+    id: "eco:gemini-4-hydrogen",
+    name: "Hydrogen",
     gear: "eco",
-    family: "gemini-4-carbon",
+    family: "gemini-4-hydrogen",
   },
   {
     provider: "antigravity-eco",
     id: "eco:gemini-4-neon",
-    name: "⚡ Eco 1-Shot · Gemini 4 Neon (최상위 추론 · 절약)",
+    name: "Neon",
     gear: "eco",
     family: "gemini-4-neon",
   },
   {
     provider: "antigravity-eco",
-    id: "eco:claude-sonnet-5-5",
-    name: "⚡ Eco 1-Shot · Claude Sonnet 5.5 (별도 3P 쿼터 풀)",
+    id: "eco:gemini-4-carbon",
+    name: "Carbon",
     gear: "eco",
-    family: "claude-sonnet-5-5",
-  },
-  {
-    provider: "antigravity-eco",
-    id: "eco:claude-opus-5-5",
-    name: "⚡ Eco 1-Shot · Claude Opus 5.5 (별도 3P 쿼터 풀)",
-    gear: "eco",
-    family: "claude-opus-5-5",
-  },
-  {
-    provider: "antigravity-agent",
-    id: "agent:gemini-4-carbon",
-    name: "🔍 Deep Agent · Gemini 4 Carbon (자율 심층 탐색)",
-    gear: "agent",
     family: "gemini-4-carbon",
   },
   {
     provider: "antigravity-agent",
+    id: "agent:auto",
+    name: "Auto",
+    gear: "agent",
+    family: "auto",
+  },
+  {
+    provider: "antigravity-agent",
+    id: "agent:gemini-4-hydrogen",
+    name: "Hydrogen",
+    gear: "agent",
+    family: "gemini-4-hydrogen",
+  },
+  {
+    provider: "antigravity-agent",
     id: "agent:gemini-4-neon",
-    name: "🔍 Deep Agent · Gemini 4 Neon (자율 심층 탐색)",
+    name: "Neon",
     gear: "agent",
     family: "gemini-4-neon",
   },
   {
     provider: "antigravity-agent",
-    id: "agent:gemini-4-hydrogen",
-    name: "🔍 Deep Agent · Gemini 4 Hydrogen (자율 탐색 · 경량)",
+    id: "agent:gemini-4-carbon",
+    name: "Carbon",
     gear: "agent",
-    family: "gemini-4-hydrogen",
+    family: "gemini-4-carbon",
   },
 ];
 
@@ -171,7 +171,7 @@ export class AgyQuotaService {
 
   resolveConcreteModelSlug(
     uiModelId: string,
-    thinkingLevel: "off" | "low" | "medium" | "high"
+    thinkingLevel: "auto" | "off" | "low" | "medium" | "high"
   ): {
     gear: "eco" | "agent";
     slug: string;
@@ -179,13 +179,31 @@ export class AgyQuotaService {
   } {
     const isAgent = uiModelId.startsWith("agent:");
     const gear: "eco" | "agent" = isAgent ? "agent" : "eco";
-    const family = uiModelId.replace(/^(?:eco|agent):/, "") || "gemini-4-hydrogen";
+    let family = uiModelId.replace(/^(?:eco|agent):/, "") || "gemini-4-hydrogen";
+    if (!/^(?:auto|gemini-)/i.test(family)) {
+      family = "auto";
+    }
+    if (family === "auto") {
+      family = isAgent ? "gemini-pro-orchestrator-neon" : "gemini-4-hydrogen";
+    }
+
     const effort: "low" | "medium" | "high" =
       thinkingLevel === "high"
         ? "high"
-        : thinkingLevel === "medium"
+        : thinkingLevel === "medium" || thinkingLevel === "auto"
           ? "medium"
           : "low";
+
+    // Official Orchestrator slugs do not take `-low/-medium/-high` suffixes
+    if (family.startsWith("gemini-pro-orchestrator")) {
+      if (this.installedSlugs.size > 0 && !this.installedSlugs.has(family)) {
+        if (this.installedSlugs.has("gemini-pro-orchestrator")) {
+          return { gear, slug: "gemini-pro-orchestrator", effort };
+        }
+        return { gear, slug: `gemini-4-neon-${effort}`, effort };
+      }
+      return { gear, slug: family, effort };
+    }
 
     const candidateOrder = [
       `${family}-${effort}`,

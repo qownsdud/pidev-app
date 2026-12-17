@@ -3,10 +3,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { StreamingProseFilter, parseNeedFilesDirective } from "../electron/agy/agyEngine.ts";
+import {
+  StreamingProseFilter,
+  parseNeedFilesDirective,
+  parseNeedFilesRequests,
+} from "../electron/agy/agyEngine.ts";
 import { pruneToAstSignatures } from "../electron/context/astSignaturePruner.ts";
 import { ContextPackager } from "../electron/context/contextPackager.ts";
 import { buildObservationMaskedHistory } from "../electron/context/observationMasker.ts";
+import { sliceLargeTargetFile } from "../electron/context/targetSymbolSlicer.ts";
+import { decideModelAndTokenBudget } from "../electron/context/tokenBudgetController.ts";
 
 test("pruneToAstSignatures: keeps imports, interfaces, and function/method signatures while stripping bodies (>65% compression)", () => {
   const tsSource = [
@@ -191,4 +197,71 @@ test("ContextPackager.packageEcoTurn: deduplicates unchanged files across warm s
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("sliceLargeTargetFile (LongCodeZip / SWE-Pruner): slices 400-line file around target symbol (>65% compression) and parses line-range [NEED_FILES]", () => {
+  const sections: string[] = [
+    'import path from "node:path";',
+    "export interface PaymentRecord { id: string; amount: number; }",
+    "",
+  ];
+  for (let fnIdx = 0; fnIdx < 20; fnIdx++) {
+    sections.push(`export function helperModule${fnIdx}(input: number): number {`);
+    for (let j = 0; j < 18; j++) {
+      sections.push(`  const step${j} = input + ${fnIdx * 10 + j};`);
+    }
+    sections.push("  return step17;");
+    sections.push("}");
+    sections.push("");
+  }
+  const bigFile = sections.join("\n"); // >400 lines
+
+  const sliced = sliceLargeTargetFile(
+    "src/paymentEngine.ts",
+    bigFile,
+    "Fix bug in helperModule14 rounding logic"
+  );
+
+  assert.equal(sliced.wasSliced, true);
+  assert.ok(sliced.renderedBlock.includes("helperModule14"));
+  assert.ok(sliced.renderedBlock.includes("step17"));
+  // Distant unrelated function bodies should be omitted from full excerpts
+  assert.ok(!sliced.renderedBlock.includes("const step9 = input + 39;"));
+  assert.ok(sliced.savedRatio >= 55, `Expected >=55% reduction on 400-line target file, got ${sliced.savedRatio}%`);
+
+  const rangeReqs = parseNeedFilesRequests("[NEED_FILES: src/paymentEngine.ts:L100-L180, src/other.ts]");
+  assert.deepEqual(rangeReqs, [
+    { relPath: "src/paymentEngine.ts", startLine: 100, endLine: 180 },
+    { relPath: "src/other.ts" },
+  ]);
+});
+
+test("decideModelAndTokenBudget (RouteLLM + AutoMix + TALE + CoD): routes routine edits to Hydrogen with Neon escalation, complex architecture to Neon, and Agent+Auto to Orchestrator", () => {
+  const routine = decideModelAndTokenBudget({
+    userMessage: "버튼 텍스트 오타 수정해줘",
+    uiModelId: "eco:auto",
+    thinkingLevel: "auto",
+    targetFileCount: 1,
+  });
+  assert.equal(routine.primaryFamily, "gemini-4-hydrogen");
+  assert.equal(routine.escalateFamily, "gemini-4-neon");
+  assert.equal(routine.resolvedEffort, "low");
+  assert.ok(routine.efficiencyDirective.includes("CoD/TALE"));
+
+  const complexArch = decideModelAndTokenBudget({
+    userMessage: "전체 멀티스레드 동시성 파이프라인 아키텍처를 전면 재설계하고 데드락 원인을 리팩터링해줘",
+    uiModelId: "eco:auto",
+    thinkingLevel: "auto",
+    targetFileCount: 5,
+  });
+  assert.equal(complexArch.primaryFamily, "gemini-4-neon");
+  assert.equal(complexArch.resolvedEffort, "medium");
+
+  const agentAuto = decideModelAndTokenBudget({
+    userMessage: "Find root cause across repo",
+    uiModelId: "agent:auto",
+    thinkingLevel: "auto",
+    targetFileCount: 0,
+  });
+  assert.equal(agentAuto.primaryFamily, "gemini-pro-orchestrator-neon");
 });

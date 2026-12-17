@@ -1,37 +1,46 @@
 # pidev
 
-**Ultra-Low-Quota Antigravity In-App Desktop Console** (`AST Signature Pruning` + `Observation Masking` + `Warm Prefix Cache` + `3-Stage Cascade Patch` + `Serena LSP` + `RTK`).
+**Ultra-Low-Quota Antigravity In-App Desktop Console** (`AutoMix Hydrogen→Neon Cascade` + `LongCodeZip Target Slicing` + `CoD/TALE Output Budget` + `AST Signature Pruning` + `Observation Masking` + `Warm Prefix Cache` + `3-Stage Cascade Patch` + `Serena LSP` + `RTK`).
 
-`pidev` delivers a pure, self-contained desktop coding workspace powered by your official Google AI Pro **Antigravity (`agy`)** runtime — **never opening external web browsers** — while reducing per-task quota consumption by **~8x–15x** through local deterministic pre/post-processing.
-
----
-
-## Core Architecture (5-Layer Quota Reduction)
-
-1. **2-Gear In-App `agy` Engine (`Eco 1-Shot` + `Deep Agent`)**
-   - **Gear 1 — `⚡ Eco 1-Shot` (Default):** Runs `agy` in an isolated zero-tool sandbox (`toolPermission: "strict"`, all file/shell/MCP/browser tools denied, `--disable-slash-commands`, and no `--agent` flag to avoid the `4.00x` custom agent quota penalty). Eliminates $O(K^2)$ multi-turn exploration loops by shifting file discovery, patching, and verification to 0-quota local engines.
-   - **1-Bounce Auto-Fetch (`[NEED_FILES]`):** If an outlined file's full implementation is strictly needed, the model emits `[NEED_FILES: path/a.ts]` and `pidev` automatically promotes and re-queries once (`MAX_BOUNCES = 1`).
-   - **Gear 2 — `🔍 Deep Agent`:** Full autonomous `agy` workspace agent for open-ended multi-file investigations, streaming live tool calls into `STEPS` cards with pre-edit file rollback checkpoints.
-
-2. **AST Signature Pruning & $k$-Hop Dependency Graph (`TZeroAlgorithm` / `RepoGraph` / `LocAgent`)**
-   - Keeps primary target files at 100% full text fidelity while compressing 1-hop imported/referencing files (`Serena LSP` + static AST import graph) into **typed structural signatures** (~85%–94% smaller).
-
-3. **Warm Persistent Stream & JetBrains Observation Masking (`arXiv:2508.21433`)**
-   - Maintains a warm `agy --input-format stream-json --output-format stream-json` process per conversation so Turns 2..6 hit server-side `cache_read_tokens` (~80%–98% cache hit) and skip re-sending unchanged files.
-   - Rotates automatically after 6 turns (or >75k active context tokens) using zero-LLM **Observation Masking**, replacing bulky old diffs and code dumps with 1-line deterministic placeholders.
-
-4. **0-Quota 3-Stage Cascade Patch Engine + Byte-Exact Turn Rollback**
-   - Applies `[PIDEV-PATCH-V1]` unified diffs locally via `Romelium/mpatch` → zero-dependency `builtinFuzzyPatcher` (`CRLF`/`LF` preservation, relative indentation realignment, `...` wildcard anchors) → optional local Ollama `Osmosis-Apply-1.7B`.
-   - Every turn records content-addressed pre-images (`turnCheckpoints`), enabling per-turn `✎`/`×` edit/delete with interactive file rollback preview.
-
-5. **0-Quota Auto-Verify Gate (`Serena LSP` + `RTK`) & Live Quota Meter**
-   - Verifies patched files locally with `Serena LSP` + project typecheck/test commands, compresses logs via `RTK`, attempts 0-quota local `Ollama` micro-repair first, and displays live `agy usage --json` 5-hour & weekly quota percentages in the top bar.
+`pidev` delivers a pure, self-contained desktop coding workspace powered by your official Google AI Pro / Ultra **Antigravity (`agy`)** runtime — **never opening external web browsers** — while reducing per-task quota consumption dramatically through deterministic local routing, context slicing, and verification.
 
 ---
 
-## Standalone Single-File Installers
+## Core Architecture (Structural Quota-Saving Engines)
 
-- **Ubuntu / Linux:** `./release/pidev-install-linux.sh` (or `./install.sh`)
+1. **`RouteLLM` / `AutoMix` Deterministic Model Cascade (`Auto`: `Hydrogen → Neon`)**
+   - Default `Auto` mode scores prompt & target complexity locally at 0 tokens: routine coding edits start on `Gemini 4 Hydrogen` (`1.0x` cost), while complex multi-file architectural tasks route directly to `Gemini 4 Neon` (`2.0x`).
+   - If `Hydrogen` produces a patch that fails the 0-quota local `VerifyGate` (`Serena LSP` + test/typecheck), `pidev` automatically escalates to `Gemini 4 Neon` with the compressed `RTK` failure delta.
+   - In `Agent` mode, `Auto` routes to Google's official `gemini-pro-orchestrator-neon` hybrid planner/executor.
+
+2. **`LongCodeZip` / `SWE-Pruner` Large Target File Function Slicing**
+   - Keeps normal files (<240 lines) intact to preserve 100% prefix cache stability, while slicing large target files (400–6,000+ lines) into a compact top-level symbol map plus only the goal-relevant function/class blocks (~60%–95% input reduction).
+   - Supports on-demand line-range expansion via `[NEED_FILES: path/to/file.ts:L100-L220]` (`MAX_BOUNCES = 1`).
+
+3. **`Chain of Draft` (`CoD`) + `TALE` Output & Thinking Budget Controller**
+   - `Thinking: Auto` dynamically assigns `low` / `medium` / `high` reasoning effort by task complexity and constrains internal draft steps (`<=5 words/step`) and non-diff prose (`<=2–5 lines`), cutting 5x-weighted output & thinking tokens by ~70%.
+
+4. **AST Neighbor Signature Pruning & $k$-Hop Dependency Graph (`RepoGraph` / `LocAgent`)**
+   - Compresses 1-hop imported/referencing neighbor files (`Serena LSP` + static AST import graph) into typed structural signatures (~85%–94% smaller).
+
+5. **Warm Persistent Stream & JetBrains Observation Masking (`arXiv:2508.21433`)**
+   - Maintains a warm `agy --input-format stream-json --output-format stream-json` process per conversation so Turns 2..6 hit server-side `cache_read_tokens` (~80%–99% cache hit) and skip re-sending unchanged files.
+   - Rotates automatically after 6 turns (or >75k active context tokens) using zero-LLM **Observation Masking**, replacing old diffs and code dumps with 1-line deterministic placeholders.
+
+6. **0-Quota 3-Stage Cascade Patch Engine + `Serena LSP` / `RTK` Auto-Verify Gate**
+   - Applies `[PIDEV-PATCH-V1]` unified diffs locally via `Romelium/mpatch` → zero-dependency `builtinFuzzyPatcher` (`CRLF`/`LF` preservation, relative indentation realignment, `...` wildcard anchors) → optional local Ollama `Osmosis-Apply-1.7B`, with byte-exact per-turn rollback checkpoints.
+   - Minimal composer bar displays clean single-word controls (`Auto / Hydrogen / Neon / Carbon` · `Eco / Agent` · `Auto / Off / Low / Medium / High`), signed-in Google account email in the bottom-left sidebar, and live `Pro · 5h XX% · 7d YY%` quota status.
+
+---
+
+## Install / Update (Clean Atomic Upgrade)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/qownsdud/pidev-app/main/release/pidev-install-linux.sh -o /tmp/pidev-install-linux.sh
+bash /tmp/pidev-install-linux.sh
+```
+
+- **Ubuntu / Linux (local repo):** `./release/pidev-install-linux.sh` (or `./install.sh`)
 - **Windows:** `release/pidev-install-windows.ps1` (or `Install-pidev.bat`)
 - **Uninstall Desktop Entry (Linux):** `./uninstall-desktop.sh`
 

@@ -7,7 +7,7 @@ import {
   type AgyTurnUsage,
   AgySessionManager,
   type MockAgyTurnHandler,
-  parseNeedFilesDirective,
+  parseNeedFilesRequests,
 } from "../agy/agyEngine.ts";
 import {
   AgyQuotaService,
@@ -15,8 +15,10 @@ import {
   type UIModelOption,
 } from "../agy/agyQuotaService.ts";
 import { selectEcoContextPlan } from "../context/autoContextSelector.ts";
-import { ContextPackager, estimateTokens } from "../context/contextPackager.ts";
+import { ContextPackager } from "../context/contextPackager.ts";
 import { buildObservationMaskedHistory } from "../context/observationMasker.ts";
+import type { LineRange } from "../context/targetSymbolSlicer.ts";
+import { decideModelAndTokenBudget } from "../context/tokenBudgetController.ts";
 import {
   pullOllamaModelWithProgress,
   runDoctorDiagnostics,
@@ -165,7 +167,7 @@ interface CompatSession {
   noSession: boolean;
   isStreaming: boolean;
   uiModelId: string;
-  thinkingLevel: "off" | "low" | "medium" | "high";
+  thinkingLevel: "auto" | "off" | "low" | "medium" | "high";
   queue: QueuedPromptItem[];
   liveAssistantText: string;
   liveThinkingText: string;
@@ -408,12 +410,13 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     if (!sess) {
       const uiModelId = normalizeStoredModelId(conv.modelStrategy);
       const pol =
+        conv.verifyPolicy === "auto" ||
         conv.verifyPolicy === "off" ||
         conv.verifyPolicy === "low" ||
         conv.verifyPolicy === "medium" ||
         conv.verifyPolicy === "high"
           ? conv.verifyPolicy
-          : "low";
+          : "auto";
       sess = {
         conversationId: conv.id,
         cwd: conv.cwd,
@@ -589,17 +592,46 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     sess.liveAssistantText = "";
     sess.liveThinkingText = "";
 
+    // Pre-compute context plan once so RouteLLM/TALE complexity router sees real target file count
+    const touchedRelPathsInit = Array.from(sess.touchedFiles.values()).map((t) => t.relPath);
+    const initialEcoPlan =
+      hasWorkspace && workspaceRoot && !sess.uiModelId.startsWith("agent:")
+        ? await selectEcoContextPlan({
+            workspaceRoot,
+            scopeCwd: sess.cwd,
+            focusFilePath: conv?.isFile ? conv.scopePath : null,
+            userMessage: effectiveUserPrompt,
+            attachedFullPaths: attachments.map((a) => a.fullPath),
+            touchedRelPaths: touchedRelPathsInit,
+          })
+        : null;
+
+    const routeDecision = decideModelAndTokenBudget({
+      userMessage: effectiveUserPrompt,
+      uiModelId: sess.uiModelId,
+      thinkingLevel: sess.thinkingLevel,
+      targetFileCount: initialEcoPlan ? initialEcoPlan.fullRelPaths.length : 0,
+      isRetryOrDelta: isExplicitRetry,
+    });
+
+    const isAgentGear = sess.uiModelId.startsWith("agent:");
     const resolvedModel = quotaService.resolveConcreteModelSlug(
-      sess.uiModelId,
-      sess.thinkingLevel
+      `${isAgentGear ? "agent" : "eco"}:${routeDecision.primaryFamily}`,
+      routeDecision.resolvedEffort
     );
+    const escalateModelSlug = routeDecision.escalateFamily
+      ? quotaService.resolveConcreteModelSlug(
+          `eco:${routeDecision.escalateFamily}`,
+          "medium"
+        ).slug
+      : null;
 
     sess.activity = {
       phase: "tool_preparing",
       detail:
         resolvedModel.gear === "eco"
-          ? "로컬 AST 시그니처 슬라이싱 및 프리픽스 캐시 조립 중..."
-          : `Deep Agent (${resolvedModel.slug}) 세션 준비 중...`,
+          ? `컨텍스트 슬라이싱 및 라우팅 (${resolvedModel.slug})...`
+          : `Agent (${resolvedModel.slug}) 준비 중...`,
       startedAt,
       lastEventAt: startedAt,
       thinkingPreview: "",
@@ -624,11 +656,13 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
 
     try {
       if (resolvedModel.gear === "eco") {
-        // --- GEAR 1: ECO 1-SHOT (AST Pruning + Warm Prefix Cache + 1-Bounce Auto-Fetch) ---
+        // --- GEAR 1: ECO 1-SHOT (LongCodeZip Slicing + AST Outlines + CoD/TALE + AutoMix Escalation) ---
         const emptyWs = getPaths().emptyWorkspace;
         fs.mkdirSync(emptyWs, { recursive: true });
 
         let promotedRelPaths: string[] = [];
+        const forceUnslicedRelPaths = new Set<string>();
+        const requestedLineRanges = new Map<string, LineRange[]>();
         let lastTurnResText = "";
 
         for (let bounce = 0; bounce <= 1; bounce++) {
@@ -652,15 +686,18 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
 
           if (hasWorkspace && workspaceRoot) {
             const touchedRelPaths = Array.from(sess.touchedFiles.values()).map((t) => t.relPath);
-            const ecoPlan = await selectEcoContextPlan({
-              workspaceRoot,
-              scopeCwd: sess.cwd,
-              focusFilePath: conv?.isFile ? conv.scopePath : null,
-              userMessage: effectiveUserPrompt,
-              attachedFullPaths: attachments.map((a) => a.fullPath),
-              touchedRelPaths,
-              promotedRelPaths,
-            });
+            const ecoPlan =
+              bounce === 0 && initialEcoPlan
+                ? initialEcoPlan
+                : await selectEcoContextPlan({
+                    workspaceRoot,
+                    scopeCwd: sess.cwd,
+                    focusFilePath: conv?.isFile ? conv.scopePath : null,
+                    userMessage: effectiveUserPrompt,
+                    attachedFullPaths: attachments.map((a) => a.fullPath),
+                    touchedRelPaths,
+                    promotedRelPaths,
+                  });
 
             const taskBody = [
               externalAttachmentPromptSection,
@@ -681,6 +718,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
               includeTreeOverview: !warmState.isWarmContinuation,
               includePatchContract: sess.thinkingLevel !== "off",
               allowNeedFilesBounce: bounce === 0 && sess.thinkingLevel !== "off",
+              userMessageForSlicing: effectiveUserPrompt,
+              forceUnslicedRelPaths,
+              requestedLineRanges,
+              efficiencyDirective: routeDecision.efficiencyDirective,
               taskPrompt: taskBody,
             });
 
@@ -692,19 +733,20 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
               args: {
                 name_path_pattern:
                   bounce === 0
-                    ? `원문 ${packed.transmittedFullFiles.length}개 · AST 시그니처 ${packed.transmittedOutlineFiles.length}개 · 캐시 재사용 ${packed.reusedWarmSessionFiles.length}개 (-${packed.savedPercent}% tok)`
-                    : `보충 원문 로드: ${promotedRelPaths.join(", ")}`,
+                    ? `${resolvedModel.slug} · 타깃 ${packed.transmittedFullFiles.length}개(슬라이스 ${packed.transmittedSlicedFiles.length}) · AST ${packed.transmittedOutlineFiles.length}개 · 캐시 ${packed.reusedWarmSessionFiles.length}개 (-${packed.savedPercent}%)`
+                    : `보충 로드: ${promotedRelPaths.join(", ")}`,
               },
               outputText: [
-                `Gear: Eco 1-Shot (${resolvedModel.slug}) · Warm session: ${warmState.isWarmContinuation ? "YES (cache_read hit)" : "INIT"}`,
+                `RouteLLM Tier: ${routeDecision.tier} (score ${routeDecision.complexityScore}) -> ${resolvedModel.slug}${escalateModelSlug ? ` (AutoMix fallback: ${escalateModelSlug})` : ""}`,
+                `Warm Session: ${warmState.isWarmContinuation ? "YES (cache_read hit)" : "INIT"}`,
                 packed.transmittedFullFiles.length > 0
-                  ? `Full-Text Targets (${packed.transmittedFullFiles.length}): ${packed.transmittedFullFiles.join(", ")}`
+                  ? `Targets (${packed.transmittedFullFiles.length}, smart-sliced ${packed.transmittedSlicedFiles.length}): ${packed.transmittedFullFiles.join(", ")}`
                   : "",
                 packed.transmittedOutlineFiles.length > 0
-                  ? `AST Signature Outlines (${packed.transmittedOutlineFiles.length}): ${packed.transmittedOutlineFiles.join(", ")}`
+                  ? `AST Outlines (${packed.transmittedOutlineFiles.length}): ${packed.transmittedOutlineFiles.join(", ")}`
                   : "",
                 packed.reusedWarmSessionFiles.length > 0
-                  ? `Reused from Warm Session Cache (${packed.reusedWarmSessionFiles.length}): ${packed.reusedWarmSessionFiles.join(", ")}`
+                  ? `Warm Cache Reused (${packed.reusedWarmSessionFiles.length}): ${packed.reusedWarmSessionFiles.join(", ")}`
                   : "",
                 `Payload Estimate: ~${packed.tokenEstimate} tok (vs ~${packed.rawEquivalentTokens} raw unpruned tok)`,
               ]
@@ -717,6 +759,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
             finalPayload = [
               externalAttachmentPromptSection,
               maskedHistory,
+              routeDecision.efficiencyDirective,
               effectiveUserPrompt || "첨부한 파일을 확인해 주세요.",
             ]
               .filter(Boolean)
@@ -728,7 +771,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
             detail:
               bounce === 0
                 ? `${resolvedModel.slug} 응답 생성 중...`
-                : `추가 요청 파일 반영 후 ${resolvedModel.slug} 응답 생성 중...`,
+                : `보충 컨텍스트 반영 후 ${resolvedModel.slug} 생성 중...`,
             startedAt,
             lastEventAt: Date.now(),
             thinkingPreview: "",
@@ -795,22 +838,29 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           agyManager.commitWarmSentHashes(sess.conversationId, updatedWarmHashes);
           lastTurnResText = turnRes.rawResponse;
 
-          // Check 1-bounce `[NEED_FILES: ...]` escape hatch on bounce 0
+          // Check 1-bounce `[NEED_FILES: path]` / `[NEED_FILES: path:L100-L220]` escape hatch on bounce 0
           if (bounce === 0 && hasWorkspace && workspaceRoot) {
-            const requestedFiles = parseNeedFilesDirective(turnRes.rawResponse).filter((rel) => {
+            const reqItems = parseNeedFilesRequests(turnRes.rawResponse).filter((item) => {
               try {
-                const full = path.resolve(workspaceRoot, rel);
-                return (
-                  fs.existsSync(full) &&
-                  fs.statSync(full).isFile() &&
-                  !promotedRelPaths.includes(rel)
-                );
+                const full = path.resolve(workspaceRoot, item.relPath);
+                return fs.existsSync(full) && fs.statSync(full).isFile();
               } catch {
                 return false;
               }
             });
-            if (requestedFiles.length > 0) {
-              promotedRelPaths = requestedFiles;
+            if (reqItems.length > 0) {
+              const nextPromoted = new Set(promotedRelPaths);
+              for (const item of reqItems) {
+                nextPromoted.add(item.relPath);
+                if (item.startLine && item.endLine) {
+                  const list = requestedLineRanges.get(item.relPath) || [];
+                  list.push({ startLine: item.startLine, endLine: item.endLine });
+                  requestedLineRanges.set(item.relPath, list);
+                } else {
+                  forceUnslicedRelPaths.add(item.relPath);
+                }
+              }
+              promotedRelPaths = Array.from(nextPromoted);
               continue;
             }
           }
@@ -833,6 +883,8 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
             projectRoot,
             rawReplyText: lastTurnResText,
             resolvedModelSlug: resolvedModel.slug,
+            escalateModelSlug,
+            forceRunVerify: routeDecision.runVerifyGate,
             settings,
             allToolCalls,
             allToolResults,
@@ -1169,6 +1221,8 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     projectRoot: string | null;
     rawReplyText: string;
     resolvedModelSlug: string;
+    escalateModelSlug?: string | null;
+    forceRunVerify?: boolean;
     settings: ReturnType<typeof getEffectiveSettings>;
     allToolCalls: SessionMessageBlock[];
     allToolResults: Array<{ toolCallId: string; text: string; isError: boolean }>;
@@ -1277,7 +1331,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
 
     const shouldVerify =
       patchedRelPaths.length > 0 &&
-      (sess.thinkingLevel === "medium" || sess.thinkingLevel === "high") &&
+      (Boolean(params.forceRunVerify) ||
+        sess.thinkingLevel === "auto" ||
+        sess.thinkingLevel === "medium" ||
+        sess.thinkingLevel === "high") &&
       settings.verifyEnabled;
 
     if (!shouldVerify || sess.abortToken !== runToken) return;
@@ -1365,7 +1422,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       }
     }
 
-    // 2. If still failing, build compact RTK-compressed Failure-Delta and auto-heal in-app (1 turn max, NO browser!)
+    // 2. AutoMix Oracle Escalation / Failure-Delta Self-Healing (escalates Hydrogen -> Neon automatically when Auto!)
     if (!report.passed) {
       const deltaPrompt = await buildTier2FailureDeltaPrompt(
         workspaceRoot,
@@ -1374,10 +1431,17 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       );
       sess.lastFailureDelta = deltaPrompt;
 
-      if (settings.tier2AutoReload && sess.abortToken === runToken) {
+      const shouldAutoHealOrEscalate =
+        (Boolean(params.escalateModelSlug) || settings.tier2AutoReload) &&
+        sess.abortToken === runToken;
+
+      if (shouldAutoHealOrEscalate) {
+        const healSlug = params.escalateModelSlug || params.resolvedModelSlug;
         sess.activity = {
           phase: "thinking",
-          detail: "검증 오류 자동 수리 중 (압축 Failure-Delta 1회 호출)...",
+          detail: params.escalateModelSlug
+            ? `AutoMix 검증 승격 중 (${params.resolvedModelSlug} → ${healSlug})...`
+            : "검증 오류 자동 수리 중 (압축 Failure-Delta 1회 호출)...",
           startedAt,
           lastEventAt: Date.now(),
           thinkingPreview: "",
@@ -1389,7 +1453,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         const healRes = await agyManager.runTurn({
           conversationId: sess.conversationId,
           gear: "eco",
-          modelSlug: params.resolvedModelSlug,
+          modelSlug: healSlug,
           workspaceCwd: sess.cwd,
           prompt: deltaPrompt,
         });
@@ -2154,15 +2218,17 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         const targetId = (body.conversationId as string) || activeConversationId;
         const sess = targetId ? sessions.get(targetId) : null;
         if (!sess) return sendJson(res, 400, { error: "세션이 없습니다." });
-        const rawLvl = String(body.level || "low");
-        const lvl: "off" | "low" | "medium" | "high" =
+        const rawLvl = String(body.level || "auto");
+        const lvl: "auto" | "off" | "low" | "medium" | "high" =
           rawLvl === "off"
             ? "off"
-            : rawLvl === "high"
-              ? "high"
-              : rawLvl === "medium"
-                ? "medium"
-                : "low";
+            : rawLvl === "low"
+              ? "low"
+              : rawLvl === "high"
+                ? "high"
+                : rawLvl === "medium"
+                  ? "medium"
+                  : "auto";
         if (sess.thinkingLevel !== lvl) {
           sess.thinkingLevel = lvl;
           agyManager.invalidateConversation(sess.conversationId);

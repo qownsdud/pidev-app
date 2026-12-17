@@ -326,8 +326,8 @@ export function createConversation(opts: {
     tabOrder: opts.projectId
       ? getNextTabOrder(store.conversations, opts.projectId, resolvedScope)
       : undefined,
-    modelStrategy: "eco:gemini-4-hydrogen",
-    verifyPolicy: "low",
+    modelStrategy: "eco:auto",
+    verifyPolicy: "auto",
     createdAt: now,
     updatedAt: now,
   };

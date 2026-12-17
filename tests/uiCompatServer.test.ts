@@ -113,6 +113,7 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     assert.ok(!htmlText.includes("btnModalOpenGemini"));
     assert.ok(htmlText.includes("Antigravity Pro 쿼터 & 초절감 엔진"));
     assert.ok(htmlText.includes('id="composerQuotaBadge"'));
+    assert.ok(htmlText.includes('id="gearSelect"'));
 
     // 2. Auth status reports exact Google account email + plan name + live quota
     const authRes = await fetch(`${started.url}/api/auth/status`);
@@ -150,8 +151,17 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
       models: Array<{ id: string }>;
     };
     const convId = convJson.conversation.id;
-    assert.equal(convJson.state.model.id, "eco:gemini-4-hydrogen");
+    assert.equal(convJson.state.model.id, "eco:auto");
+    assert.equal(convJson.state.thinkingLevel, "auto");
     assert.ok(convJson.models.some((m) => m.id === "agent:gemini-4-carbon"));
+    assert.ok(!convJson.models.some((m) => m.id.includes("claude")));
+
+    // Switch thinking to "low" in fast unit test to skip 5s Serena Python LSP cold-boot
+    await fetch(`${started.url}/api/session/thinking`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: convId, level: "low" }),
+    });
 
     // 4. Send prompt -> completes 100% in-app (Bounce 0 -> [NEED_FILES] -> Bounce 1 -> Cascade Patch!)
     const promptRes = await fetch(`${started.url}/api/session/prompt`, {

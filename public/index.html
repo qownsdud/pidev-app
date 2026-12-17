@@ -1319,20 +1319,25 @@
             <div class="composer-left">
               <button class="attach-btn" id="btnAttachFile" title="파일 첨부 (드래그앤드롭 또는 클립보드 붙여넣기도 가능)" disabled>+ file</button>
               <input type="file" id="hiddenFileInput" multiple style="display:none;" />
-              <select class="sel" id="modelSelect" title="모델 선택" disabled>
-                <option value="">model: waiting</option>
+              <select class="sel" id="modelSelect" title="모델 (Auto: 난이도별 Hydrogen → Neon 자동 승격)" disabled>
+                <option value="auto">Auto</option>
               </select>
-              <select class="sel" id="thinkingSelect" title="Thinking 수준" disabled>
-                <option value="off">thinking: off</option>
-                <option value="low" selected>thinking: low</option>
-                <option value="medium">thinking: medium</option>
-                <option value="high">thinking: high</option>
+              <select class="sel" id="gearSelect" title="실행 모드 (Eco: 1-Shot 초절감 · Agent: 자율 탐색)" disabled>
+                <option value="eco" selected>Eco</option>
+                <option value="agent">Agent</option>
               </select>
-              <button type="button" class="quota-pill" id="composerQuotaBadge" title="클릭하여 사용 중인 요금제 및 토큰 잔량 새로고침">
+              <select class="sel" id="thinkingSelect" title="생각 깊이 (Auto: 작업별 자동 조절)" disabled>
+                <option value="auto" selected>Auto</option>
+                <option value="off">Off</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+              <button type="button" class="quota-pill" id="composerQuotaBadge" title="클릭하여 요금제 및 토큰 잔량 새로고침">
                 <span class="q-dot" id="composerQuotaDot"></span>
-                <span class="q-plan" id="composerQuotaPlan">요금제 확인 중</span>
+                <span class="q-plan" id="composerQuotaPlan">Pro</span>
                 <span class="q-sep">·</span>
-                <span class="q-rem" id="composerQuotaRem">잔량 --</span>
+                <span class="q-rem" id="composerQuotaRem">--</span>
               </button>
             </div>
             <div class="composer-right">
@@ -3399,6 +3404,7 @@
       $("btnAttachFile").disabled = !enabled;
       $("btnExpandInput").disabled = !enabled;
       $("modelSelect").disabled = !enabled;
+      if ($("gearSelect")) $("gearSelect").disabled = !enabled;
       $("thinkingSelect").disabled = !enabled;
     }
 
@@ -4613,17 +4619,30 @@
 
       state.models = data.models || [];
       const sel = $("modelSelect");
+      const gearSel = $("gearSelect");
+      const currentModelId = data.state?.model?.id || "eco:auto";
+      const activeGear = currentModelId.startsWith("agent:") ? "agent" : "eco";
+      const activeFamily = currentModelId.replace(/^(?:eco|agent):/, "") || "auto";
+      if (gearSel) gearSel.value = activeGear;
+
       sel.innerHTML = "";
-      if (state.models.length === 0) {
-        sel.innerHTML = `<option value="">model: login required</option>`;
+      const seenFamilies = new Set();
+      const familyItems = [];
+      for (const m of state.models) {
+        const fam = (m.family || String(m.id || "").replace(/^(?:eco|agent):/, "")) || "auto";
+        if (seenFamilies.has(fam)) continue;
+        seenFamilies.add(fam);
+        familyItems.push({ family: fam, label: m.name || fam });
+      }
+      if (familyItems.length === 0) {
+        sel.innerHTML = `<option value="auto">Auto</option>`;
       } else {
-        for (const m of state.models) {
+        const effectiveFamily = seenFamilies.has(activeFamily) ? activeFamily : "auto";
+        for (const item of familyItems) {
           const opt = document.createElement("option");
-          opt.value = `${m.provider}::${m.id}`;
-          opt.textContent = m.name || m.id;
-          if (data.state?.model && data.state.model.id === m.id && data.state.model.provider === m.provider) {
-            opt.selected = true;
-          }
+          opt.value = item.family;
+          opt.textContent = item.label;
+          if (item.family === effectiveFamily) opt.selected = true;
           sel.appendChild(opt);
         }
       }
@@ -4681,42 +4700,38 @@
 
       if (!q || !q.loggedIn) {
         dot.className = "q-dot warn";
-        planEl.textContent = q?.planName || "로그인 필요";
-        remEl.textContent = "잔량 --";
+        planEl.textContent = "Login";
+        remEl.textContent = "--";
         badge.title = q?.error || "좌측 하단 Google 계정에 로그인해 주세요 (클릭하여 새로고침)";
         return;
       }
 
-      const selVal = ($("modelSelect")?.value || "").toLowerCase();
-      const isClaude = selVal.includes("claude");
-      const planBase = q.planName || "Google AI Pro";
+      const planFull = q.planName || "Google AI Pro";
+      const planShort = planFull.replace(/^Google\s+AI\s+/i, "");
 
-      const p5h = isClaude ? q.claude5hPercent : q.gemini5hPercent;
-      const pWk = isClaude ? q.claudeWeeklyPercent : q.geminiWeeklyPercent;
+      const p5h = q.gemini5hPercent;
+      const pWk = q.geminiWeeklyPercent;
 
       const minPct = Math.min(
         typeof p5h === "number" ? p5h : 100,
         typeof pWk === "number" ? pWk : 100
       );
       dot.className = minPct < 15 ? "q-dot err" : minPct < 30 ? "q-dot warn" : "q-dot ok";
-      planEl.textContent = isClaude ? `${planBase} (3P)` : planBase;
+      planEl.textContent = planShort;
 
       const remParts = [];
       if (typeof p5h === "number") remParts.push(`5h ${p5h}%`);
-      if (typeof pWk === "number") remParts.push(`주간 ${pWk}%`);
-      remEl.textContent = remParts.length > 0 ? `잔량 ${remParts.join(" · ")}` : "잔량 확인 불가";
+      if (typeof pWk === "number") remParts.push(`7d ${pWk}%`);
+      remEl.textContent = remParts.length > 0 ? remParts.join(" · ") : "--";
 
       const tipLines = [
-        `요금제: ${planBase}`,
+        `요금제: ${planFull}`,
         q.accountEmail ? `계정: ${q.accountEmail}` : "",
-        typeof q.gemini5hPercent === "number"
-          ? `Gemini 5시간 잔량: ${q.gemini5hPercent}%${q.gemini5hResetTime ? ` (리셋 ${formatResetTimeShort(q.gemini5hResetTime)})` : ""}`
+        typeof p5h === "number"
+          ? `5시간 잔량: ${p5h}%${q.gemini5hResetTime ? ` (리셋 ${formatResetTimeShort(q.gemini5hResetTime)})` : ""}`
           : "",
-        typeof q.geminiWeeklyPercent === "number"
-          ? `Gemini 주간 잔량: ${q.geminiWeeklyPercent}%${q.geminiWeeklyResetTime ? ` (리셋 ${formatResetTimeShort(q.geminiWeeklyResetTime)})` : ""}`
-          : "",
-        typeof q.claude5hPercent === "number"
-          ? `Claude/3P 잔량: 5h ${q.claude5hPercent}% · 주간 ${q.claudeWeeklyPercent ?? "--"}%`
+        typeof pWk === "number"
+          ? `주간(7d) 잔량: ${pWk}%${q.geminiWeeklyResetTime ? ` (리셋 ${formatResetTimeShort(q.geminiWeeklyResetTime)})` : ""}`
           : "",
         "클릭하면 실시간 잔량을 새로고침합니다.",
       ].filter(Boolean);
@@ -4738,8 +4753,7 @@
           $("authLabel").textContent = accountDisplay;
           $("btnGoogleLogin").title = `${accountDisplay} (${a.planName || "Google AI Pro"}) — 클릭하여 새로고침`;
           if ($("modalQuotaText") && a.quota) {
-            const cTxt = a.quota.claude5hPercent != null ? ` | Claude 5h ${a.quota.claude5hPercent}%` : "";
-            $("modalQuotaText").textContent = `${accountDisplay} · ${a.quota.summaryLabel}${cTxt}`;
+            $("modalQuotaText").textContent = `${accountDisplay} · ${a.quota.summaryLabel}`;
           }
         } else {
           $("authDot").className = "dot warn";
@@ -4763,9 +4777,8 @@
       const data = await res.json();
       if (data.quota && $("modalQuotaText")) {
         const q = data.quota;
-        const cTxt = q.claude5hPercent != null ? ` | Claude 5h ${q.claude5hPercent}%` : "";
         $("modalQuotaText").textContent = q.loggedIn
-          ? `${q.summaryLabel}${cTxt}`
+          ? q.summaryLabel
           : (q.error || "로그인 필요");
       }
       if (setRes && setRes.ok && $("inpModalVerifyCmd")) {
@@ -5530,17 +5543,23 @@
       ro.observe($("chatLog"));
     }
 
-    $("modelSelect").onchange = async (e) => {
-      const val = e.target.value;
+    async function syncModelAndGearSelection() {
+      const fam = $("modelSelect")?.value || "auto";
+      const gear = $("gearSelect")?.value === "agent" ? "agent" : "eco";
+      const provider = gear === "agent" ? "antigravity-agent" : "antigravity-eco";
+      const modelId = `${gear}:${fam}`;
       renderComposerQuotaBadge();
-      if (!val.includes("::")) return;
-      const [provider, modelId] = val.split("::");
       await fetch("/api/session/model", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider, modelId }),
       });
-    };
+    }
+
+    $("modelSelect").onchange = () => syncModelAndGearSelection();
+    if ($("gearSelect")) {
+      $("gearSelect").onchange = () => syncModelAndGearSelection();
+    }
     $("thinkingSelect").onchange = async (e) => {
       await fetch("/api/session/thinking", {
         method: "POST",
