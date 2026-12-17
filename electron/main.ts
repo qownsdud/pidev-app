@@ -1,34 +1,45 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import path from "node:path";
-import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { startUiServer } from "../src/ui-server.mjs";
+import { BrowserWindow, app, clipboard, dialog, ipcMain, shell } from "electron";
+import { startCompatUiServer } from "./compat/uiCompatServer.ts";
+import { enrichProcessPath } from "./shared/paths.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Match StartupWMClass=pidev in pidev.desktop so Ubuntu Dock shows the pidev icon (not unknown gear)
+enrichProcessPath();
+
+// Match StartupWMClass=pidev in pidev.desktop so Ubuntu Dock shows the pidev icon
 app.setName("pidev");
-if (process.platform === "linux" && typeof app.setDesktopName === "function") {
-  app.setDesktopName("pidev.desktop");
+if (
+  process.platform === "linux" &&
+  typeof (app as unknown as { setDesktopName?: (n: string) => void }).setDesktopName ===
+    "function"
+) {
+  (app as unknown as { setDesktopName: (n: string) => void }).setDesktopName("pidev.desktop");
 }
 
-// Ensure user-local binaries (~/.local/bin) are in PATH when launched from GUI desktop launcher
-if (process.platform !== "win32") {
-  const localBin = path.join(os.homedir(), ".local", "bin");
-  const curPath = process.env.PATH || "/usr/local/bin:/usr/bin:/bin";
-  if (!curPath.split(":").includes(localBin)) {
-    process.env.PATH = `${localBin}:${curPath}`;
+function isGoogleAuthOrigin(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase();
+    return h === "accounts.google.com" || h === "gemini.google.com";
+  } catch {
+    return false;
   }
 }
 
-let mainWindow = null;
-let uiServer = null;
+let mainWindow: BrowserWindow | null = null;
+let shutdownCompatServer: (() => Promise<void>) | null = null;
 
 app.whenReady().then(async () => {
-  const started = await startUiServer({ port: 0 });
-  uiServer = started.server;
+  const started = await startCompatUiServer({
+    port: 0,
+    checkpointsDir: path.join(app.getPath("userData"), "checkpoints"),
+  });
+  shutdownCompatServer = started.shutdown;
 
   ipcMain.handle("pick-folder", async () => {
+    if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ["openDirectory"],
       title: "작업할 프로젝트 폴더 선택",
@@ -38,6 +49,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle("pick-files", async () => {
+    if (!mainWindow) return [];
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ["openFile", "multiSelections"],
       title: "첨부할 파일 선택",
@@ -46,16 +58,21 @@ app.whenReady().then(async () => {
     return res.filePaths;
   });
 
-  ipcMain.handle("open-path", async (_, filePath) => {
+  ipcMain.handle("open-path", async (_ev, filePath: string) => {
     if (!filePath) return "empty path";
-    return await shell.openPath(String(filePath));
+    return shell.openPath(String(filePath));
   });
 
-  ipcMain.handle("open-external", async (_, rawUrl) => {
+  ipcMain.handle("open-external", async (_ev, rawUrl: string) => {
     const u = String(rawUrl || "").trim();
     if (!/^https?:\/\//i.test(u)) return "invalid url";
     await shell.openExternal(u);
     return "";
+  });
+
+  ipcMain.handle("copy-clipboard", (_ev, text: string) => {
+    clipboard.writeText(String(text ?? ""));
+    return true;
   });
 
   mainWindow = new BrowserWindow({
@@ -70,14 +87,15 @@ app.whenReady().then(async () => {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: false,
     },
   });
 
-  // Allow websites to preview inside the right viewer iframe by stripping framing restrictions on subFrames only
+  // Allow non-auth documentation/localhost websites to preview inside right viewer iframe (subFrame only)
   mainWindow.webContents.session.webRequest.onHeadersReceived(
     { urls: ["http://*/*", "https://*/*"] },
     (details, callback) => {
-      if (details.resourceType !== "subFrame") {
+      if (details.resourceType !== "subFrame" || isGoogleAuthOrigin(details.url)) {
         callback({ responseHeaders: details.responseHeaders });
         return;
       }
@@ -86,7 +104,7 @@ app.whenReady().then(async () => {
         const lower = key.toLowerCase();
         if (lower === "x-frame-options" || lower === "frame-options") {
           delete headers[key];
-        } else if (lower === "content-security-policy") {
+        } else if (lower === "content-security-policy" && Array.isArray(headers[key])) {
           headers[key] = headers[key].map((val) =>
             String(val).replace(/frame-ancestors[^;]*(;|$)/gi, "")
           );
@@ -96,10 +114,18 @@ app.whenReady().then(async () => {
     }
   );
 
-  // Open popups / target=_blank links in the OS default browser instead of spawning Electron windows
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    if (!url.startsWith(started.url)) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(url)) {
+        void shell.openExternal(url);
+      }
+    }
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
-      shell.openExternal(url);
+      void shell.openExternal(url);
     }
     return { action: "deny" };
   });
@@ -109,10 +135,9 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-  if (uiServer) {
-    try {
-      uiServer.close();
-    } catch {}
+  if (shutdownCompatServer) {
+    void shutdownCompatServer().finally(() => app.quit());
+  } else {
+    app.quit();
   }
-  app.quit();
 });

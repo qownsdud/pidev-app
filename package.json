@@ -1,35 +1,41 @@
 {
   "name": "pidev-app",
-  "version": "0.2.0",
-  "description": "Cross-platform Pi + Serena + RTK + context-mode desktop app and CLI",
+  "desktopName": "pidev.desktop",
+  "version": "1.0.0",
+  "description": "Ultra-Low-Quota Antigravity In-App Desktop Console (AST Signature Pruning + Observation Masking + Cascade Patch + Serena LSP + RTK)",
   "author": "pidev <pidev@local.dev>",
-  "homepage": "https://github.com/earendil-works/pi",
-  "main": "./electron/main.mjs",
+  "main": "./dist-electron/main.mjs",
   "type": "module",
   "engines": {
     "node": ">=24.15.0"
   },
   "bin": {
-    "pidev-app": "./src/cli.mjs",
-    "pidev-serena-mcp": "./src/serena-safe.mjs"
+    "pidev-app": "./dist-electron/cli.mjs",
+    "pidev-serena-mcp": "./dist-electron/serena-safe.mjs"
   },
   "scripts": {
-    "start": "node ./src/cli.mjs ui",
-    "desktop": "electron --no-sandbox .",
-    "doctor": "node ./src/cli.mjs doctor",
-    "build:linux": "electron-builder --linux dir AppImage deb",
-    "build:win": "electron-builder --win nsis",
-    "build:installer": "bash ./build-installer.sh"
+    "typecheck": "tsc --noEmit",
+    "build": "node ./scripts/build.mjs",
+    "desktop": "npm run build && electron --no-sandbox .",
+    "doctor": "npm run build && node ./dist-electron/cli.mjs doctor",
+    "test": "node --test tests/*.test.ts",
+    "build:linux": "npm run build && electron-builder --linux dir AppImage deb",
+    "build:linux:dir": "npm run build && electron-builder --linux dir",
+    "build:win": "npm run build && electron-builder --win nsis",
+    "build:installer": "npm run build && bash ./build-installer.sh"
   },
   "build": {
     "appId": "dev.pidev.desktop",
     "productName": "pidev",
+    "npmRebuild": false,
     "files": [
-      "electron/**/*",
-      "src/**/*",
+      "dist-electron/**/*",
       "public/**/*",
       "assets/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "**/node_modules/node-pty/**/*"
     ],
     "linux": {
       "target": [
@@ -49,8 +55,26 @@
       "icon": "assets/icon.png"
     }
   },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "ws": "^8.23.3"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.1.0"
+  },
   "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.0",
     "electron": "^41.1.1",
-    "electron-builder": "^26.8.1"
+    "electron-builder": "^26.8.1",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.9.3"
+  },
+  "allowScripts": {
+    "electron": true,
+    "electron-winstaller": true,
+    "esbuild": true,
+    "node-pty": true
   }
 }

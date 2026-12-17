@@ -1,0 +1,2411 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  type AgyTurnUsage,
+  AgySessionManager,
+  type MockAgyTurnHandler,
+  parseNeedFilesDirective,
+} from "../agy/agyEngine.ts";
+import {
+  AgyQuotaService,
+  DEFAULT_UI_MODELS,
+  type UIModelOption,
+} from "../agy/agyQuotaService.ts";
+import { selectEcoContextPlan } from "../context/autoContextSelector.ts";
+import { ContextPackager, estimateTokens } from "../context/contextPackager.ts";
+import { buildObservationMaskedHistory } from "../context/observationMasker.ts";
+import {
+  pullOllamaModelWithProgress,
+  runDoctorDiagnostics,
+  runEnvironmentSetup,
+} from "../doctor/doctorService.ts";
+import {
+  commitEvaluatedOutcomesToDisk,
+  previewCascadePatch,
+} from "../patch/cascadePatchEngine.ts";
+import { CheckpointManager } from "../patch/checkpointManager.ts";
+import { detectValidPatchForWorkspace } from "../patch/patchNormalizer.ts";
+import { PtyManager } from "../pty/ptyManager.ts";
+import { getPaths, isUnsafeRootOrHome } from "../shared/paths.ts";
+import { serenaPool } from "../shared/serenaClient.ts";
+import { detectRecommendedVerifyCommand } from "../shared/workspaceStore.ts";
+import { runTier1MicroRepairLoop } from "../verify/tier1MicroRepair.ts";
+import { buildTier2FailureDeltaPrompt } from "../verify/tier2DeltaBuilder.ts";
+import { runVerifyGate } from "../verify/verifyGate.ts";
+import {
+  type AttachmentItem,
+  formatTranscriptUserMessage,
+  registerLocalAttachment,
+  resolveViewerRootAndRel,
+  saveUploadedAttachment,
+} from "./attachmentsService.ts";
+import {
+  type ConversationEntry,
+  type SessionMessageBlock,
+  addCompatProject,
+  appendSessionMessage,
+  assertAllowedRoot,
+  computeUsageSummary,
+  countSessionUserTurns,
+  createConversation,
+  deleteConversation,
+  getEffectiveSettings,
+  indexProjectFilesCompat,
+  listProjectDirCompat,
+  loadCompatStore,
+  moveConversation,
+  readProjectFileCompat,
+  readSessionMessages,
+  removeCompatProject,
+  renameConversation,
+  reorderScopeConversations,
+  resolveCandidatePaths,
+  resolveProjectFileCompat,
+  resolveScope,
+  touchConversation,
+  truncateSessionBeforeUserTurn,
+  updateCompatSettings,
+  writeProjectFileCompat,
+} from "./conversationStore.ts";
+import {
+  type ActiveTurnTracker,
+  beginTurnTracker,
+  capturePrePatchFileImage,
+  deleteConversationCheckpoints,
+  finalizeTurnTracker,
+  getRollbackPreview,
+  pruneCheckpointsFromTurn,
+  rollbackFromTurn,
+} from "./turnCheckpoints.ts";
+
+const MIME_MAP: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".tsv": "text/tab-separated-values; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".yaml": "text/yaml; charset=utf-8",
+  ".yml": "text/yaml; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".ts": "text/plain; charset=utf-8",
+  ".tsx": "text/plain; charset=utf-8",
+  ".jsx": "text/plain; charset=utf-8",
+  ".py": "text/plain; charset=utf-8",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".flac": "audio/flac",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+};
+
+const AGY_WRITE_TOOLS = new Set([
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "sed_file",
+]);
+
+interface QueuedPromptItem {
+  id: string;
+  message: string;
+  attachments: AttachmentItem[];
+  createdAt: number;
+}
+
+interface TouchedFileRecord {
+  root: string;
+  relPath: string;
+  fullPath: string;
+  name: string;
+  action: "created" | "modified";
+  updatedAt: number;
+}
+
+interface ActivityState {
+  phase: string;
+  detail: string;
+  startedAt: number;
+  lastEventAt: number;
+  thinkingPreview: string;
+  toolOutputPreview: string;
+  activeTools: Array<{
+    toolCallId: string;
+    toolName: string;
+    summary: string;
+    startedAt: number;
+  }>;
+}
+
+interface CompatSession {
+  conversationId: string;
+  cwd: string;
+  noSession: boolean;
+  isStreaming: boolean;
+  uiModelId: string;
+  thinkingLevel: "off" | "low" | "medium" | "high";
+  queue: QueuedPromptItem[];
+  liveAssistantText: string;
+  liveThinkingText: string;
+  activity: ActivityState | null;
+  touchedFiles: Map<string, TouchedFileRecord>;
+  activeTurnTracker: ActiveTurnTracker | null;
+  lastFailureDelta: string | null;
+  abortToken: number;
+}
+
+function normalizeStoredModelId(saved?: string): string {
+  if (!saved) return DEFAULT_UI_MODELS[0].id;
+  if (DEFAULT_UI_MODELS.some((m) => m.id === saved)) return saved;
+  if (saved.startsWith("eco:") || saved.startsWith("agent:")) return saved;
+  return DEFAULT_UI_MODELS[0].id;
+}
+
+function findUiModelOption(uiModelId: string): UIModelOption {
+  return (
+    DEFAULT_UI_MODELS.find((m) => m.id === uiModelId) || DEFAULT_UI_MODELS[0]
+  );
+}
+
+function resolvePublicDir(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, "..", "public"),
+    path.resolve(here, "..", "..", "public"),
+    path.resolve(process.cwd(), "public"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, "index.html"))) return c;
+  }
+  return path.resolve(process.cwd(), "public");
+}
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    req.on("data", (c) => (data += c));
+    req.on("end", () => {
+      try {
+        resolve(data ? (JSON.parse(data) as Record<string, unknown>) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function readRawBuffer(req: http.IncomingMessage, maxBytes = 52 * 1024 * 1024): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("파일 업로드 용량 제한(50MB)을 초과했습니다."));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res: http.ServerResponse, status: number, obj: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(obj));
+}
+
+function stripPatchAndDirectivesFromMarkdown(
+  rawText: string,
+  patchedRelPaths: string[]
+): string {
+  const normalized = rawText.replace(/\r\n?/g, "\n");
+  const stripped = normalized
+    .replace(/\[PIDEV-PATCH-V1\][\s\S]*?\[\/PIDEV-PATCH-V1\]/g, "\n")
+    .replace(/\[NEED_FILES:[^\]]*\]/gi, "")
+    .trim();
+
+  if (stripped.length > 0) {
+    const missingRefs = patchedRelPaths.filter((rel) => !stripped.includes(rel));
+    if (missingRefs.length > 0) {
+      return `${stripped}\n\n---\n적용된 파일: ${missingRefs.map((r) => `\`${r}\``).join(", ")}`;
+    }
+    return stripped;
+  }
+
+  if (patchedRelPaths.length > 0) {
+    return `패치가 적용되었습니다:\n${patchedRelPaths.map((r) => `- \`${r}\``).join("\n")}`;
+  }
+  return normalized.trim();
+}
+
+function mapAgyToolToUiToolName(agyTool: string): string {
+  if (agyTool === "view_file" || agyTool === "list_dir") return "read";
+  if (agyTool === "write_to_file") return "write";
+  if (
+    agyTool === "replace_file_content" ||
+    agyTool === "multi_replace_file_content" ||
+    agyTool === "sed_file"
+  ) {
+    return "edit";
+  }
+  if (agyTool === "run_command") return "bash";
+  if (agyTool === "grep_search" || agyTool === "find_by_name") return "find_by_name";
+  return agyTool;
+}
+
+function extractAgyToolFileTarget(parameters: Record<string, unknown>): string | null {
+  const cand =
+    parameters.TargetFile ||
+    parameters.AbsolutePath ||
+    parameters.FilePath ||
+    parameters.Path ||
+    parameters.path;
+  return typeof cand === "string" && cand.trim() ? cand.trim() : null;
+}
+
+export interface StartCompatServerOptions {
+  port?: number;
+  checkpointsDir?: string;
+  mockAgyTurnHandler?: MockAgyTurnHandler;
+}
+
+export async function startCompatUiServer(opts: StartCompatServerOptions = {}): Promise<{
+  server: http.Server;
+  port: number;
+  url: string;
+  shutdown: () => Promise<void>;
+}> {
+  const publicDir = resolvePublicDir();
+  const indexHtmlPath = path.join(publicDir, "index.html");
+  const fontsDir = path.join(publicDir, "fonts");
+  const bundleDir = path.join(publicDir, "bundle");
+
+  const contextPackager = new ContextPackager();
+  const checkpointManager = new CheckpointManager(opts.checkpointsDir, 30);
+  const agyManager = new AgySessionManager({
+    mockTurnHandler: opts.mockAgyTurnHandler,
+  });
+  const quotaService = new AgyQuotaService({
+    mockMode: Boolean(opts.mockAgyTurnHandler),
+  });
+  const ptyManager = new PtyManager();
+
+  const sessions = new Map<string, CompatSession>();
+  const completedConvs = new Set<string>();
+  const sseClients = new Set<http.ServerResponse>();
+  let activeCwd: string | null = null;
+  let activeConversationId: string | null = null;
+
+  // Pre-warm available `agy` model slugs & quota snapshot non-blockingly
+  void quotaService.getQuotaSnapshot(false);
+
+  const broadcast = (type: string, data: unknown): void => {
+    const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        // ignore closed client
+      }
+    }
+  };
+
+  function getRunningConvs(): string[] {
+    const ids: string[] = [];
+    for (const [id, s] of sessions.entries()) {
+      if (s.isStreaming) ids.push(id);
+    }
+    return ids;
+  }
+
+  function getRunningActivities(): Record<
+    string,
+    { phase: string; detail: string; startedAt: number; lastEventAt: number }
+  > {
+    const out: Record<
+      string,
+      { phase: string; detail: string; startedAt: number; lastEventAt: number }
+    > = {};
+    for (const [id, s] of sessions.entries()) {
+      if (s.isStreaming && s.activity) {
+        out[id] = {
+          phase: s.activity.phase,
+          detail: s.activity.detail,
+          startedAt: s.activity.startedAt,
+          lastEventAt: s.activity.lastEventAt,
+        };
+      }
+    }
+    return out;
+  }
+
+  function broadcastStatus(extra: Record<string, unknown> = {}): void {
+    const activeSess = activeConversationId ? sessions.get(activeConversationId) : null;
+    broadcast("status", {
+      activeCwd,
+      activeConversationId,
+      running: true,
+      isStreaming: Boolean(activeSess?.isStreaming),
+      runningConvs: getRunningConvs(),
+      completedConvs: Array.from(completedConvs),
+      runningActivities: getRunningActivities(),
+      activity: activeSess?.activity || null,
+      ...extra,
+    });
+  }
+
+  function broadcastActivity(sess: CompatSession): void {
+    broadcast("activity", {
+      conversationId: sess.conversationId,
+      isStreaming: sess.isStreaming,
+      activity: sess.activity,
+      runningActivities: getRunningActivities(),
+    });
+  }
+
+  function getConvMeta(convId: string | null): ConversationEntry | null {
+    if (!convId) return null;
+    const store = loadCompatStore();
+    return store.conversations.find((c) => c.id === convId) || null;
+  }
+
+  function getConvProjectRoot(convId: string | null): string | null {
+    const conv = getConvMeta(convId);
+    if (!conv?.projectId) return null;
+    const store = loadCompatStore();
+    const proj = store.projects.find((p) => p.id === conv.projectId);
+    return proj?.path || null;
+  }
+
+  function ensureSessionObject(conv: ConversationEntry): CompatSession {
+    let sess = sessions.get(conv.id);
+    if (!sess) {
+      const uiModelId = normalizeStoredModelId(conv.modelStrategy);
+      const pol =
+        conv.verifyPolicy === "off" ||
+        conv.verifyPolicy === "low" ||
+        conv.verifyPolicy === "medium" ||
+        conv.verifyPolicy === "high"
+          ? conv.verifyPolicy
+          : "low";
+      sess = {
+        conversationId: conv.id,
+        cwd: conv.cwd,
+        noSession: false,
+        isStreaming: false,
+        uiModelId,
+        thinkingLevel: pol,
+        queue: [],
+        liveAssistantText: "",
+        liveThinkingText: "",
+        activity: null,
+        touchedFiles: new Map(),
+        activeTurnTracker: null,
+        lastFailureDelta: null,
+        abortToken: 0,
+      };
+      sessions.set(conv.id, sess);
+    } else {
+      sess.cwd = conv.cwd;
+    }
+    return sess;
+  }
+
+  function restoreTouchedFilesFromHistory(sess: CompatSession): void {
+    const messages = readSessionMessages(sess.conversationId);
+    const projectRoot = getConvProjectRoot(sess.conversationId);
+    for (const m of messages) {
+      if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+      for (const blk of m.content) {
+        if (blk.type === "toolCall" || blk.type === "tool_use") {
+          const tName = blk.name || blk.toolName;
+          const fileArg = blk.arguments?.path as string | undefined;
+          if ((tName === "write" || tName === "edit") && fileArg) {
+            const base = projectRoot || sess.cwd;
+            const full = path.isAbsolute(fileArg) ? fileArg : path.resolve(base, fileArg);
+            if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+              const info = resolveViewerRootAndRel(full, [projectRoot, sess.cwd]);
+              sess.touchedFiles.set(info.fullPath, {
+                root: info.root,
+                relPath: info.relPath,
+                fullPath: info.fullPath,
+                name: path.basename(info.fullPath),
+                action: tName === "write" ? "created" : "modified",
+                updatedAt: Date.now(),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function emitToolStep(
+    sess: CompatSession,
+    params: {
+      toolName: string;
+      args: Record<string, unknown>;
+      outputText: string;
+      isError?: boolean;
+      durationMs?: number;
+    }
+  ): {
+    toolBlock: SessionMessageBlock;
+    resultEntry: { toolCallId: string; text: string; isError: boolean };
+  } {
+    const toolCallId = `tc-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+    broadcast("rpc", {
+      conversationId: sess.conversationId,
+      event: {
+        type: "tool_execution_start",
+        toolCallId,
+        toolName: params.toolName,
+        args: params.args,
+      },
+    });
+    broadcast("rpc", {
+      conversationId: sess.conversationId,
+      event: {
+        type: "tool_execution_end",
+        toolCallId,
+        toolName: params.toolName,
+        isError: Boolean(params.isError),
+        durationMs: params.durationMs ?? 12,
+        result: {
+          content: [{ type: "text", text: params.outputText }],
+        },
+      },
+    });
+
+    return {
+      toolBlock: {
+        type: "toolCall",
+        id: toolCallId,
+        name: params.toolName,
+        arguments: params.args,
+      },
+      resultEntry: {
+        toolCallId,
+        text: params.outputText,
+        isError: Boolean(params.isError),
+      },
+    };
+  }
+
+  function addUsage(acc: AgyTurnUsage, next: AgyTurnUsage): AgyTurnUsage {
+    return {
+      inputTokens: acc.inputTokens + next.inputTokens,
+      outputTokens: acc.outputTokens + next.outputTokens,
+      thinkingTokens: acc.thinkingTokens + next.thinkingTokens,
+      cacheReadTokens: acc.cacheReadTokens + next.cacheReadTokens,
+      totalTokens: acc.totalTokens + next.totalTokens,
+    };
+  }
+
+  /**
+   * Executes a complete in-app turn via `agy` (ZERO Web Gemini browser opening, ZERO clipboard touch!).
+   * Supports:
+   * - Gear 1 (`Eco 1-Shot`, default): 0-tool isolated warm session + AST Signature Pruning +
+   *   JetBrains Observation Masking + `[NEED_FILES]` 1-bounce auto-fetch + 0-quota Cascade Patch + VerifyGate.
+   * - Gear 2 (`Deep Agent`): Autonomous `agy` workspace agent streaming live tool steps and file checkpoints.
+   */
+  async function dispatchInAppAgyPrompt(
+    sess: CompatSession,
+    message: string,
+    attachments: AttachmentItem[] = []
+  ): Promise<void> {
+    const runToken = ++sess.abortToken;
+    const conv = getConvMeta(sess.conversationId);
+    const projectRoot = getConvProjectRoot(sess.conversationId);
+    const workspaceRoot =
+      projectRoot ||
+      (conv?.projectId && sess.cwd !== getPaths().emptyWorkspace ? sess.cwd : null);
+    const hasWorkspace = Boolean(workspaceRoot && fs.existsSync(workspaceRoot));
+    const settings = getEffectiveSettings(workspaceRoot);
+
+    const isExplicitRetry = (message === "/retry" || message === "/delta") && Boolean(sess.lastFailureDelta);
+    const effectiveUserPrompt = isExplicitRetry ? sess.lastFailureDelta! : message;
+
+    const titleSeed =
+      message ||
+      (attachments.length > 0 ? `[파일 첨부] ${attachments.map((a) => a.name).join(", ")}` : "");
+    if (!sess.noSession && titleSeed && !isExplicitRetry) {
+      const updated = touchConversation(sess.conversationId, { title: titleSeed });
+      broadcast("workspace", updated);
+    }
+
+    // Read prior messages BEFORE appending current user turn (for Observation-Masked rotation seed)
+    const priorMessages = readSessionMessages(sess.conversationId);
+    const turnIndex = countSessionUserTurns(sess.conversationId);
+    const { transcriptText, externalAttachmentPromptSection } = formatTranscriptUserMessage(
+      message,
+      attachments
+    );
+
+    if (!sess.noSession) {
+      completedConvs.delete(sess.conversationId);
+      sess.activeTurnTracker = beginTurnTracker({
+        convId: sess.conversationId,
+        turnIndex,
+        userMessage: message,
+        projectRoot,
+        cwd: sess.cwd,
+      });
+      appendSessionMessage(sess.conversationId, sess.cwd, {
+        role: "user",
+        content: transcriptText,
+        timestamp: Date.now(),
+      });
+    }
+
+    const startedAt = Date.now();
+    sess.isStreaming = true;
+    sess.liveAssistantText = "";
+    sess.liveThinkingText = "";
+
+    const resolvedModel = quotaService.resolveConcreteModelSlug(
+      sess.uiModelId,
+      sess.thinkingLevel
+    );
+
+    sess.activity = {
+      phase: "tool_preparing",
+      detail:
+        resolvedModel.gear === "eco"
+          ? "로컬 AST 시그니처 슬라이싱 및 프리픽스 캐시 조립 중..."
+          : `Deep Agent (${resolvedModel.slug}) 세션 준비 중...`,
+      startedAt,
+      lastEventAt: startedAt,
+      thinkingPreview: "",
+      toolOutputPreview: "",
+      activeTools: [],
+    };
+    broadcastStatus();
+    broadcastActivity(sess);
+
+    const allToolCalls: SessionMessageBlock[] = [];
+    const allToolResults: Array<{ toolCallId: string; text: string; isError: boolean }> = [];
+    const patchedRelPaths: string[] = [];
+    const extraMarkdownNotes: string[] = [];
+    let totalTurnUsage: AgyTurnUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      thinkingTokens: 0,
+      cacheReadTokens: 0,
+      totalTokens: 0,
+    };
+    let finalAssistantMd = "";
+
+    try {
+      if (resolvedModel.gear === "eco") {
+        // --- GEAR 1: ECO 1-SHOT (AST Pruning + Warm Prefix Cache + 1-Bounce Auto-Fetch) ---
+        const emptyWs = getPaths().emptyWorkspace;
+        fs.mkdirSync(emptyWs, { recursive: true });
+
+        let promotedRelPaths: string[] = [];
+        let lastTurnResText = "";
+
+        for (let bounce = 0; bounce <= 1; bounce++) {
+          if (sess.abortToken !== runToken) throw new Error("ABORTED");
+
+          const warmState = agyManager.getWarmSentHashes(
+            sess.conversationId,
+            "eco",
+            resolvedModel.slug,
+            emptyWs
+          );
+
+          // Only attach Observation-Masked history on Turn 1 of a fresh/rotated warm process!
+          const maskedHistory =
+            !warmState.isWarmContinuation && priorMessages.length > 0
+              ? buildObservationMaskedHistory(priorMessages, 6)
+              : "";
+
+          let finalPayload = "";
+          let updatedWarmHashes = warmState.sentHashes;
+
+          if (hasWorkspace && workspaceRoot) {
+            const touchedRelPaths = Array.from(sess.touchedFiles.values()).map((t) => t.relPath);
+            const ecoPlan = await selectEcoContextPlan({
+              workspaceRoot,
+              scopeCwd: sess.cwd,
+              focusFilePath: conv?.isFile ? conv.scopePath : null,
+              userMessage: effectiveUserPrompt,
+              attachedFullPaths: attachments.map((a) => a.fullPath),
+              touchedRelPaths,
+              promotedRelPaths,
+            });
+
+            const taskBody = [
+              externalAttachmentPromptSection,
+              maskedHistory,
+              sess.thinkingLevel === "off"
+                ? `${effectiveUserPrompt || "첨부한 파일을 분석해 주세요."}\n\n(Answer directly in concise Korean Markdown without generating diff patches.)`
+                : `If modifying, creating, or deleting workspace files, wrap ALL file diffs inside \`[PIDEV-PATCH-V1]\` and \`[/PIDEV-PATCH-V1]\`. If no code changes are needed, answer directly in Markdown.\n\n${effectiveUserPrompt || "첨부한 파일을 확인해 주세요."}`,
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+
+            const packed = contextPackager.packageEcoTurn({
+              workspaceRoot,
+              fullRelPaths: ecoPlan.fullRelPaths,
+              outlineRelPaths: ecoPlan.outlineRelPaths,
+              workspaceTreeOverview: ecoPlan.workspaceTreeOverview,
+              warmSessionSentHashes: warmState.sentHashes,
+              includeTreeOverview: !warmState.isWarmContinuation,
+              includePatchContract: sess.thinkingLevel !== "off",
+              allowNeedFilesBounce: bounce === 0 && sess.thinkingLevel !== "off",
+              taskPrompt: taskBody,
+            });
+
+            finalPayload = packed.payload;
+            updatedWarmHashes = packed.updatedWarmHashes;
+
+            const sliceStep = emitToolStep(sess, {
+              toolName: "find_context",
+              args: {
+                name_path_pattern:
+                  bounce === 0
+                    ? `원문 ${packed.transmittedFullFiles.length}개 · AST 시그니처 ${packed.transmittedOutlineFiles.length}개 · 캐시 재사용 ${packed.reusedWarmSessionFiles.length}개 (-${packed.savedPercent}% tok)`
+                    : `보충 원문 로드: ${promotedRelPaths.join(", ")}`,
+              },
+              outputText: [
+                `Gear: Eco 1-Shot (${resolvedModel.slug}) · Warm session: ${warmState.isWarmContinuation ? "YES (cache_read hit)" : "INIT"}`,
+                packed.transmittedFullFiles.length > 0
+                  ? `Full-Text Targets (${packed.transmittedFullFiles.length}): ${packed.transmittedFullFiles.join(", ")}`
+                  : "",
+                packed.transmittedOutlineFiles.length > 0
+                  ? `AST Signature Outlines (${packed.transmittedOutlineFiles.length}): ${packed.transmittedOutlineFiles.join(", ")}`
+                  : "",
+                packed.reusedWarmSessionFiles.length > 0
+                  ? `Reused from Warm Session Cache (${packed.reusedWarmSessionFiles.length}): ${packed.reusedWarmSessionFiles.join(", ")}`
+                  : "",
+                `Payload Estimate: ~${packed.tokenEstimate} tok (vs ~${packed.rawEquivalentTokens} raw unpruned tok)`,
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            });
+            allToolCalls.push(sliceStep.toolBlock);
+            allToolResults.push(sliceStep.resultEntry);
+          } else {
+            finalPayload = [
+              externalAttachmentPromptSection,
+              maskedHistory,
+              effectiveUserPrompt || "첨부한 파일을 확인해 주세요.",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+          }
+
+          sess.activity = {
+            phase: "thinking",
+            detail:
+              bounce === 0
+                ? `${resolvedModel.slug} 응답 생성 중...`
+                : `추가 요청 파일 반영 후 ${resolvedModel.slug} 응답 생성 중...`,
+            startedAt,
+            lastEventAt: Date.now(),
+            thinkingPreview: "",
+            toolOutputPreview: "",
+            activeTools: [],
+          };
+          broadcastActivity(sess);
+
+          const turnRes = await agyManager.runTurn(
+            {
+              conversationId: sess.conversationId,
+              gear: "eco",
+              modelSlug: resolvedModel.slug,
+              workspaceCwd: sess.cwd,
+              prompt: finalPayload,
+            },
+            {
+              onProseDelta: (delta) => {
+                if (sess.abortToken !== runToken) return;
+                sess.liveAssistantText += delta;
+                sess.activity = {
+                  phase: "responding",
+                  detail: "응답 스트리밍 중...",
+                  startedAt,
+                  lastEventAt: Date.now(),
+                  thinkingPreview: "",
+                  toolOutputPreview: "",
+                  activeTools: [],
+                };
+                broadcast("rpc", {
+                  conversationId: sess.conversationId,
+                  event: {
+                    type: "message_update",
+                    assistantMessageEvent: {
+                      type: "text_delta",
+                      delta,
+                    },
+                  },
+                });
+              },
+              onPatchBuffering: () => {
+                if (sess.abortToken !== runToken) return;
+                sess.activity = {
+                  phase: "tool_running",
+                  detail: "코드 패치 블록 수신 중...",
+                  startedAt,
+                  lastEventAt: Date.now(),
+                  thinkingPreview: "",
+                  toolOutputPreview: "",
+                  activeTools: [],
+                };
+                broadcastActivity(sess);
+              },
+            }
+          );
+
+          if (sess.abortToken !== runToken) throw new Error("ABORTED");
+
+          totalTurnUsage = addUsage(totalTurnUsage, turnRes.usage);
+          if (turnRes.status !== "SUCCESS") {
+            throw new Error(turnRes.error || `agy 호출 실패 (${turnRes.status})`);
+          }
+
+          agyManager.commitWarmSentHashes(sess.conversationId, updatedWarmHashes);
+          lastTurnResText = turnRes.rawResponse;
+
+          // Check 1-bounce `[NEED_FILES: ...]` escape hatch on bounce 0
+          if (bounce === 0 && hasWorkspace && workspaceRoot) {
+            const requestedFiles = parseNeedFilesDirective(turnRes.rawResponse).filter((rel) => {
+              try {
+                const full = path.resolve(workspaceRoot, rel);
+                return (
+                  fs.existsSync(full) &&
+                  fs.statSync(full).isFile() &&
+                  !promotedRelPaths.includes(rel)
+                );
+              } catch {
+                return false;
+              }
+            });
+            if (requestedFiles.length > 0) {
+              promotedRelPaths = requestedFiles;
+              continue;
+            }
+          }
+          break;
+        }
+
+        // Apply `[PIDEV-PATCH-V1]` or unified diff locally at 0 Antigravity quota!
+        const canApplyPatch =
+          hasWorkspace &&
+          Boolean(workspaceRoot) &&
+          sess.thinkingLevel !== "off" &&
+          detectValidPatchForWorkspace(lastTurnResText, workspaceRoot);
+
+        if (canApplyPatch && workspaceRoot) {
+          await applyAndVerifyLocalCascade({
+            sess,
+            runToken,
+            startedAt,
+            workspaceRoot,
+            projectRoot,
+            rawReplyText: lastTurnResText,
+            resolvedModelSlug: resolvedModel.slug,
+            settings,
+            allToolCalls,
+            allToolResults,
+            patchedRelPaths,
+            extraMarkdownNotes,
+            onExtraUsage: (u) => {
+              totalTurnUsage = addUsage(totalTurnUsage, u);
+            },
+          });
+        }
+
+        const cleanBody = stripPatchAndDirectivesFromMarkdown(lastTurnResText, patchedRelPaths);
+        finalAssistantMd = [cleanBody, ...extraMarkdownNotes].filter(Boolean).join("\n\n");
+      } else {
+        // --- GEAR 2: DEEP AGENT (Full Autonomous `agy` Workspace Agent) ---
+        const openAgentTools = new Map<
+          number,
+          { toolCallId: string; uiToolName: string; args: Record<string, unknown>; targetPath: string | null }
+        >();
+
+        sess.activity = {
+          phase: "thinking",
+          detail: `Deep Agent (${resolvedModel.slug}) 자율 탐색 중...`,
+          startedAt,
+          lastEventAt: Date.now(),
+          thinkingPreview: "",
+          toolOutputPreview: "",
+          activeTools: [],
+        };
+        broadcastActivity(sess);
+
+        const agentPrompt = [
+          externalAttachmentPromptSection,
+          effectiveUserPrompt || "첨부한 파일을 확인해 주세요.",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const turnRes = await agyManager.runTurn(
+          {
+            conversationId: sess.conversationId,
+            gear: "agent",
+            modelSlug: resolvedModel.slug,
+            workspaceCwd: sess.cwd,
+            prompt: agentPrompt,
+          },
+          {
+            onProseDelta: (delta) => {
+              if (sess.abortToken !== runToken) return;
+              sess.liveAssistantText += delta;
+              broadcast("rpc", {
+                conversationId: sess.conversationId,
+                event: {
+                  type: "message_update",
+                  assistantMessageEvent: {
+                    type: "text_delta",
+                    delta,
+                  },
+                },
+              });
+            },
+            onAgentToolStart: (ev) => {
+              if (sess.abortToken !== runToken) return;
+              const uiToolName = mapAgyToolToUiToolName(ev.toolName);
+              const rawTarget = extractAgyToolFileTarget(ev.parameters);
+              let resolvedTargetFull: string | null = null;
+              let resolvedRel = rawTarget || "";
+
+              if (rawTarget && hasWorkspace && workspaceRoot) {
+                resolvedTargetFull = path.isAbsolute(rawTarget)
+                  ? rawTarget
+                  : path.resolve(sess.cwd, rawTarget);
+                if (resolvedTargetFull.startsWith(workspaceRoot)) {
+                  resolvedRel = path.relative(workspaceRoot, resolvedTargetFull).replace(/\\/g, "/");
+                }
+                // Capture pre-edit image BEFORE `agy` writes to disk so `✎`/`×` turn rollback works in Deep Agent mode too!
+                if (AGY_WRITE_TOOLS.has(ev.toolName) && sess.activeTurnTracker) {
+                  capturePrePatchFileImage(
+                    sess.activeTurnTracker,
+                    resolvedTargetFull,
+                    resolvedRel
+                  );
+                }
+              }
+
+              const toolCallId = `tc-${Date.now()}-${ev.stepIndex}`;
+              const uiArgs: Record<string, unknown> = resolvedRel
+                ? { path: resolvedRel, ...ev.parameters }
+                : ev.parameters;
+
+              openAgentTools.set(ev.stepIndex, {
+                toolCallId,
+                uiToolName,
+                args: uiArgs,
+                targetPath: resolvedTargetFull,
+              });
+
+              sess.activity = {
+                phase: "tool_running",
+                detail: `${ev.toolName}${resolvedRel ? `: ${resolvedRel}` : ""}`,
+                startedAt,
+                lastEventAt: Date.now(),
+                thinkingPreview: "",
+                toolOutputPreview: "",
+                activeTools: [
+                  {
+                    toolCallId,
+                    toolName: uiToolName,
+                    summary: `${ev.toolName} ${resolvedRel}`,
+                    startedAt: Date.now(),
+                  },
+                ],
+              };
+              broadcastActivity(sess);
+              broadcast("rpc", {
+                conversationId: sess.conversationId,
+                event: {
+                  type: "tool_execution_start",
+                  toolCallId,
+                  toolName: uiToolName,
+                  args: uiArgs,
+                },
+              });
+            },
+            onAgentToolEnd: (ev) => {
+              if (sess.abortToken !== runToken) return;
+              const tracked = openAgentTools.get(ev.stepIndex);
+              if (!tracked) return;
+              openAgentTools.delete(ev.stepIndex);
+
+              const outTxt = (ev.output || "").slice(0, 4000);
+              broadcast("rpc", {
+                conversationId: sess.conversationId,
+                event: {
+                  type: "tool_execution_end",
+                  toolCallId: tracked.toolCallId,
+                  toolName: tracked.uiToolName,
+                  isError: Boolean(ev.isError),
+                  durationMs: ev.durationMs ?? 20,
+                  result: {
+                    content: [{ type: "text", text: outTxt }],
+                  },
+                },
+              });
+
+              allToolCalls.push({
+                type: "toolCall",
+                id: tracked.toolCallId,
+                name: tracked.uiToolName,
+                arguments: tracked.args,
+              });
+              allToolResults.push({
+                toolCallId: tracked.toolCallId,
+                text: outTxt,
+                isError: Boolean(ev.isError),
+              });
+
+              if (
+                AGY_WRITE_TOOLS.has(ev.toolName) &&
+                !ev.isError &&
+                tracked.targetPath &&
+                fs.existsSync(tracked.targetPath)
+              ) {
+                const viewerInfo = resolveViewerRootAndRel(tracked.targetPath, [
+                  projectRoot,
+                  sess.cwd,
+                ]);
+                const touched: TouchedFileRecord = {
+                  root: viewerInfo.root,
+                  relPath: viewerInfo.relPath,
+                  fullPath: viewerInfo.fullPath,
+                  name: path.basename(viewerInfo.fullPath),
+                  action: ev.toolName === "write_to_file" ? "created" : "modified",
+                  updatedAt: Date.now(),
+                };
+                sess.touchedFiles.set(touched.fullPath, touched);
+                patchedRelPaths.push(touched.relPath);
+                broadcast("file_touched", {
+                  conversationId: sess.conversationId,
+                  file: touched,
+                });
+              }
+            },
+          }
+        );
+
+        if (sess.abortToken !== runToken) throw new Error("ABORTED");
+        totalTurnUsage = addUsage(totalTurnUsage, turnRes.usage);
+        if (turnRes.status !== "SUCCESS") {
+          throw new Error(turnRes.error || `Deep Agent 오류 (${turnRes.status})`);
+        }
+        finalAssistantMd = stripPatchAndDirectivesFromMarkdown(
+          turnRes.rawResponse,
+          patchedRelPaths
+        );
+      }
+
+      // Append any post-patch notes (e.g. file links or verify notes) that weren't streamed yet
+      if (finalAssistantMd.length > sess.liveAssistantText.length && finalAssistantMd.startsWith(sess.liveAssistantText)) {
+        const tailDelta = finalAssistantMd.slice(sess.liveAssistantText.length);
+        sess.liveAssistantText = finalAssistantMd;
+        broadcast("rpc", {
+          conversationId: sess.conversationId,
+          event: {
+            type: "message_update",
+            assistantMessageEvent: {
+              type: "text_delta",
+              delta: tailDelta,
+            },
+          },
+        });
+      } else if (!sess.liveAssistantText && finalAssistantMd) {
+        sess.liveAssistantText = finalAssistantMd;
+        broadcast("rpc", {
+          conversationId: sess.conversationId,
+          event: {
+            type: "message_update",
+            assistantMessageEvent: {
+              type: "text_delta",
+              delta: finalAssistantMd,
+            },
+          },
+        });
+      }
+
+      // Persist turn to `.jsonl` transcript with real `agy` token & cache_read_tokens telemetry!
+      if (!sess.noSession) {
+        if (allToolCalls.length > 0) {
+          appendSessionMessage(sess.conversationId, sess.cwd, {
+            role: "assistant",
+            content: allToolCalls,
+          });
+          for (const tr of allToolResults) {
+            appendSessionMessage(sess.conversationId, sess.cwd, {
+              role: "toolResult",
+              toolCallId: tr.toolCallId,
+              isError: tr.isError,
+              content: [{ type: "text", text: tr.text }],
+            });
+          }
+        }
+
+        appendSessionMessage(sess.conversationId, sess.cwd, {
+          role: "assistant",
+          content: [{ type: "text", text: finalAssistantMd }],
+          usage: {
+            input: totalTurnUsage.inputTokens,
+            output: totalTurnUsage.outputTokens + totalTurnUsage.thinkingTokens,
+            cacheRead: totalTurnUsage.cacheReadTokens,
+            totalTokens:
+              totalTurnUsage.totalTokens ||
+              totalTurnUsage.inputTokens + totalTurnUsage.outputTokens,
+          },
+        });
+
+        if (sess.activeTurnTracker) {
+          finalizeTurnTracker(sess.activeTurnTracker);
+          sess.activeTurnTracker = null;
+        }
+      }
+
+      // Refresh live Antigravity quota in background after turn settles
+      void quotaService.getQuotaSnapshot(true).then(() => {
+        broadcast("auth-done", { refreshedAt: Date.now() });
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== "ABORTED") {
+        const errMd = `> **오류:** ${msg}`;
+        broadcast("rpc", {
+          conversationId: sess.conversationId,
+          event: {
+            type: "message_update",
+            assistantMessageEvent: {
+              type: "text_delta",
+              delta: (sess.liveAssistantText ? "\n\n" : "") + errMd,
+            },
+          },
+        });
+        if (!sess.noSession) {
+          appendSessionMessage(sess.conversationId, sess.cwd, {
+            role: "assistant",
+            content: [
+              {
+                type: "text",
+                text: (sess.liveAssistantText ? sess.liveAssistantText + "\n\n" : "") + errMd,
+              },
+            ],
+          });
+        }
+      }
+      if (sess.activeTurnTracker) {
+        finalizeTurnTracker(sess.activeTurnTracker);
+        sess.activeTurnTracker = null;
+      }
+    } finally {
+      if (sess.abortToken === runToken) {
+        sess.isStreaming = false;
+        sess.liveAssistantText = "";
+        sess.liveThinkingText = "";
+        sess.activity = null;
+
+        if (!sess.noSession && sess.queue.length === 0) {
+          completedConvs.add(sess.conversationId);
+        }
+
+        broadcastActivity(sess);
+        broadcastStatus();
+        broadcast("rpc", {
+          conversationId: sess.conversationId,
+          event: { type: "agent_settled" },
+        });
+
+        // Auto-dispatch next queued prompt if user queued messages while streaming
+        if (sess.queue.length > 0) {
+          const next = sess.queue.shift()!;
+          broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+          broadcast("queue_dispatched", {
+            conversationId: sess.conversationId,
+            item: next,
+            mode: "prompt",
+          });
+          void dispatchInAppAgyPrompt(sess, next.message, next.attachments || []);
+        }
+      }
+    }
+  }
+
+  async function applyAndVerifyLocalCascade(params: {
+    sess: CompatSession;
+    runToken: number;
+    startedAt: number;
+    workspaceRoot: string;
+    projectRoot: string | null;
+    rawReplyText: string;
+    resolvedModelSlug: string;
+    settings: ReturnType<typeof getEffectiveSettings>;
+    allToolCalls: SessionMessageBlock[];
+    allToolResults: Array<{ toolCallId: string; text: string; isError: boolean }>;
+    patchedRelPaths: string[];
+    extraMarkdownNotes: string[];
+    onExtraUsage: (u: AgyTurnUsage) => void;
+  }): Promise<void> {
+    const {
+      sess,
+      runToken,
+      startedAt,
+      workspaceRoot,
+      projectRoot,
+      settings,
+      allToolCalls,
+      allToolResults,
+      patchedRelPaths,
+      extraMarkdownNotes,
+    } = params;
+
+    const shotId = `shot-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+    sess.activity = {
+      phase: "tool_running",
+      detail: "로컬 0쿼터 Cascade 패치 적용 중 (mpatch → Fuzzy-TS → Neural-1.7B)...",
+      startedAt,
+      lastEventAt: Date.now(),
+      thinkingPreview: "",
+      toolOutputPreview: "",
+      activeTools: [],
+    };
+    broadcastActivity(sess);
+
+    const preview = await previewCascadePatch(workspaceRoot, params.rawReplyText, settings);
+
+    if (sess.activeTurnTracker) {
+      for (const out of preview.outcomes) {
+        capturePrePatchFileImage(sess.activeTurnTracker, out.fullPath, out.relPath);
+      }
+    }
+
+    commitEvaluatedOutcomesToDisk(
+      workspaceRoot,
+      shotId,
+      preview.outcomes,
+      checkpointManager
+    );
+
+    // Invalidate warm hash entries for modified files so follow-up turns send updated disk delta
+    const emptyWs = getPaths().emptyWorkspace;
+    const warmState = agyManager.getWarmSentHashes(
+      sess.conversationId,
+      "eco",
+      params.resolvedModelSlug,
+      emptyWs
+    );
+    if (warmState.sentHashes.size > 0) {
+      for (const out of preview.outcomes) {
+        if (out.applied) {
+          warmState.sentHashes.delete(out.relPath);
+        }
+      }
+      agyManager.commitWarmSentHashes(sess.conversationId, warmState.sentHashes);
+    }
+
+    for (const out of preview.outcomes) {
+      const toolName = out.operation === "create" ? "write" : "edit";
+      const step = emitToolStep(sess, {
+        toolName,
+        args: {
+          path: out.relPath,
+          matcher: out.stage,
+          operation: out.operation,
+        },
+        isError: out.needsManualMerge,
+        outputText: out.needsManualMerge
+          ? `[수동 병합 필요] 자동 매칭 보류 (원본 보존됨): ${out.error || ""}\n\n${out.rawPatchSnippet}`
+          : `[${out.stage}] ${out.operation.toUpperCase()} 적용 완료 (${out.relPath}, EOL: ${out.eol})`,
+      });
+      allToolCalls.push(step.toolBlock);
+      allToolResults.push(step.resultEntry);
+
+      if (out.applied && !out.needsManualMerge) {
+        patchedRelPaths.push(out.relPath);
+        if (out.operation !== "delete" && fs.existsSync(out.fullPath)) {
+          const viewerInfo = resolveViewerRootAndRel(out.fullPath, [projectRoot, sess.cwd]);
+          const touched: TouchedFileRecord = {
+            root: viewerInfo.root,
+            relPath: viewerInfo.relPath,
+            fullPath: viewerInfo.fullPath,
+            name: path.basename(viewerInfo.fullPath),
+            action: out.operation === "create" ? "created" : "modified",
+            updatedAt: Date.now(),
+          };
+          sess.touchedFiles.set(touched.fullPath, touched);
+          broadcast("file_touched", {
+            conversationId: sess.conversationId,
+            file: touched,
+          });
+        }
+      } else if (out.needsManualMerge) {
+        extraMarkdownNotes.push(
+          `> **[수동 병합 필요]** \`${out.relPath}\` 파일은 컨텍스트 차이가 커서 원본을 보존했습니다. 상단 \`STEPS\` 카드의 패치 스니펫을 참고해 우측 에디터(\`Ctrl+S\`)에서 반영하세요.`
+        );
+      }
+    }
+
+    const shouldVerify =
+      patchedRelPaths.length > 0 &&
+      (sess.thinkingLevel === "medium" || sess.thinkingLevel === "high") &&
+      settings.verifyEnabled;
+
+    if (!shouldVerify || sess.abortToken !== runToken) return;
+
+    const effectiveVerifyCmd =
+      settings.verifyCommand || detectRecommendedVerifyCommand(workspaceRoot);
+    sess.activity = {
+      phase: "tool_running",
+      detail: `0쿼터 자동 검증 실행 중 (Serena LSP${effectiveVerifyCmd ? ` + ${effectiveVerifyCmd}` : ""})...`,
+      startedAt,
+      lastEventAt: Date.now(),
+      thinkingPreview: "",
+      toolOutputPreview: "",
+      activeTools: [],
+    };
+    broadcastActivity(sess);
+
+    let report = await runVerifyGate(workspaceRoot, patchedRelPaths, {
+      ...settings,
+      verifyCommand: effectiveVerifyCmd,
+      verifyEnabled: true,
+    });
+
+    const verifyStep = emitToolStep(sess, {
+      toolName: "bash",
+      args: {
+        command: effectiveVerifyCmd
+          ? `verify: serena-lsp + ${effectiveVerifyCmd}`
+          : "verify: serena-lsp diagnostics",
+      },
+      isError: !report.passed,
+      durationMs: report.durationMs,
+      outputText: [
+        `Status: ${report.status} (${report.durationMs}ms)`,
+        report.serenaErrors.length > 0
+          ? `Diagnostics (${report.serenaErrors.length}):\n` +
+            report.serenaErrors.map((d) => `  - ${d.relPath}:${d.line}: ${d.message}`).join("\n")
+          : "Serena LSP Errors: 0",
+        report.compressedLog ? `\nOutput (${report.compressedBy}):\n${report.compressedLog}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    });
+    allToolCalls.push(verifyStep.toolBlock);
+    allToolResults.push(verifyStep.resultEntry);
+
+    // 1. Try 0-Quota Local Ollama Micro-Repair first (`<= 3` localized errors, `MAX_MICRO_RETRIES = 2`)
+    if (!report.passed && (sess.thinkingLevel === "high" || settings.tier1AutoRepair)) {
+      sess.activity = {
+        phase: "tool_running",
+        detail: "0쿼터 로컬 Ollama 마이크로 수리 시도 중...",
+        startedAt,
+        lastEventAt: Date.now(),
+        thinkingPreview: "",
+        toolOutputPreview: "",
+        activeTools: [],
+      };
+      broadcastActivity(sess);
+
+      const tier1 = await runTier1MicroRepairLoop(
+        workspaceRoot,
+        preview.outcomes,
+        report,
+        {
+          ...settings,
+          verifyCommand: effectiveVerifyCmd,
+          tier1AutoRepair: true,
+        }
+      );
+      report = tier1.finalReport;
+
+      for (const att of tier1.attempts) {
+        const t1Step = emitToolStep(sess, {
+          toolName: "edit",
+          args: {
+            path: att.patchedFiles.join(", ") || "tier1-micro-repair",
+            attempt: att.attempt,
+            model: att.model,
+          },
+          isError: !att.passed,
+          outputText: `[Tier-1 로컬 수리 #${att.attempt} · ${att.model}] ${att.summary}`,
+        });
+        allToolCalls.push(t1Step.toolBlock);
+        allToolResults.push(t1Step.resultEntry);
+      }
+    }
+
+    // 2. If still failing, build compact RTK-compressed Failure-Delta and auto-heal in-app (1 turn max, NO browser!)
+    if (!report.passed) {
+      const deltaPrompt = await buildTier2FailureDeltaPrompt(
+        workspaceRoot,
+        preview.outcomes,
+        report
+      );
+      sess.lastFailureDelta = deltaPrompt;
+
+      if (settings.tier2AutoReload && sess.abortToken === runToken) {
+        sess.activity = {
+          phase: "thinking",
+          detail: "검증 오류 자동 수리 중 (압축 Failure-Delta 1회 호출)...",
+          startedAt,
+          lastEventAt: Date.now(),
+          thinkingPreview: "",
+          toolOutputPreview: "",
+          activeTools: [],
+        };
+        broadcastActivity(sess);
+
+        const healRes = await agyManager.runTurn({
+          conversationId: sess.conversationId,
+          gear: "eco",
+          modelSlug: params.resolvedModelSlug,
+          workspaceCwd: sess.cwd,
+          prompt: deltaPrompt,
+        });
+        params.onExtraUsage(healRes.usage);
+
+        if (
+          healRes.status === "SUCCESS" &&
+          detectValidPatchForWorkspace(healRes.rawResponse, workspaceRoot)
+        ) {
+          const healPreview = await previewCascadePatch(
+            workspaceRoot,
+            healRes.rawResponse,
+            settings
+          );
+          commitEvaluatedOutcomesToDisk(
+            workspaceRoot,
+            `${shotId}-heal`,
+            healPreview.outcomes,
+            checkpointManager
+          );
+          for (const ho of healPreview.outcomes) {
+            if (ho.applied && !ho.needsManualMerge && !patchedRelPaths.includes(ho.relPath)) {
+              patchedRelPaths.push(ho.relPath);
+            }
+          }
+          const reVerify = await runVerifyGate(workspaceRoot, patchedRelPaths, {
+            ...settings,
+            verifyCommand: effectiveVerifyCmd,
+            verifyEnabled: true,
+          });
+          const healStep = emitToolStep(sess, {
+            toolName: "edit",
+            args: { path: patchedRelPaths.join(", "), stage: "auto-heal-delta" },
+            isError: !reVerify.passed,
+            outputText: `Failure-Delta 인앱 자동 수리 결과: ${reVerify.status}`,
+          });
+          allToolCalls.push(healStep.toolBlock);
+          allToolResults.push(healStep.resultEntry);
+
+          if (reVerify.passed) {
+            sess.lastFailureDelta = null;
+          } else {
+            extraMarkdownNotes.push(
+              `> **[검증 경고]** 자동 수리 후에도 진단을 통과하지 못했습니다. 채팅창에 \`/retry\` 를 입력하면 추가 수리를 진행합니다.`
+            );
+          }
+        }
+      } else {
+        extraMarkdownNotes.push(
+          `> **[자동 검증 실패]** 진단 오류가 감지되었습니다. 채팅창에 \`/retry\` 를 입력하면 압축 에러 로그(Failure-Delta)로 즉시 수리합니다.`
+        );
+      }
+    } else {
+      sess.lastFailureDelta = null;
+    }
+  }
+
+  function openCompatSession(conv: ConversationEntry) {
+    activeCwd = conv.cwd;
+    activeConversationId = conv.id;
+    completedConvs.delete(conv.id);
+
+    const sess = ensureSessionObject(conv);
+    if (sess.touchedFiles.size === 0) {
+      restoreTouchedFilesFromHistory(sess);
+    }
+    const messages = readSessionMessages(conv.id);
+    const modelOpt = findUiModelOption(sess.uiModelId);
+
+    const stateData = {
+      model: {
+        provider: modelOpt.provider,
+        id: modelOpt.id,
+      },
+      thinkingLevel: sess.thinkingLevel,
+      isStreaming: sess.isStreaming,
+    };
+
+    broadcastStatus({ state: stateData });
+    return {
+      state: stateData,
+      messages,
+      models: DEFAULT_UI_MODELS,
+      queue: sess.queue,
+      liveAssistantText: sess.liveAssistantText,
+      liveThinkingText: sess.liveThinkingText,
+      activity: sess.activity,
+      touchedFiles: Array.from(sess.touchedFiles.values()),
+    };
+  }
+
+  ptyManager.on("data", (ev) => {
+    broadcast("pty_data", ev);
+  });
+
+  ptyManager.on("exit", (ev) => {
+    broadcast("pty_exit", ev);
+  });
+
+  // --- HTTP & SSE Server ---
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+    const pathname = url.pathname;
+
+    if (req.method === "GET" && pathname === "/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(fs.readFileSync(indexHtmlPath, "utf8"));
+      return;
+    }
+
+    if (req.method === "GET" && pathname.startsWith("/fonts/")) {
+      const fileName = path.basename(decodeURIComponent(pathname.slice("/fonts/".length)));
+      const ext = path.extname(fileName).toLowerCase();
+      const mime = MIME_MAP[ext];
+      const fontPath = path.join(fontsDir, fileName);
+      if (mime && fs.existsSync(fontPath) && fs.statSync(fontPath).isFile()) {
+        res.writeHead(200, {
+          "Content-Type": mime,
+          "Cache-Control": "public, max-age=31536000, immutable",
+        });
+        fs.createReadStream(fontPath).pipe(res);
+        return;
+      }
+      res.writeHead(404);
+      res.end("Font not found");
+      return;
+    }
+
+    if (req.method === "GET" && pathname.startsWith("/bundle/")) {
+      const fileName = path.basename(decodeURIComponent(pathname.slice("/bundle/".length)));
+      const ext = path.extname(fileName).toLowerCase();
+      const mime = MIME_MAP[ext] || "application/octet-stream";
+      const target = path.join(bundleDir, fileName);
+      if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+        res.writeHead(200, { "Content-Type": mime, "Cache-Control": "no-cache" });
+        fs.createReadStream(target).pipe(res);
+        return;
+      }
+      res.writeHead(404);
+      res.end("Bundle asset not found");
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      const activeSess = activeConversationId ? sessions.get(activeConversationId) : null;
+      res.write(
+        `event: status\ndata: ${JSON.stringify({
+          activeCwd,
+          activeConversationId,
+          running: true,
+          isStreaming: Boolean(activeSess?.isStreaming),
+          runningConvs: getRunningConvs(),
+          completedConvs: Array.from(completedConvs),
+          runningActivities: getRunningActivities(),
+          activity: activeSess?.activity || null,
+        })}\n\n`
+      );
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+
+    // --- Workspace & Conversations ---
+    if (req.method === "GET" && pathname === "/api/workspace") {
+      const store = loadCompatStore();
+      sendJson(res, 200, {
+        ...store,
+        activeConversationId,
+        activeCwd,
+        running: true,
+        runningConvs: getRunningConvs(),
+        completedConvs: Array.from(completedConvs),
+        runningActivities: getRunningActivities(),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/projects") {
+      try {
+        const body = await readJsonBody(req);
+        const { project, store } = addCompatProject(String(body.path || ""));
+        sendJson(res, 200, { ok: true, project, ...store });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const delProjMatch = req.method === "DELETE" && pathname.match(/^\/api\/projects\/([^/]+)$/);
+    if (delProjMatch) {
+      const delId = decodeURIComponent(delProjMatch[1]);
+      const prevStore = loadCompatStore();
+      for (const c of prevStore.conversations) {
+        if (c.projectId === delId) {
+          agyManager.invalidateConversation(c.id);
+          completedConvs.delete(c.id);
+          deleteConversationCheckpoints(c.id);
+          sessions.delete(c.id);
+          if (activeConversationId === c.id) {
+            activeConversationId = null;
+            activeCwd = null;
+          }
+        }
+      }
+      const store = removeCompatProject(delId);
+      broadcastStatus();
+      sendJson(res, 200, { ok: true, ...store });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/scope/select") {
+      try {
+        const body = await readJsonBody(req);
+        const { scopePath, cwd, isFile } = resolveScope(
+          (body.projectId as string) || null,
+          (body.scopePath as string) || null
+        );
+        const store = loadCompatStore();
+        activeCwd = cwd;
+        activeConversationId = null;
+        broadcastStatus();
+        sendJson(res, 200, {
+          ok: true,
+          projectId: body.projectId || null,
+          scopePath,
+          cwd,
+          isFile,
+          ...store,
+        });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/conversations") {
+      try {
+        const body = await readJsonBody(req);
+        const { conversation, store } = createConversation({
+          projectId: (body.projectId as string) || null,
+          scopePath: (body.scopePath as string) || null,
+          title: body.title as string | undefined,
+        });
+        const session = openCompatSession(conversation);
+        sendJson(res, 200, { ok: true, conversation, ...store, ...session });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const ackConvMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/ack$/);
+    if (ackConvMatch) {
+      const convId = decodeURIComponent(ackConvMatch[1]);
+      if (completedConvs.delete(convId)) broadcastStatus();
+      sendJson(res, 200, { ok: true, completedConvs: Array.from(completedConvs) });
+      return;
+    }
+
+    const openConvMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/open$/);
+    if (openConvMatch) {
+      try {
+        const convId = decodeURIComponent(openConvMatch[1]);
+        const store = loadCompatStore();
+        const conv = store.conversations.find((c) => c.id === convId);
+        if (!conv) return sendJson(res, 404, { error: "대화를 찾을 수 없습니다." });
+        if (!fs.existsSync(conv.cwd)) {
+          return sendJson(res, 400, { error: `작업 경로가 존재하지 않습니다: ${conv.cwd}` });
+        }
+        const session = openCompatSession(conv);
+        sendJson(res, 200, { ok: true, conversation: conv, ...session });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const renameConvMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/rename$/);
+    if (renameConvMatch) {
+      try {
+        const convId = decodeURIComponent(renameConvMatch[1]);
+        const body = await readJsonBody(req);
+        const { conversation, store } = renameConversation(convId, String(body.title || ""));
+        broadcast("workspace", store);
+        sendJson(res, 200, { ok: true, conversation, ...store });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const moveConvMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/move$/);
+    if (moveConvMatch) {
+      try {
+        const convId = decodeURIComponent(moveConvMatch[1]);
+        const body = await readJsonBody(req);
+        const { conversation, store, cwdChanged } = moveConversation(convId, {
+          projectId: (body.projectId as string) || null,
+          scopePath: (body.scopePath as string) || null,
+        });
+        if (cwdChanged) {
+          agyManager.invalidateConversation(convId);
+        }
+        let session = null;
+        if (activeConversationId === convId) {
+          activeCwd = conversation.cwd;
+          session = openCompatSession(conversation);
+        }
+        broadcast("workspace", store);
+        sendJson(res, 200, {
+          ok: true,
+          conversation,
+          cwdChanged,
+          ...store,
+          ...(session || {}),
+        });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/conversations/reorder") {
+      try {
+        const body = await readJsonBody(req);
+        const store = reorderScopeConversations({
+          projectId: (body.projectId as string) || null,
+          scopePath: (body.scopePath as string) || null,
+          orderedIds: Array.isArray(body.orderedIds) ? (body.orderedIds as string[]) : [],
+        });
+        broadcast("workspace", store);
+        sendJson(res, 200, { ok: true, ...store });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const rollbackPreviewMatch =
+      req.method === "GET" && pathname.match(/^\/api\/conversations\/([^/]+)\/rollback-preview$/);
+    if (rollbackPreviewMatch) {
+      try {
+        const convId = decodeURIComponent(rollbackPreviewMatch[1]);
+        const fromTurn = Math.max(0, Number(url.searchParams.get("fromTurn") || 0));
+        const preview = getRollbackPreview(convId, fromTurn);
+        sendJson(res, 200, { ok: true, ...preview });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const mutateTurnMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/turns\/mutate$/);
+    if (mutateTurnMatch) {
+      try {
+        const convId = decodeURIComponent(mutateTurnMatch[1]);
+        const body = await readJsonBody(req);
+        const action = body.action === "edit" ? "edit" : "delete";
+        const turnIndex = Number(body.turnIndex);
+        const rollbackFiles = Boolean(body.rollbackFiles);
+        const newMessage = String(body.newMessage || "").trim();
+
+        if (!Number.isInteger(turnIndex) || turnIndex < 0) {
+          return sendJson(res, 400, { error: "유효한 대화 위치(turnIndex)가 아닙니다." });
+        }
+        if (action === "edit" && !newMessage) {
+          return sendJson(res, 400, { error: "수정할 메시지를 입력하세요." });
+        }
+
+        const conv = getConvMeta(convId);
+        if (!conv) return sendJson(res, 404, { error: "대화를 찾을 수 없습니다." });
+
+        // Reset warm `agy` process so edited/truncated turn starts cleanly without stale context
+        agyManager.invalidateConversation(convId);
+
+        const prevSess = sessions.get(convId);
+        if (prevSess) {
+          prevSess.abortToken += 1;
+          if (prevSess.activeTurnTracker) {
+            finalizeTurnTracker(prevSess.activeTurnTracker);
+            prevSess.activeTurnTracker = null;
+          }
+          prevSess.isStreaming = false;
+          prevSess.activity = null;
+        }
+        completedConvs.delete(convId);
+
+        let rollbackResult = {
+          restoredFiles: [] as string[],
+          deletedFiles: [] as string[],
+          skippedFiles: [] as string[],
+        };
+        if (rollbackFiles) {
+          rollbackResult = rollbackFromTurn(convId, turnIndex);
+        } else {
+          pruneCheckpointsFromTurn(convId, turnIndex);
+        }
+
+        const trunc = truncateSessionBeforeUserTurn(convId, turnIndex);
+        const session = openCompatSession(conv);
+
+        let editedDispatched = false;
+        if (action === "edit") {
+          const freshSess = sessions.get(convId);
+          if (freshSess) {
+            void dispatchInAppAgyPrompt(
+              freshSess,
+              newMessage,
+              (trunc.originalAttachments as AttachmentItem[]) || []
+            );
+            editedDispatched = true;
+          }
+        }
+
+        const updatedStore = loadCompatStore();
+        broadcast("workspace", updatedStore);
+        sendJson(res, 200, {
+          ok: true,
+          action,
+          rollbackFiles,
+          rollbackResult,
+          editedDispatched,
+          editedMessage: action === "edit" ? newMessage : "",
+          editedAttachments: action === "edit" ? trunc.originalAttachments || [] : [],
+          conversation: conv,
+          ...updatedStore,
+          ...session,
+          state: {
+            ...session.state,
+            isStreaming: editedDispatched,
+          },
+        });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const delConvMatch =
+      req.method === "DELETE" && pathname.match(/^\/api\/conversations\/([^/]+)$/);
+    if (delConvMatch) {
+      const convId = decodeURIComponent(delConvMatch[1]);
+      agyManager.invalidateConversation(convId);
+      completedConvs.delete(convId);
+      deleteConversationCheckpoints(convId);
+      sessions.delete(convId);
+      if (activeConversationId === convId) {
+        activeConversationId = null;
+        activeCwd = null;
+      }
+      const store = deleteConversation(convId);
+      broadcastStatus();
+      sendJson(res, 200, { ok: true, ...store });
+      return;
+    }
+
+    // --- Explorer Tree & File Viewer ---
+    if (req.method === "GET" && pathname === "/api/files/tree") {
+      try {
+        const root = url.searchParams.get("root") || activeCwd;
+        const dir = url.searchParams.get("dir") || "";
+        if (!root || !fs.existsSync(root)) {
+          return sendJson(res, 400, { error: "프로젝트 경로가 선택되지 않았습니다." });
+        }
+        const safeRoot = assertAllowedRoot(root);
+        const items = listProjectDirCompat(safeRoot, dir);
+        sendJson(res, 200, { root: safeRoot, dir, items });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/files/index") {
+      try {
+        const root = url.searchParams.get("root") || activeCwd;
+        if (!root || !fs.existsSync(root)) {
+          return sendJson(res, 200, { root: null, files: [], truncated: false });
+        }
+        const safeRoot = assertAllowedRoot(root);
+        const result = indexProjectFilesCompat(safeRoot);
+        sendJson(res, 200, result);
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/files/resolve-batch") {
+      try {
+        const body = await readJsonBody(req);
+        const resolved = resolveCandidatePaths(
+          {
+            projectRoot: (body.projectRoot as string) || null,
+            cwd: (body.cwd as string) || activeCwd || null,
+          },
+          Array.isArray(body.candidates) ? (body.candidates as string[]) : []
+        );
+        sendJson(res, 200, { ok: true, resolved });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/files/read") {
+      try {
+        const root = url.searchParams.get("root") || activeCwd;
+        const filePath = url.searchParams.get("path") || "";
+        if (!root || !filePath) {
+          return sendJson(res, 400, { error: "root와 path 파라미터가 필요합니다." });
+        }
+        const safeRoot = assertAllowedRoot(root);
+        const data = readProjectFileCompat(safeRoot, filePath);
+        sendJson(res, 200, data);
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/files/write") {
+      try {
+        const body = await readJsonBody(req);
+        const root = (body.root as string) || activeCwd;
+        const filePath = (body.path as string) || "";
+        if (!root || !filePath) {
+          return sendJson(res, 400, { error: "root와 path가 필요합니다." });
+        }
+        const safeRoot = assertAllowedRoot(root);
+        const result = writeProjectFileCompat(safeRoot, filePath, String(body.content ?? ""));
+        sendJson(res, 200, result);
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/files/raw") {
+      try {
+        const root = url.searchParams.get("root") || activeCwd;
+        const filePath = url.searchParams.get("path") || "";
+        if (!root || !filePath) {
+          return sendJson(res, 400, { error: "root와 path 파라미터가 필요합니다." });
+        }
+        const safeRoot = assertAllowedRoot(root);
+        const info = resolveProjectFileCompat(safeRoot, filePath);
+        const mime = MIME_MAP[info.ext] || "application/octet-stream";
+        res.writeHead(200, {
+          "Content-Type": mime,
+          "Content-Length": info.size,
+          "Content-Disposition": "inline",
+          "Cache-Control": "no-store",
+        });
+        fs.createReadStream(info.fullPath).pipe(res);
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    // --- File Attachments ---
+    if (req.method === "POST" && pathname === "/api/attachments/from-path") {
+      try {
+        const body = await readJsonBody(req);
+        const convId = (body.conversationId as string) || activeConversationId || null;
+        const projectRoot = (body.projectRoot as string) || getConvProjectRoot(convId) || null;
+        const sess = convId ? sessions.get(convId) : null;
+        const cwd = sess?.cwd || activeCwd || null;
+        const pathsList = Array.isArray(body.paths)
+          ? (body.paths as string[])
+          : body.path
+            ? [String(body.path)]
+            : [];
+        if (pathsList.length === 0) {
+          return sendJson(res, 400, { error: "첨부할 파일 경로가 없습니다." });
+        }
+        const items = pathsList.map((p) =>
+          registerLocalAttachment({ sourcePath: p, conversationId: convId, projectRoot, cwd })
+        );
+        sendJson(res, 200, { ok: true, attachments: items });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/attachments/upload") {
+      try {
+        const convId = url.searchParams.get("conversationId") || activeConversationId || null;
+        const fileName = url.searchParams.get("name") || "attachment.bin";
+        const projectRoot = url.searchParams.get("projectRoot") || getConvProjectRoot(convId) || null;
+        const sess = convId ? sessions.get(convId) : null;
+        const cwd = sess?.cwd || activeCwd || null;
+        const buffer = await readRawBuffer(req);
+        const item = saveUploadedAttachment({
+          buffer,
+          fileName,
+          conversationId: convId,
+          projectRoot,
+          cwd,
+        });
+        sendJson(res, 200, { ok: true, attachment: item });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    // --- Session & Prompt Controls ---
+    if (req.method === "POST" && pathname === "/api/session/start") {
+      try {
+        const body = await readJsonBody(req);
+        const cwd = body.cwd ? path.resolve(String(body.cwd)) : "";
+        if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
+          return sendJson(res, 400, { error: "유효한 프로젝트 디렉터리 경로를 입력하세요." });
+        }
+        if (isUnsafeRootOrHome(cwd) && !body.allowHome) {
+          return sendJson(res, 400, { error: "루트/홈 디렉터리에서는 실행이 차단됩니다." });
+        }
+        activeCwd = cwd;
+        sendJson(res, 200, { ok: true, cwd, models: DEFAULT_UI_MODELS });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/session/prompt") {
+      try {
+        const body = await readJsonBody(req);
+        const targetId = (body.conversationId as string) || activeConversationId;
+        const sess = targetId ? sessions.get(targetId) : null;
+        if (!sess) {
+          return sendJson(res, 400, { error: "먼저 좌측에서 폴더나 대화를 선택하세요." });
+        }
+        const message = String(body.message || "").trim();
+        const attachments = Array.isArray(body.attachments)
+          ? (body.attachments as AttachmentItem[])
+          : [];
+        if (!message && attachments.length === 0) {
+          return sendJson(res, 400, { error: "메시지나 첨부 파일을 입력하세요." });
+        }
+
+        const mode = (body.mode as string) || (sess.isStreaming ? "queue" : "prompt");
+        if (sess.isStreaming && mode === "queue") {
+          const item: QueuedPromptItem = {
+            id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            message,
+            attachments,
+            createdAt: Date.now(),
+          };
+          sess.queue.push(item);
+          broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+          return sendJson(res, 200, { ok: true, queued: true, item, queue: sess.queue });
+        }
+
+        // Dispatch asynchronously (just like yesterday's RPC client) so HTTP returns 200 immediately while SSE streams live!
+        void dispatchInAppAgyPrompt(sess, message, attachments);
+        sendJson(res, 200, { ok: true, queued: false });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const sendQueuedMatch =
+      req.method === "POST" && pathname.match(/^\/api\/session\/queue\/([^/]+)\/send$/);
+    if (sendQueuedMatch) {
+      try {
+        const itemId = decodeURIComponent(sendQueuedMatch[1]);
+        const body = await readJsonBody(req);
+        const targetId = (body.conversationId as string) || activeConversationId;
+        const sess = targetId ? sessions.get(targetId) : null;
+        if (!sess) return sendJson(res, 400, { error: "실행 중인 세션이 없습니다." });
+        const idx = sess.queue.findIndex((q) => q.id === itemId);
+        if (idx === -1) return sendJson(res, 404, { error: "큐 항목을 찾을 수 없습니다." });
+        const [item] = sess.queue.splice(idx, 1);
+        broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+        broadcast("queue_dispatched", {
+          conversationId: sess.conversationId,
+          item,
+          mode: "prompt",
+        });
+        void dispatchInAppAgyPrompt(sess, item.message, item.attachments || []);
+        sendJson(res, 200, { ok: true, item, queue: sess.queue });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const editQueuedMatch =
+      req.method === "PATCH" && pathname.match(/^\/api\/session\/queue\/([^/]+)$/);
+    if (editQueuedMatch) {
+      try {
+        const itemId = decodeURIComponent(editQueuedMatch[1]);
+        const body = await readJsonBody(req);
+        const targetId = (body.conversationId as string) || activeConversationId;
+        const sess = targetId ? sessions.get(targetId) : null;
+        if (!sess) return sendJson(res, 404, { error: "세션을 찾을 수 없습니다." });
+        const item = sess.queue.find((q) => q.id === itemId);
+        if (!item) return sendJson(res, 404, { error: "큐 항목을 찾을 수 없습니다." });
+        const nextMsg = String(body.message ?? "").trim();
+        if (!nextMsg && (!item.attachments || item.attachments.length === 0)) {
+          return sendJson(res, 400, { error: "메시지를 입력하세요." });
+        }
+        item.message = nextMsg;
+        broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+        sendJson(res, 200, { ok: true, item, queue: sess.queue });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const delQueuedMatch =
+      req.method === "DELETE" && pathname.match(/^\/api\/session\/queue\/([^/]+)$/);
+    if (delQueuedMatch) {
+      const itemId = decodeURIComponent(delQueuedMatch[1]);
+      const targetId = url.searchParams.get("conversationId") || activeConversationId;
+      const sess = targetId ? sessions.get(targetId) : null;
+      if (!sess) return sendJson(res, 404, { error: "세션을 찾을 수 없습니다." });
+      sess.queue = sess.queue.filter((q) => q.id !== itemId);
+      broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+      sendJson(res, 200, { ok: true, queue: sess.queue });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/session/model") {
+      try {
+        const body = await readJsonBody(req);
+        const targetId = (body.conversationId as string) || activeConversationId;
+        const sess = targetId ? sessions.get(targetId) : null;
+        if (!sess) return sendJson(res, 400, { error: "세션이 없습니다." });
+        const modelId = normalizeStoredModelId(String(body.modelId || ""));
+        if (sess.uiModelId !== modelId) {
+          sess.uiModelId = modelId;
+          agyManager.invalidateConversation(sess.conversationId);
+          touchConversation(sess.conversationId, { modelStrategy: modelId });
+        }
+        sendJson(res, 200, { ok: true });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/session/thinking") {
+      try {
+        const body = await readJsonBody(req);
+        const targetId = (body.conversationId as string) || activeConversationId;
+        const sess = targetId ? sessions.get(targetId) : null;
+        if (!sess) return sendJson(res, 400, { error: "세션이 없습니다." });
+        const rawLvl = String(body.level || "low");
+        const lvl: "off" | "low" | "medium" | "high" =
+          rawLvl === "off"
+            ? "off"
+            : rawLvl === "high"
+              ? "high"
+              : rawLvl === "medium"
+                ? "medium"
+                : "low";
+        if (sess.thinkingLevel !== lvl) {
+          sess.thinkingLevel = lvl;
+          agyManager.invalidateConversation(sess.conversationId);
+          touchConversation(sess.conversationId, { verifyPolicy: lvl });
+        }
+        sendJson(res, 200, { ok: true });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/session/abort") {
+      const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
+      const targetId = (body.conversationId as string) || activeConversationId;
+      const sess = targetId ? sessions.get(targetId) : null;
+      if (sess) {
+        sess.abortToken += 1;
+        agyManager.invalidateConversation(sess.conversationId);
+        sess.isStreaming = false;
+        sess.activity = null;
+        broadcastActivity(sess);
+        broadcastStatus();
+        broadcast("rpc", {
+          conversationId: sess.conversationId,
+          event: { type: "agent_settled", aborted: true },
+        });
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/session/stop") {
+      const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
+      const targetId = (body.conversationId as string) || activeConversationId;
+      if (targetId) {
+        agyManager.invalidateConversation(targetId);
+        sessions.delete(targetId);
+        if (activeConversationId === targetId) {
+          activeCwd = null;
+          activeConversationId = null;
+        }
+      }
+      broadcastStatus();
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // --- Interactive PTY Endpoints (for Right Viewer Terminal Tab) ---
+    if (req.method === "POST" && pathname === "/api/pty/create") {
+      try {
+        const body = await readJsonBody(req);
+        const requestedCwd = (body.cwd as string) || activeCwd || getPaths().home;
+        const info = await ptyManager.createSession({
+          cwd: requestedCwd,
+          cols: Number(body.cols) || 96,
+          rows: Number(body.rows) || 28,
+        });
+        sendJson(res, 200, info);
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/pty/write") {
+      const body = await readJsonBody(req);
+      const ok = ptyManager.write(String(body.ptyId || ""), String(body.data || ""));
+      sendJson(res, 200, { ok });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/pty/resize") {
+      const body = await readJsonBody(req);
+      const ok = ptyManager.resize(
+        String(body.ptyId || ""),
+        Number(body.cols) || 80,
+        Number(body.rows) || 24
+      );
+      sendJson(res, 200, { ok });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/pty/close") {
+      const body = await readJsonBody(req);
+      const ok = ptyManager.close(String(body.ptyId || ""));
+      sendJson(res, 200, { ok });
+      return;
+    }
+
+    // --- Doctor, Setup, Quota & Ollama ---
+    if (req.method === "GET" && pathname === "/api/doctor") {
+      try {
+        const settings = getEffectiveSettings(activeCwd);
+        const force = url.searchParams.get("handshake") === "1";
+        const quotaSnapshot = await quotaService.getQuotaSnapshot(force);
+        const report = await runDoctorDiagnostics({
+          quotaSnapshot,
+          ollamaBaseUrl: settings.ollamaBaseUrl,
+          neuralMergeModel: settings.neuralMergeModel,
+        });
+        sendJson(res, 200, { ...report, quota: quotaSnapshot });
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/setup") {
+      try {
+        const body = await readJsonBody(req);
+        const central = body.centralSerena !== false;
+        updateCompatSettings({ centralSerena: central }, activeCwd);
+        const result = runEnvironmentSetup({ centralSerena: central });
+        sendJson(res, 200, result);
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/settings") {
+      try {
+        const body = await readJsonBody(req);
+        const nextStore = updateCompatSettings(body as Record<string, unknown>, activeCwd);
+        sendJson(res, 200, {
+          ok: true,
+          settings: getEffectiveSettings(activeCwd),
+          store: nextStore,
+        });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/settings") {
+      sendJson(res, 200, {
+        settings: getEffectiveSettings(activeCwd),
+        recommendedVerifyCommand: detectRecommendedVerifyCommand(activeCwd),
+      });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ollama/pull") {
+      try {
+        const body = await readJsonBody(req);
+        const model = String(body.model || "Osmosis/Osmosis-Apply-1.7B");
+        const settings = getEffectiveSettings(activeCwd);
+        const result = await pullOllamaModelWithProgress(
+          model,
+          settings.ollamaBaseUrl,
+          (progress) => broadcast("ollama_pull", progress)
+        );
+        sendJson(res, 200, result);
+      } catch (e) {
+        sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/paths") {
+      sendJson(res, 200, getPaths());
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/usage") {
+      sendJson(res, 200, computeUsageSummary());
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/quota") {
+      const force = url.searchParams.get("refresh") === "1";
+      const quota = await quotaService.getQuotaSnapshot(force);
+      sendJson(res, 200, quota);
+      return;
+    }
+
+    // Official `agy` Google AI Pro Authentication & Live Quota Status (ZERO token scraping, ZERO Web Gemini!)
+    if (req.method === "GET" && pathname === "/api/auth/status") {
+      const force = url.searchParams.get("refresh") === "1";
+      const quota = await quotaService.getQuotaSnapshot(force);
+      sendJson(res, 200, {
+        loggedIn: quota.loggedIn,
+        provider: "antigravity-pro",
+        email: quota.accountEmail || (quota.loggedIn ? "Google Account" : null),
+        planName: quota.planName,
+        name: quota.planName,
+        quota,
+      });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/auth/login") {
+      const started = quotaService.triggerOfficialLogin(() => {
+        broadcast("auth-done", { ok: true });
+      });
+      if (!started.ok) {
+        sendJson(res, 500, { error: started.error });
+        return;
+      }
+      sendJson(res, 200, { ok: true, provider: "antigravity-pro" });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/auth/logout") {
+      const out = quotaService.triggerOfficialLogout();
+      broadcast("auth-done", { ok: true });
+      sendJson(res, 200, out);
+      return;
+    }
+
+    sendJson(res, 404, { error: "Not found" });
+  });
+
+  const shutdown = async (): Promise<void> => {
+    agyManager.shutdownAll();
+    ptyManager.shutdownAll();
+    serenaPool.shutdownAll();
+    for (const c of sseClients) {
+      try {
+        c.end();
+      } catch {
+        // ignore
+      }
+    }
+    sseClients.clear();
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  };
+
+  return new Promise((resolve) => {
+    server.listen(opts.port ?? 0, "127.0.0.1", () => {
+      const addr = server.address();
+      const actualPort = typeof addr === "object" && addr ? addr.port : opts.port ?? 3742;
+      resolve({
+        server,
+        port: actualPort,
+        url: `http://127.0.0.1:${actualPort}`,
+        shutdown,
+      });
+    });
+  });
+}

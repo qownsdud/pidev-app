@@ -1,24 +1,11 @@
-#!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { getPaths, isUnsafeRootOrHome } from "./paths.mjs";
+import { enrichProcessPath, findExecutable, getPaths, isUnsafeRootOrHome } from "../electron/shared/paths.ts";
 
-function findSerenaBin(paths) {
-  const exe = process.platform === "win32" ? "serena.exe" : "serena";
-  const candidates = [
-    path.join(paths.localBin, exe),
-    path.join(paths.home, ".local", "bin", exe),
-    exe,
-  ];
-  for (const c of candidates) {
-    if (c === exe || fs.existsSync(c)) return c;
-  }
-  return exe;
-}
-
+enrichProcessPath();
 const paths = getPaths();
-const serenaBin = findSerenaBin(paths);
+const serenaBin = findExecutable("serena") || (process.platform === "win32" ? "serena.exe" : "serena");
 const cwd = process.cwd();
 
 const projectArgs = isUnsafeRootOrHome(cwd)
@@ -55,7 +42,7 @@ child.on("error", (err) => {
   process.exit(1);
 });
 
-for (const sig of ["SIGINT", "SIGTERM"]) {
+for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
     if (!child.killed) child.kill(sig);
   });

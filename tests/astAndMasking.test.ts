@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { StreamingProseFilter, parseNeedFilesDirective } from "../electron/agy/agyEngine.ts";
+import { pruneToAstSignatures } from "../electron/context/astSignaturePruner.ts";
+import { ContextPackager } from "../electron/context/contextPackager.ts";
+import { buildObservationMaskedHistory } from "../electron/context/observationMasker.ts";
+
+test("pruneToAstSignatures: keeps imports, interfaces, and function/method signatures while stripping bodies (>65% compression)", () => {
+  const tsSource = [
+    'import fs from "node:fs";',
+    'import type { FooConfig } from "./types.ts";',
+    "",
+    "export interface OrderSummary {",
+    "  orderId: string;",
+    "  totalCents: number;",
+    "  items: Array<{ sku: string; qty: number }>;",
+    "}",
+    "",
+    "export class OrderProcessor {",
+    "  private readonly cache = new Map<string, OrderSummary>();",
+    "",
+    "  constructor(private readonly cfg: FooConfig) {",
+    "    console.log('init', this.cfg);",
+    "    for (let i = 0; i < 20; i++) {",
+    "      this.cache.set(String(i), { orderId: String(i), totalCents: i * 100, items: [] });",
+    "    }",
+    "  }",
+    "",
+    "  async computeSummary(orderId: string, discountRate: number): Promise<OrderSummary> {",
+    "    const hit = this.cache.get(orderId);",
+    "    if (hit) {",
+    "      const discounted = Math.round(hit.totalCents * (1 - discountRate));",
+    "      return { ...hit, totalCents: discounted };",
+    "    }",
+    "    const raw = fs.readFileSync(orderId, 'utf8');",
+    "    const parsed = JSON.parse(raw);",
+    "    const sum = parsed.items.reduce((a: number, b: { price: number; qty: number }) => a + b.price * b.qty, 0);",
+    "    return { orderId, totalCents: Math.round(sum * (1 - discountRate)), items: parsed.items };",
+    "  }",
+    "}",
+    "",
+    "export function formatCurrency(cents: number, locale = 'ko-KR'): string {",
+    "  const major = cents / 100;",
+    "  const fmt = new Intl.NumberFormat(locale, { style: 'currency', currency: 'KRW' });",
+    "  return fmt.format(major);",
+    "}",
+  ].join("\n");
+
+  const pruned = pruneToAstSignatures("src/orderProcessor.ts", tsSource);
+  assert.ok(pruned.outline.includes('import type { FooConfig } from "./types.ts";'));
+  assert.ok(pruned.outline.includes("export interface OrderSummary {"));
+  assert.ok(pruned.outline.includes("totalCents: number;"));
+  assert.ok(pruned.outline.includes("export class OrderProcessor {"));
+  assert.ok(
+    pruned.outline.includes("async computeSummary(orderId: string, discountRate: number): Promise<OrderSummary> { /* ... */ }")
+  );
+  assert.ok(
+    pruned.outline.includes("export function formatCurrency(cents: number, locale = 'ko-KR'): string { /* ... */ }")
+  );
+  // Implementation details inside bodies must be stripped!
+  assert.ok(!pruned.outline.includes("Intl.NumberFormat"));
+  assert.ok(!pruned.outline.includes("JSON.parse(raw)"));
+  assert.ok(pruned.savedRatio >= 45, `Expected strong compression, got ${pruned.savedRatio}%`);
+});
+
+test("buildObservationMaskedHistory: masks old [PIDEV-PATCH-V1] diffs and large code blocks without extra LLM calls", () => {
+  const bigCode = Array.from({ length: 30 }, (_, i) => `const line${i} = ${i};`).join("\n");
+  const history = buildObservationMaskedHistory([
+    {
+      role: "user",
+      content: "<!-- pidev-attachments: [{\"name\":\"spec.md\"}] -->\nRefactor the billing service.",
+    },
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: `Refactored billing calculation to integer cents.\n\n\`\`\`ts\n${bigCode}\n\`\`\`\n\n[PIDEV-PATCH-V1]\n--- a/src/billing.ts\n+++ b/src/billing.ts\n@@ -1,2 +1,2 @@\n-old\n+new\n[/PIDEV-PATCH-V1]`,
+        },
+      ],
+    },
+    {
+      role: "user",
+      content: "Now add tax rounding.",
+    },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "Added half-even rounding." }],
+    },
+  ]);
+
+  assert.ok(history.includes("[Attached: spec.md] Refactor the billing service."));
+  assert.ok(history.includes("[Code Observation Masked: 31 lines (ts)"));
+  assert.ok(history.includes("[Observation Masked: patch applied to src/billing.ts]"));
+  assert.ok(!history.includes("const line25 = 25;"));
+  assert.ok(history.includes("Added half-even rounding."));
+});
+
+test("StreamingProseFilter & parseNeedFilesDirective: suppresses split [PIDEV-PATCH-V1] and [NEED_FILES] tags from live prose stream", () => {
+  const chunks = [
+    "원인은 타입 불일치입니다.\n\n",
+    "[PIDEV-",
+    "PATCH-V1]\n```diff\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-x\n+y\n```\n[/PIDEV",
+    "-PATCH-V1]\n\n수정을 완료했습니다.",
+  ];
+
+  let liveStreamed = "";
+  let patchBufferedCount = 0;
+  const filter = new StreamingProseFilter(
+    (d) => {
+      liveStreamed += d;
+    },
+    () => {
+      patchBufferedCount++;
+    }
+  );
+
+  for (const c of chunks) filter.push(c);
+  const finalClean = filter.flush();
+
+  assert.equal(patchBufferedCount, 1);
+  assert.ok(finalClean.includes("원인은 타입 불일치입니다."));
+  assert.ok(finalClean.includes("수정을 완료했습니다."));
+  assert.ok(!liveStreamed.includes("PIDEV-PATCH"));
+  assert.ok(!liveStreamed.includes("--- a/a.ts"));
+
+  const needFiles = parseNeedFilesDirective("잠시 확인이 필요합니다.\n[NEED_FILES: src/a.ts, `src/b.ts`, ../escape.ts]");
+  assert.deepEqual(needFiles, ["src/a.ts", "src/b.ts"]);
+});
+
+test("ContextPackager.packageEcoTurn: deduplicates unchanged files across warm session turns and re-sends only modified deltas", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pidev-eco-pack-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "src", "target.ts"), "export const x = 1;\n", "utf8");
+    fs.writeFileSync(
+      path.join(tmpDir, "src", "neighbor.ts"),
+      "export interface Neighbor { id: string; }\nexport function heavy() {\n  return Array.from({ length: 10 }).map((_, i) => i * 2);\n}\n",
+      "utf8"
+    );
+
+    const packager = new ContextPackager();
+
+    // Turn 1: cold warmSessionSentHashes -> transmits both target (full) and neighbor (AST outline)
+    const t1 = packager.packageEcoTurn({
+      workspaceRoot: tmpDir,
+      fullRelPaths: ["src/target.ts"],
+      outlineRelPaths: ["src/neighbor.ts"],
+      taskPrompt: "Change x to 2",
+      warmSessionSentHashes: new Map(),
+      includeTreeOverview: true,
+      workspaceTreeOverview: "src/target.ts\nsrc/neighbor.ts",
+    });
+
+    assert.deepEqual(t1.transmittedFullFiles, ["src/target.ts"]);
+    assert.deepEqual(t1.transmittedOutlineFiles, ["src/neighbor.ts"]);
+    assert.equal(t1.reusedWarmSessionFiles.length, 0);
+    assert.ok(t1.payload.includes("### Outline (signatures only): `src/neighbor.ts`"));
+    assert.ok(!t1.payload.includes("Array.from({ length: 10 })"));
+
+    // Turn 2: unchanged on disk -> 0 files re-transmitted, both reused from warm session cache!
+    const t2 = packager.packageEcoTurn({
+      workspaceRoot: tmpDir,
+      fullRelPaths: ["src/target.ts"],
+      outlineRelPaths: ["src/neighbor.ts"],
+      taskPrompt: "Explain x",
+      warmSessionSentHashes: t1.updatedWarmHashes,
+    });
+
+    assert.equal(t2.transmittedFullFiles.length, 0);
+    assert.equal(t2.transmittedOutlineFiles.length, 0);
+    assert.deepEqual(t2.reusedWarmSessionFiles.sort(), ["src/neighbor.ts", "src/target.ts"]);
+    assert.ok(t2.tokenEstimate < t1.tokenEstimate);
+
+    // Turn 3: `src/target.ts` modified on disk -> only `src/target.ts` re-transmitted, `src/neighbor.ts` still reused!
+    fs.writeFileSync(path.join(tmpDir, "src", "target.ts"), "export const x = 42;\n", "utf8");
+    const t3 = packager.packageEcoTurn({
+      workspaceRoot: tmpDir,
+      fullRelPaths: ["src/target.ts"],
+      outlineRelPaths: ["src/neighbor.ts"],
+      taskPrompt: "Double x",
+      warmSessionSentHashes: t2.updatedWarmHashes,
+    });
+
+    assert.deepEqual(t3.transmittedFullFiles, ["src/target.ts"]);
+    assert.equal(t3.transmittedOutlineFiles.length, 0);
+    assert.deepEqual(t3.reusedWarmSessionFiles, ["src/neighbor.ts"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

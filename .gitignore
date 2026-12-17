@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-electron/
+public/bundle/
 *.log
 .DS_Store
 Thumbs.db

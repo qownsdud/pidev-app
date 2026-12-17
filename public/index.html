@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>pidev</title>
+  <link rel="stylesheet" href="/bundle/xterm.css" />
   <style>
     /* Self-hosted cross-platform fonts (Ubuntu / Windows / macOS — 100% identical offline rendering) */
     @font-face {
@@ -640,6 +641,23 @@
       cursor: pointer; outline: none; transition: background 0.12s, border-color 0.12s;
     }
     .sel:hover:not(:disabled) { border-color: var(--accent); background: #fff; }
+    .quota-pill {
+      height: 28px; display: inline-flex; align-items: center; gap: 6px;
+      padding: 0 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--muted);
+      font-family: var(--sans); font-size: 11px; line-height: 1; white-space: nowrap;
+      cursor: pointer; transition: border-color 0.12s, background 0.12s, color 0.12s;
+    }
+    .quota-pill:hover { border-color: var(--accent); background: #fff; color: var(--text-strong); }
+    .quota-pill .q-dot {
+      width: 6px; height: 6px; border-radius: 50%; background: var(--subtle); flex-shrink: 0;
+    }
+    .quota-pill .q-dot.ok { background: var(--ok); }
+    .quota-pill .q-dot.warn { background: #d97706; }
+    .quota-pill .q-dot.err { background: var(--err); }
+    .quota-pill .q-plan { font-weight: 600; color: var(--text-strong); }
+    .quota-pill .q-sep { color: var(--subtle); }
+    .quota-pill .q-rem { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
     .send-btn {
       height: 28px; padding: 0 14px; border-radius: 8px; border: 1px solid transparent;
       background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #fff;
@@ -1306,10 +1324,16 @@
               </select>
               <select class="sel" id="thinkingSelect" title="Thinking 수준" disabled>
                 <option value="off">thinking: off</option>
-                <option value="low">thinking: low</option>
-                <option value="medium" selected>thinking: medium</option>
+                <option value="low" selected>thinking: low</option>
+                <option value="medium">thinking: medium</option>
                 <option value="high">thinking: high</option>
               </select>
+              <button type="button" class="quota-pill" id="composerQuotaBadge" title="클릭하여 사용 중인 요금제 및 토큰 잔량 새로고침">
+                <span class="q-dot" id="composerQuotaDot"></span>
+                <span class="q-plan" id="composerQuotaPlan">요금제 확인 중</span>
+                <span class="q-sep">·</span>
+                <span class="q-rem" id="composerQuotaRem">잔량 --</span>
+              </button>
             </div>
             <div class="composer-right">
               <button type="button" class="composer-expand-btn" id="btnExpandInput" title="입력창 크게 펼치기 / 접기 (Esc로 접기)" disabled>⤢</button>
@@ -1356,22 +1380,45 @@
         <button class="icon-btn" id="btnCloseSettings">×</button>
       </div>
 
-      <div style="display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap;">
+      <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
         <button class="cli-btn" id="btnDocQuick">doctor</button>
-        <button class="cli-btn" id="btnDocHs">doctor --handshake</button>
-        <button class="cli-btn primary" id="btnModalLogin">google login</button>
-        <button class="cli-btn" id="btnModalLogout">google logout</button>
+        <button class="cli-btn primary" id="btnModalRefreshQuota">쿼터 새로고침</button>
+        <button class="cli-btn" id="btnModalAgyLogin">google login</button>
+        <button class="cli-btn" id="btnModalOpenPty">terminal (agy)</button>
       </div>
+
+      <div style="padding:9px 11px; border-radius:10px; border:1px solid var(--border); background:var(--bg); margin-bottom:12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
+          <strong style="font-size:11.5px; color:var(--text-strong);">Antigravity Pro 쿼터 & 초절감 엔진 (Eco 1-Shot / Deep Agent)</strong>
+        </div>
+        <div id="modalQuotaText" class="check-detail" style="font-family:var(--mono); word-break:break-all;">쿼터 확인 중...</div>
+      </div>
+
       <div id="modalDoctorList" style="margin-bottom:14px;"></div>
 
       <div style="border-top:1px solid var(--border); padding-top:12px; margin-bottom:12px;">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px;">
           <span style="font-size:12.5px; font-weight:600; color:var(--text-strong);">글씨체</span>
           <select class="sel" id="fontStyleSelect" style="min-width:140px;">
             <option value="paper">클래식</option>
             <option value="modern">모던</option>
           </select>
         </div>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <input type="text" class="modal-input" id="inpModalVerifyCmd" style="height:30px; font-size:12px;" placeholder="자동 검증 명령 (비워두면 프로젝트 기반 자동 추천)" />
+          <button type="button" class="cli-btn" id="btnSaveVerifyCmd" style="height:30px; flex-shrink:0;">저장</button>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border); padding-top:12px; margin-bottom:12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+          <span style="font-size:11.5px; color:var(--muted);">로컬 Ollama 폴백 모델 (선택)</span>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="msg-act-btn" id="btnPullOsmosis">Pull Osmosis-1.7B</button>
+            <button type="button" class="msg-act-btn" id="btnPullQwen">Pull qwen2.5-coder</button>
+          </div>
+        </div>
+        <div id="modalPullOut" class="check-detail" style="margin-top:4px;"></div>
       </div>
 
       <div style="border-top:1px solid var(--border); padding-top:12px;">
@@ -1430,6 +1477,7 @@
   <div class="ctx-menu" id="tabContextMenu"></div>
   <div class="file-pick-pop" id="filePickPopover"></div>
 
+  <script src="/bundle/pty-client.js"></script>
   <script>
     const state = {
       projects: [],
@@ -2377,7 +2425,9 @@
 
     function activateViewerTab(tab) {
       if (!tab) return;
-      if (tab.type === "url") {
+      if (tab.type === "pty") {
+        openPtyViewer({ existingTabId: tab.id, cwd: tab.cwd });
+      } else if (tab.type === "url") {
         openUrlViewer(tab.url, { existingTabId: tab.id });
       } else {
         openFileViewer(tab.root, tab.relPath, tab.fullPath, { existingTabId: tab.id });
@@ -2391,6 +2441,10 @@
       if (tabId === state.activeViewerTabId && state.viewerState?.isDirty) {
         if (!window.confirm("저장하지 않은 변경사항을 버리고 탭을 닫을까요?")) return;
         state.viewerState.isDirty = false;
+      }
+      const closingTab = state.viewerTabs[idx];
+      if (closingTab?.type === "pty" && closingTab.ptyHandle) {
+        closingTab.ptyHandle.dispose(true);
       }
       state.viewerTabs.splice(idx, 1);
       if (state.viewerTabs.length === 0) {
@@ -2406,6 +2460,72 @@
       }
     }
 
+    async function openPtyViewer(opts = {}) {
+      const targetCwd =
+        opts.cwd ||
+        state.activeCwd ||
+        state.projects.find((p) => p.id === state.activeProjectId)?.path ||
+        "";
+      const tabId = opts.existingTabId || `pty::${Date.now()}`;
+      if (!confirmDiscardDirtyViewerIfNeeded(tabId)) return;
+
+      let tab = state.viewerTabs.find((t) => t.id === tabId);
+      const folderLabel = targetCwd ? targetCwd.split("/").pop() || "shell" : "shell";
+      if (!tab) {
+        tab = {
+          id: tabId,
+          type: "pty",
+          cwd: targetCwd,
+          name: `tty:${folderLabel}`,
+          ptyId: null,
+          ptyHandle: null,
+        };
+        state.viewerTabs.push(tab);
+      }
+      state.activeViewerTabId = tab.id;
+      renderViewerTabs();
+
+      const vp = $("viewerPane");
+      const body = $("vpBody");
+      vp.classList.remove("hidden");
+      $("resizerViewer").classList.remove("hidden");
+
+      $("btnVpMode").style.display = "none";
+      $("btnVpEdit").style.display = "none";
+      $("btnVpSave").style.display = "none";
+      $("btnVpExternal").style.display = "none";
+      $("vpZoomBar").style.display = "none";
+
+      $("vpName").textContent = `Interactive PTY (${folderLabel})`;
+      $("vpMeta").textContent = targetCwd || "~";
+
+      const btnBrowser = $("btnVpBrowser");
+      btnBrowser.style.display = "inline-flex";
+      btnBrowser.textContent = "Launch agy";
+      btnBrowser.title = "현재 대화형 터미널에 agy 실행";
+
+      state.viewerState = {
+        tabId: tab.id,
+        type: "pty",
+        cwd: targetCwd,
+        isEditing: false,
+        isDirty: false,
+      };
+
+      if (tab.ptyHandle) {
+        await tab.ptyHandle.dispose(false);
+      }
+      if (window.pidevPtyViewer?.mountPtyIntoViewer) {
+        const handle = await window.pidevPtyViewer.mountPtyIntoViewer(body, targetCwd, tab.ptyId);
+        tab.ptyId = handle.ptyId;
+        tab.ptyHandle = handle;
+        btnBrowser.onclick = () => handle.launchAgy();
+        if (opts.launchAgy) {
+          setTimeout(() => handle.launchAgy(), 180);
+        }
+      }
+    }
+
     function openUrlViewer(rawUrl, opts = {}) {
       let targetUrl = String(rawUrl || "").trim();
       if (!targetUrl) return;
@@ -2417,6 +2537,15 @@
       try {
         const parsed = new URL(targetUrl);
         hostLabel = parsed.hostname || targetUrl;
+        const lowerHost = hostLabel.toLowerCase();
+        if (
+          lowerHost === "gemini.google.com" ||
+          lowerHost === "accounts.google.com" ||
+          lowerHost.endsWith(".google.com")
+        ) {
+          openExternalUrl(targetUrl);
+          return;
+        }
       } catch {}
 
       const tabId = opts.existingTabId || `url::${targetUrl}`;
@@ -2457,6 +2586,8 @@
       $("vpMeta").textContent = targetUrl;
 
       btnBrowser.style.display = "inline-flex";
+      btnBrowser.textContent = "기본 브라우저 ↗";
+      btnBrowser.title = "PC 기본 웹 브라우저로 열기";
       btnBrowser.onclick = () => openExternalUrl(state.viewerState?.url || targetUrl);
 
       state.viewerState = {
@@ -2534,6 +2665,11 @@
     function closeViewer({ force = false } = {}) {
       if (!force && state.viewerState?.isDirty) {
         if (!window.confirm("저장하지 않은 변경사항을 버리고 뷰어를 닫을까요?")) return;
+      }
+      for (const t of state.viewerTabs) {
+        if (t.type === "pty" && t.ptyHandle) {
+          t.ptyHandle.dispose(true);
+        }
       }
       setViewerFullscreen(false);
       $("viewerPane").classList.add("hidden");
@@ -3114,7 +3250,7 @@
 
     function getToolBadgeInfo(toolName) {
       const name = String(toolName || "");
-      const shortName = name.replace(/^mcp__(?:serena|context_mode)__/, "");
+      const shortName = name.replace(/^mcp__serena__/, "");
       if (name === "read") return { label: "READ", cls: "read" };
       if (name === "write") return { label: "WRITE", cls: "write" };
       if (
@@ -3125,13 +3261,13 @@
       ) {
         return { label: "EDIT", cls: "edit" };
       }
-      if (name === "bash" || shortName === "ctx_execute" || shortName === "ctx_batch") {
+      if (name === "bash") {
         return { label: "RUN", cls: "run" };
       }
       if (
+        name === "find_context" ||
         shortName.startsWith("find_") ||
-        shortName === "get_symbols_overview" ||
-        shortName === "ctx_search"
+        shortName === "get_symbols_overview"
       ) {
         return { label: "FIND", cls: "find" };
       }
@@ -3139,18 +3275,14 @@
     }
 
     function formatClientToolSummary(toolName, args) {
-      const shortName = String(toolName || "action").replace(/^mcp__(?:serena|context_mode)__/, "");
+      const shortName = String(toolName || "action").replace(/^mcp__serena__/, "");
       if (!args || typeof args !== "object") return shortName;
       if ((toolName === "read" || toolName === "write" || toolName === "edit") && args.path) {
-        return args.path;
+        return args.matcher ? `${args.path} · [${args.matcher}]` : args.path;
       }
       if (toolName === "bash" && args.command) {
         const cmd = String(args.command).replace(/\s+/g, " ").trim();
         return cmd.length > 90 ? cmd.slice(0, 90) + "…" : cmd;
-      }
-      if (shortName === "ctx_execute" && args.code) {
-        const first = String(args.code).trim().split("\n")[0] || "";
-        return first.slice(0, 80);
       }
       if (args.relative_path) {
         const sym = args.name_path || args.name_path_pattern || "";
@@ -4496,6 +4628,7 @@
         }
       }
       if (data.state?.thinkingLevel) $("thinkingSelect").value = data.state.thinkingLevel;
+      renderComposerQuotaBadge();
 
       if (data.liveThinkingText) {
         state.currentThoughtText = data.liveThinkingText;
@@ -4519,62 +4652,156 @@
 
     let authLoggedIn = false;
 
+    let latestQuotaSnapshot = null;
+
+    function formatResetTimeShort(iso) {
+      if (!iso) return "";
+      try {
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return "";
+        return d.toLocaleString("ko-KR", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        });
+      } catch {
+        return "";
+      }
+    }
+
+    function renderComposerQuotaBadge() {
+      const badge = $("composerQuotaBadge");
+      if (!badge) return;
+      const dot = $("composerQuotaDot");
+      const planEl = $("composerQuotaPlan");
+      const remEl = $("composerQuotaRem");
+      const q = latestQuotaSnapshot;
+
+      if (!q || !q.loggedIn) {
+        dot.className = "q-dot warn";
+        planEl.textContent = q?.planName || "로그인 필요";
+        remEl.textContent = "잔량 --";
+        badge.title = q?.error || "좌측 하단 Google 계정에 로그인해 주세요 (클릭하여 새로고침)";
+        return;
+      }
+
+      const selVal = ($("modelSelect")?.value || "").toLowerCase();
+      const isClaude = selVal.includes("claude");
+      const planBase = q.planName || "Google AI Pro";
+
+      const p5h = isClaude ? q.claude5hPercent : q.gemini5hPercent;
+      const pWk = isClaude ? q.claudeWeeklyPercent : q.geminiWeeklyPercent;
+
+      const minPct = Math.min(
+        typeof p5h === "number" ? p5h : 100,
+        typeof pWk === "number" ? pWk : 100
+      );
+      dot.className = minPct < 15 ? "q-dot err" : minPct < 30 ? "q-dot warn" : "q-dot ok";
+      planEl.textContent = isClaude ? `${planBase} (3P)` : planBase;
+
+      const remParts = [];
+      if (typeof p5h === "number") remParts.push(`5h ${p5h}%`);
+      if (typeof pWk === "number") remParts.push(`주간 ${pWk}%`);
+      remEl.textContent = remParts.length > 0 ? `잔량 ${remParts.join(" · ")}` : "잔량 확인 불가";
+
+      const tipLines = [
+        `요금제: ${planBase}`,
+        q.accountEmail ? `계정: ${q.accountEmail}` : "",
+        typeof q.gemini5hPercent === "number"
+          ? `Gemini 5시간 잔량: ${q.gemini5hPercent}%${q.gemini5hResetTime ? ` (리셋 ${formatResetTimeShort(q.gemini5hResetTime)})` : ""}`
+          : "",
+        typeof q.geminiWeeklyPercent === "number"
+          ? `Gemini 주간 잔량: ${q.geminiWeeklyPercent}%${q.geminiWeeklyResetTime ? ` (리셋 ${formatResetTimeShort(q.geminiWeeklyResetTime)})` : ""}`
+          : "",
+        typeof q.claude5hPercent === "number"
+          ? `Claude/3P 잔량: 5h ${q.claude5hPercent}% · 주간 ${q.claudeWeeklyPercent ?? "--"}%`
+          : "",
+        "클릭하면 실시간 잔량을 새로고침합니다.",
+      ].filter(Boolean);
+      badge.title = tipLines.join("\n");
+    }
+
     async function loadAuthStatus(refresh = false) {
       try {
         const res = await fetch("/api/auth/status" + (refresh ? "?refresh=1" : ""));
         if (!res.ok) return;
         const a = await res.json();
         authLoggedIn = Boolean(a.loggedIn);
+        latestQuotaSnapshot = a.quota || null;
+        $("btnGoogleLogout").style.display = authLoggedIn ? "inline-flex" : "none";
         if (authLoggedIn) {
           $("authDot").className = "dot ok";
-          const display = a.email || a.name || "google-ai-ultra";
-          $("authLabel").textContent = display;
-          $("btnGoogleLogin").title = a.name && a.email ? `${a.name} (${a.email})` : display;
-          $("btnGoogleLogout").style.display = "inline-block";
+          // 좌측 하단: 현재 로그인된 구글 계정 이메일 표시
+          const accountDisplay = a.email || a.quota?.accountEmail || "Google Account";
+          $("authLabel").textContent = accountDisplay;
+          $("btnGoogleLogin").title = `${accountDisplay} (${a.planName || "Google AI Pro"}) — 클릭하여 새로고침`;
+          if ($("modalQuotaText") && a.quota) {
+            const cTxt = a.quota.claude5hPercent != null ? ` | Claude 5h ${a.quota.claude5hPercent}%` : "";
+            $("modalQuotaText").textContent = `${accountDisplay} · ${a.quota.summaryLabel}${cTxt}`;
+          }
         } else {
           $("authDot").className = "dot warn";
-          $("authLabel").textContent = "google login";
-          $("btnGoogleLogin").title = "클릭하여 Google 계정 로그인";
-          $("btnGoogleLogout").style.display = "none";
+          $("authLabel").textContent = "Google 로그인";
+          $("btnGoogleLogin").title = "클릭하여 공식 Antigravity Pro 로그인 실행";
+          if ($("modalQuotaText")) {
+            $("modalQuotaText").textContent = a.quota?.error || "로그인이 필요합니다.";
+          }
         }
+        renderComposerQuotaBadge();
       } catch {}
     }
 
     async function runDoctorCheck(handshake = false) {
       const list = $("modalDoctorList");
       list.innerHTML = `<div class="check-detail">checking...</div>`;
-      const res = await fetch("/api/doctor" + (handshake ? "?handshake=1" : ""));
+      const [res, setRes] = await Promise.all([
+        fetch("/api/doctor" + (handshake ? "?handshake=1" : "")),
+        fetch("/api/settings").catch(() => null),
+      ]);
       const data = await res.json();
+      if (data.quota && $("modalQuotaText")) {
+        const q = data.quota;
+        const cTxt = q.claude5hPercent != null ? ` | Claude 5h ${q.claude5hPercent}%` : "";
+        $("modalQuotaText").textContent = q.loggedIn
+          ? `${q.summaryLabel}${cTxt}`
+          : (q.error || "로그인 필요");
+      }
+      if (setRes && setRes.ok && $("inpModalVerifyCmd")) {
+        const sd = await setRes.json();
+        $("inpModalVerifyCmd").value = sd.settings?.verifyCommand || "";
+        if (sd.recommendedVerifyCommand) {
+          $("inpModalVerifyCmd").placeholder = `자동 검증 명령 (추천: ${sd.recommendedVerifyCommand})`;
+        }
+      }
       list.innerHTML = "";
       for (const c of data.checks || []) {
         const row = document.createElement("div");
         row.className = "check-row";
-        row.innerHTML = `<div><strong>${escapeHtml(c.name)}</strong><div class="check-detail">${escapeHtml(c.detail)}</div></div><span class="${c.ok ? "tag-ok" : "tag-err"}">${c.ok ? "OK" : "FAIL"}</span>`;
+        const tagText = c.ok ? "OK" : c.warn ? "FALLBACK" : "FAIL";
+        const tagCls = c.ok || c.warn ? "tag-ok" : "tag-err";
+        row.innerHTML = `<div><strong>${escapeHtml(c.name)}</strong><div class="check-detail">${escapeHtml(c.detail)}</div></div><span class="${tagCls}">${tagText}</span>`;
         list.appendChild(row);
       }
-      await loadAuthStatus(true);
+      await loadAuthStatus(false);
     }
 
     async function triggerGoogleLogin() {
-      if (authLoggedIn && !window.confirm("이미 로그인되어 있습니다. 다른 Google 계정으로 다시 로그인할까요?")) {
+      if (authLoggedIn) {
+        await loadAuthStatus(true);
         return;
       }
-      $("authLabel").textContent = "logging in...";
       await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "google-ai-ultra" }),
+        body: JSON.stringify({ provider: "antigravity-pro" }),
       });
     }
 
     async function triggerGoogleLogout() {
-      if (!window.confirm("Google 계정에서 로그아웃할까요?")) return;
-      $("authLabel").textContent = "logging out...";
-      await fetch("/api/auth/logout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "google-ai-ultra" }),
-      });
+      if (!confirm("Antigravity 계정에서 로그아웃할까요?")) return;
+      await fetch("/api/auth/logout", { method: "POST" });
       await loadAuthStatus(true);
     }
 
@@ -4668,6 +4895,14 @@
       }
 
       if (!msg && attachments.length === 0) return;
+      if (attachments.length === 0 && (msg === "/terminal" || msg === "/agy")) {
+        input.value = "";
+        composerCollapsedPreview = false;
+        setComposerExpanded(false);
+        updateSendButton();
+        openPtyViewer({ launchAgy: msg === "/agy" });
+        return;
+      }
       input.value = "";
       composerCollapsedPreview = false;
       setComposerExpanded(false);
@@ -4768,8 +5003,47 @@
 
     $("btnGoogleLogin").onclick = triggerGoogleLogin;
     $("btnGoogleLogout").onclick = triggerGoogleLogout;
-    $("btnModalLogin").onclick = triggerGoogleLogin;
-    $("btnModalLogout").onclick = triggerGoogleLogout;
+    if ($("composerQuotaBadge")) {
+      $("composerQuotaBadge").onclick = () => loadAuthStatus(true);
+    }
+    $("btnModalRefreshQuota").onclick = () => runDoctorCheck(true);
+    $("btnModalAgyLogin").onclick = async () => {
+      await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "antigravity-pro" }),
+      });
+    };
+    $("btnModalOpenPty").onclick = () => {
+      $("settingsModal").classList.remove("open");
+      openPtyViewer({ launchAgy: false });
+    };
+    $("btnSaveVerifyCmd").onclick = async () => {
+      const verifyCommand = $("inpModalVerifyCmd").value.trim();
+      await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ verifyCommand }),
+      });
+      $("modalSetupOut").textContent = "자동 검증 명령이 저장되었습니다.";
+    };
+    const triggerModalPull = async (model) => {
+      $("modalPullOut").textContent = `${model} 다운로드 요청 중...`;
+      const res = await fetch("/api/ollama/pull", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $("modalPullOut").textContent = `실패: ${data.error || "Ollama 서버 미구동"}`;
+      } else {
+        $("modalPullOut").textContent = `${model} 설치 완료 ✓`;
+        runDoctorCheck(false);
+      }
+    };
+    $("btnPullOsmosis").onclick = () => triggerModalPull("Osmosis/Osmosis-Apply-1.7B");
+    $("btnPullQwen").onclick = () => triggerModalPull("qwen2.5-coder:7b");
     $("btnOpenSettings").onclick = () => {
       $("settingsModal").classList.add("open");
       runDoctorCheck(false);
@@ -4779,7 +5053,6 @@
       if (e.target === $("settingsModal")) $("settingsModal").classList.remove("open");
     };
     $("btnDocQuick").onclick = () => runDoctorCheck(false);
-    $("btnDocHs").onclick = () => runDoctorCheck(true);
     $("btnRunSetup").onclick = async () => {
       const centralSerena = $("chkCentralSerena").checked;
       const res = await fetch("/api/setup", {
@@ -5259,6 +5532,7 @@
 
     $("modelSelect").onchange = async (e) => {
       const val = e.target.value;
+      renderComposerQuotaBadge();
       if (!val.includes("::")) return;
       const [provider, modelId] = val.split("::");
       await fetch("/api/session/model", {
@@ -5414,7 +5688,28 @@
         state.currentThoughtText = "";
       }
     });
-    es.addEventListener("auth-done", () => runDoctorCheck(false));
+    es.addEventListener("auth-done", () => {
+      loadAuthStatus(true);
+      if ($("settingsModal").classList.contains("open")) runDoctorCheck(false);
+    });
+    es.addEventListener("pty_data", (e) => {
+      const d = JSON.parse(e.data);
+      if (window.pidevPtyViewer?.dispatchPtyDataToTerminal) {
+        window.pidevPtyViewer.dispatchPtyDataToTerminal(d.ptyId, d.data);
+      }
+    });
+    es.addEventListener("pty_exit", (e) => {
+      const d = JSON.parse(e.data);
+      if (window.pidevPtyViewer?.dispatchPtyExitToTerminal) {
+        window.pidevPtyViewer.dispatchPtyExitToTerminal(d.ptyId, d.exitCode);
+      }
+    });
+    es.addEventListener("ollama_pull", (e) => {
+      const d = JSON.parse(e.data);
+      if ($("modalPullOut")) {
+        $("modalPullOut").textContent = `${d.model}: ${d.status} (${d.percent || 0}%)`;
+      }
+    });
     es.addEventListener("stderr", (e) => {
       const d = JSON.parse(e.data);
       if (d.conversationId && d.conversationId !== state.activeConversationId) return;

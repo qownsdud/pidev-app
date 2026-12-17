@@ -15,7 +15,23 @@ trap 'rm -rf "$TMP_STAGE"' EXIT
 
 echo "[1/3] Staging pidev-app files..."
 mkdir -p "$TMP_STAGE/pidev-app"
-for item in assets electron public src package.json package-lock.json install.sh install.ps1 Install-pidev.bat uninstall-desktop.sh .gitignore; do
+for item in \
+  assets \
+  dist-electron \
+  electron \
+  public \
+  scripts \
+  src \
+  tests \
+  package.json \
+  package-lock.json \
+  tsconfig.json \
+  install.sh \
+  install.ps1 \
+  Install-pidev.bat \
+  uninstall-desktop.sh \
+  README.md \
+  .gitignore; do
   if [ -e "$SCRIPT_DIR/$item" ]; then
     cp -a "$SCRIPT_DIR/$item" "$TMP_STAGE/pidev-app/"
   fi
@@ -62,16 +78,43 @@ fi
 REAL_HOME="$(cd "$HOME" && pwd -P)"
 TARGET_PARENT="$REAL_HOME/.local/src"
 TARGET_DIR="$TARGET_PARENT/pidev-app"
+STAGE_DIR="$TARGET_PARENT/pidev-app.staging.$$"
 
-echo "[pidev-installer] Extracting embedded pidev-app into $TARGET_DIR..."
+cleanup_stage() {
+  rm -rf "$STAGE_DIR"
+}
+trap cleanup_stage INT TERM ERR
+
+echo "[pidev-installer] Extracting embedded pidev-app into staging area..."
 mkdir -p "$TARGET_PARENT"
-rm -rf "$TARGET_DIR"
+rm -rf "$TARGET_PARENT"/pidev-app.staging.* "$STAGE_DIR"
+mkdir -p "$STAGE_DIR"
 
 ARCHIVE_LINE="$(awk '/^__PIDEV_ARCHIVE_BELOW__$/ {print NR + 1; exit 0;}' "$0")"
-tail -n +"$ARCHIVE_LINE" "$0" | tar -xz -C "$TARGET_PARENT"
+tail -n +"$ARCHIVE_LINE" "$0" | tar -xz -C "$STAGE_DIR"
+
+if [ ! -f "$STAGE_DIR/pidev-app/install.sh" ]; then
+  echo "[pidev-installer] ERROR: Embedded archive extraction failed or is incomplete." >&2
+  rm -rf "$STAGE_DIR"
+  exit 1
+fi
+
+# Atomic swap of ~/.local/src/pidev-app (never leaves a half-extracted tree on failure)
+BACKUP_SRC="$TARGET_PARENT/pidev-app.bak.$$"
+rm -rf "$TARGET_PARENT"/pidev-app.bak.* "$BACKUP_SRC"
+if [ -d "$TARGET_DIR" ]; then
+  mv "$TARGET_DIR" "$BACKUP_SRC"
+fi
+if mv "$STAGE_DIR/pidev-app" "$TARGET_DIR"; then
+  rm -rf "$BACKUP_SRC" "$STAGE_DIR"
+else
+  [ -d "$BACKUP_SRC" ] && mv "$BACKUP_SRC" "$TARGET_DIR"
+  rm -rf "$STAGE_DIR"
+  exit 1
+fi
 
 chmod +x "$TARGET_DIR/install.sh" "$TARGET_DIR/uninstall-desktop.sh"
-echo "[pidev-installer] Starting installation/update..."
+echo "[pidev-installer] Starting clean installation/upgrade..."
 if [ "$PAUSE_ON_EXIT" -eq 1 ]; then
   exec "$TARGET_DIR/install.sh" --pause
 else
@@ -104,27 +147,37 @@ with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.write(full, rel)
 
 b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-# Wrap at 100 chars for readable ps1
 wrapped = "\n".join(b64[i:i+100] for i in range(0, len(b64), 100))
 
 ps1 = f"""#Requires -Version 5.1
 $ErrorActionPreference = "Stop"
 
-$TargetDir = Join-Path $env:LOCALAPPDATA "pidev\\src\\pidev-app"
-Write-Host "[pidev-installer] Extracting embedded pidev-app into $TargetDir..."
-if (Test-Path $TargetDir) {{ Remove-Item -Recurse -Force $TargetDir }}
-New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+$TargetRoot = Join-Path $env:LOCALAPPDATA "pidev\\src"
+$TargetDir = Join-Path $TargetRoot "pidev-app"
+$StageDir = Join-Path $TargetRoot ("pidev-app.staging." + $PID)
+Write-Host "[pidev-installer] Extracting embedded pidev-app into staging area..."
+New-Item -ItemType Directory -Force -Path $TargetRoot | Out-Null
+Get-ChildItem -Path $TargetRoot -Filter "pidev-app.staging.*" -Directory -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
 $ZipB64 = @"
 {wrapped}
 "@
 
-$ZipPath = Join-Path $env:TEMP "pidev-app-payload.zip"
+$ZipPath = Join-Path $env:TEMP ("pidev-app-payload-" + $PID + ".zip")
 [IO.File]::WriteAllBytes($ZipPath, [Convert]::FromBase64String(($ZipB64 -replace '\\s','')))
-Expand-Archive -Path $ZipPath -DestinationPath $TargetDir -Force
-Remove-Item -Force $ZipPath
+Expand-Archive -Path $ZipPath -DestinationPath $StageDir -Force
+Remove-Item -Force $ZipPath -ErrorAction SilentlyContinue
 
-Write-Host "[pidev-installer] Starting Windows installation..."
+if (-not (Test-Path (Join-Path $StageDir "install.ps1"))) {{
+  Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue
+  throw "Embedded archive extraction failed or is incomplete."
+}}
+
+if (Test-Path $TargetDir) {{ Remove-Item -Recurse -Force $TargetDir }}
+Move-Item -Path $StageDir -Destination $TargetDir
+
+Write-Host "[pidev-installer] Starting clean Windows installation/upgrade..."
 & (Join-Path $TargetDir "install.ps1")
 """
 
