@@ -233,6 +233,7 @@ interface WarmAgyProcess {
   gear: "eco" | "agent";
   modelSlug: string;
   cwd: string;
+  extraDirs: string[];
   agyConversationId: string;
   turnsCompleted: number;
   lastTurnContextTokens: number;
@@ -281,6 +282,9 @@ function writeIsolatedSettingsFiles(): { ecoSettingsPath: string; agentSettingsP
     showFeedbackSurvey: false,
     showTips: false,
     notifications: false,
+    permissions: {
+      deny: [],
+    },
   };
 
   fs.writeFileSync(ecoSettingsPath, JSON.stringify(ecoConfig, null, 2), "utf8");
@@ -380,6 +384,7 @@ export class AgySessionManager {
       modelSlug: string;
       workspaceCwd: string;
       prompt: string;
+      extraDirs?: string[];
     },
     callbacks: AgyTurnCallbacks = {}
   ): Promise<AgyTurnResult> {
@@ -454,7 +459,8 @@ export class AgySessionManager {
       params.conversationId,
       params.gear,
       params.modelSlug,
-      targetCwd
+      targetCwd,
+      params.extraDirs || []
     );
 
     const wasWarmTurn = proc.turnsCompleted > 0;
@@ -496,14 +502,23 @@ export class AgySessionManager {
     conversationId: string,
     gear: "eco" | "agent",
     modelSlug: string,
-    cwd: string
+    cwd: string,
+    requestedExtraDirs: string[] = []
   ): WarmAgyProcess {
     const existing = this.warmProcesses.get(conversationId);
+    const mergedExtraDirs = Array.from(
+      new Set([...(existing?.extraDirs || []), ...requestedExtraDirs])
+    ).slice(0, 8);
+
     if (existing && !existing.closed) {
+      const hasAllRequestedDirs = requestedExtraDirs.every((d) =>
+        existing.extraDirs.includes(d)
+      );
       const shouldKeep =
         existing.gear === gear &&
         existing.modelSlug === modelSlug &&
         existing.cwd === cwd &&
+        hasAllRequestedDirs &&
         existing.turnsCompleted < MAX_WARM_TURNS_BEFORE_MASK_ROTATION &&
         !(existing.turnsCompleted >= 2 && existing.lastTurnContextTokens >= MAX_ACTIVE_CONTEXT_BEFORE_ROTATION);
 
@@ -522,16 +537,23 @@ export class AgySessionManager {
     const { ecoSettingsPath, agentSettingsPath } = writeIsolatedSettingsFiles();
     const settingsFile = gear === "eco" ? ecoSettingsPath : agentSettingsPath;
 
+    const addDirArgs: string[] = [];
+    if (gear === "agent") {
+      for (const dir of mergedExtraDirs) {
+        addDirArgs.push("--add-dir", dir);
+      }
+    }
+
     // IMPORTANT: Never pass `--agent` so we never trigger the 4.00x custom agent quota multiplier!
     // In `agent` gear (`stream-json` has no interactive Y/N terminal prompt), pass `--dangerously-skip-permissions`
-    // so git, build, test, and shell tools execute cleanly without hitting silent sandbox/deny blocks.
+    // and `--add-dir` for any external paths so git, build, test, and file tools execute without deny blocks.
     const args = [
       "--model",
       modelSlug,
       "--settings",
       settingsFile,
       "--disable-slash-commands",
-      ...(gear === "agent" ? ["--dangerously-skip-permissions"] : []),
+      ...(gear === "agent" ? ["--dangerously-skip-permissions", ...addDirArgs] : []),
       "--input-format",
       "stream-json",
       "--output-format",
@@ -551,6 +573,7 @@ export class AgySessionManager {
       gear,
       modelSlug,
       cwd,
+      extraDirs: gear === "agent" ? mergedExtraDirs : [],
       agyConversationId: "",
       turnsCompleted: 0,
       lastTurnContextTokens: 0,

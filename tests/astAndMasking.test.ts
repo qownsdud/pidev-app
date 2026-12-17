@@ -12,7 +12,10 @@ import { pruneToAstSignatures } from "../electron/context/astSignaturePruner.ts"
 import { ContextPackager } from "../electron/context/contextPackager.ts";
 import { buildObservationMaskedHistory } from "../electron/context/observationMasker.ts";
 import { sliceLargeTargetFile } from "../electron/context/targetSymbolSlicer.ts";
-import { decideModelAndTokenBudget } from "../electron/context/tokenBudgetController.ts";
+import {
+  decideModelAndTokenBudget,
+  extractExternalDirsFromText,
+} from "../electron/context/tokenBudgetController.ts";
 
 test("pruneToAstSignatures: keeps imports, interfaces, and function/method signatures while stripping bodies (>65% compression)", () => {
   const tsSource = [
@@ -272,6 +275,30 @@ test("decideModelAndTokenBudget (RouteLLM + AutoMix + TALE + CoD + Range Auto): 
   });
   assert.equal(gitQuestionAuto.resolvedGear, "agent");
   assert.equal(gitQuestionAuto.primaryFamily, "gemini-pro-orchestrator-neon");
+
+  const externalPdfAuto = decideModelAndTokenBudget({
+    userMessage: "/home/qownsdud/GoogleDrive/Drivetop/ARES 의 내용들을 모두 읽어봐. 1. 가이드.pdf 2. 템플릿.pptx",
+    uiModelId: "auto:auto",
+    thinkingLevel: "auto",
+    targetFileCount: 2,
+    hasWorkspace: true,
+    externalDirCount: 1,
+  });
+  assert.equal(externalPdfAuto.resolvedGear, "agent");
+  assert.equal(externalPdfAuto.primaryFamily, "gemini-pro-orchestrator-neon");
+
+  const extTmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidev-ext-dir-"));
+  const wsTmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidev-ws-dir-"));
+  try {
+    const extracted = extractExternalDirsFromText(
+      `${extTmp}의 내용들을 모두 읽어봐`,
+      wsTmp
+    );
+    assert.deepEqual(extracted, [path.resolve(extTmp)]);
+  } finally {
+    fs.rmSync(extTmp, { recursive: true, force: true });
+    fs.rmSync(wsTmp, { recursive: true, force: true });
+  }
 
   const missingTargetEditAuto = decideModelAndTokenBudget({
     userMessage: "로그인 버그 고쳐줘",

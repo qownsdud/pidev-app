@@ -6000,6 +6000,15 @@
         if (ev.type === "agent_settled" || ev.type === "agent_end") loadUsage();
         return;
       }
+      if (ev.type === "reset_live_assistant") {
+        state.currentAssistantText = "";
+        if (state.currentAssistantEl) {
+          const msgWrap = state.currentAssistantEl.closest(".msg");
+          if (msgWrap) msgWrap.remove();
+          state.currentAssistantEl = null;
+        }
+        return;
+      }
       if (ev.type === "message_update" && ev.assistantMessageEvent) {
         const ae = ev.assistantMessageEvent;
         if (ae.type === "thinking_start") {

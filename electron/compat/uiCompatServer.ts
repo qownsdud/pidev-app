@@ -18,7 +18,10 @@ import { selectEcoContextPlan } from "../context/autoContextSelector.ts";
 import { ContextPackager } from "../context/contextPackager.ts";
 import { buildObservationMaskedHistory } from "../context/observationMasker.ts";
 import type { LineRange } from "../context/targetSymbolSlicer.ts";
-import { decideModelAndTokenBudget } from "../context/tokenBudgetController.ts";
+import {
+  decideModelAndTokenBudget,
+  extractExternalDirsFromText,
+} from "../context/tokenBudgetController.ts";
 import {
   pullOllamaModelWithProgress,
   runDoctorDiagnostics,
@@ -623,12 +626,19 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           })
         : null;
 
+    const externalDirs = extractExternalDirsFromText(
+      effectiveUserPrompt,
+      sess.cwd,
+      attachments.map((a) => a.fullPath)
+    );
+
     const routeDecision = decideModelAndTokenBudget({
       userMessage: effectiveUserPrompt,
       uiModelId: sess.uiModelId,
       thinkingLevel: sess.thinkingLevel,
       targetFileCount: initialEcoPlan ? initialEcoPlan.fullRelPaths.length : 0,
       hasWorkspace: Boolean(hasWorkspace && workspaceRoot),
+      externalDirCount: externalDirs.length,
       isRetryOrDelta: isExplicitRetry,
     });
 
@@ -726,6 +736,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           modelSlug: agentSlug,
           workspaceCwd: sess.cwd,
           prompt: effectiveAgentPrompt,
+          extraDirs: externalDirs,
         },
         {
           onProseDelta: (delta) => {
@@ -1131,14 +1142,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           sess.abortToken === runToken
         ) {
           if (sess.liveAssistantText) {
-            const sep = "\n\n---\n\n";
-            sess.liveAssistantText += sep;
+            sess.liveAssistantText = "";
             broadcast("rpc", {
               conversationId: sess.conversationId,
-              event: {
-                type: "message_update",
-                assistantMessageEvent: { type: "text_delta", delta: sep },
-              },
+              event: { type: "reset_live_assistant" },
             });
           }
           const agentRetryPrompt = [
