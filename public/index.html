@@ -4935,14 +4935,23 @@
     }
 
     let pendingAuthLoginUrl = "";
+    let authModalAutoCloseTimer = null;
+    let authModalCompleted = false;
 
     function closeAuthCodeModal(cancelBackend = true) {
+      if (authModalAutoCloseTimer) {
+        clearInterval(authModalAutoCloseTimer);
+        authModalAutoCloseTimer = null;
+      }
+      const shouldCancel = cancelBackend && !authModalCompleted;
+      authModalCompleted = false;
       $("authCodeModal").classList.remove("open");
       $("authCodeInput").value = "";
+      $("authCodeInput").disabled = false;
       $("authCodeStatus").textContent = "";
       $("btnSubmitAuthCode").disabled = false;
       pendingAuthLoginUrl = "";
-      if (cancelBackend) {
+      if (shouldCancel) {
         fetch("/api/auth/login/cancel", { method: "POST" }).catch(() => {});
       }
     }
@@ -4969,12 +4978,25 @@
           $("authCodeInput").focus();
           return;
         }
-        $("authCodeStatus").textContent = "로그인 완료! 계정 및 요금제 정보를 불러오는 중...";
-        await loadAuthStatus(true);
-        if ($("settingsModal").classList.contains("open")) {
-          await runDoctorCheck(false);
-        }
-        closeAuthCodeModal(false);
+        authModalCompleted = true;
+        $("authCodeInput").disabled = true;
+        let remainSec = 5;
+        $("authCodeStatus").textContent = `인증 완료! (${remainSec}초 후 창이 자동으로 닫힙니다)`;
+        if (authModalAutoCloseTimer) clearInterval(authModalAutoCloseTimer);
+        authModalAutoCloseTimer = setInterval(() => {
+          remainSec -= 1;
+          if (remainSec <= 0) {
+            closeAuthCodeModal(false);
+          } else {
+            $("authCodeStatus").textContent = `인증 완료! (${remainSec}초 후 창이 자동으로 닫힙니다)`;
+          }
+        }, 1000);
+        // Refresh account email, tier (Ultra/Pro), and quota in parallel while countdown runs
+        void loadAuthStatus(true).then(() => {
+          if ($("settingsModal").classList.contains("open")) {
+            void runDoctorCheck(false);
+          }
+        });
       } catch (err) {
         $("authCodeStatus").textContent = `오류: ${err?.message || "네트워크 오류"}`;
         $("btnSubmitAuthCode").disabled = false;
@@ -4986,8 +5008,14 @@
         await loadAuthStatus(true);
         return;
       }
+      if (authModalAutoCloseTimer) {
+        clearInterval(authModalAutoCloseTimer);
+        authModalAutoCloseTimer = null;
+      }
+      authModalCompleted = false;
       $("authCodeModal").classList.add("open");
       $("authCodeInput").value = "";
+      $("authCodeInput").disabled = false;
       $("btnSubmitAuthCode").disabled = true;
       $("authCodeStatus").textContent = "Google 로그인 세션을 준비하는 중...";
       pendingAuthLoginUrl = "";
