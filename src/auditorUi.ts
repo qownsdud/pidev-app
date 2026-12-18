@@ -449,7 +449,7 @@ function decorateMessage(div: HTMLElement, info: { speaker: string; auditId: str
     }
     const bar = document.createElement("div");
     bar.className = "aud-actions";
-    bar.innerHTML = `<button type="button" class="aud-btn" data-aud="open">Claude 창에서 보기</button>`;
+    bar.innerHTML = `<button type="button" class="aud-btn" data-aud="open">@Claude</button>`;
     bar.addEventListener("click", (e) => {
       if ((e.target as HTMLElement).closest("button")) {
         e.stopPropagation();
