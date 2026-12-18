@@ -84,11 +84,17 @@ export interface AuditFinding {
   fix: string;
 }
 
+export interface AuditFileRole {
+  file: string;
+  role: string;
+}
+
 export interface ParsedAuditReport {
   parsedAsJson: boolean;
   verdict: string;
   planCompliance: PlanCompliance;
   complianceNote: string;
+  fileRoles?: AuditFileRole[];
   executionFlow: AuditFlowStep[];
   findings: AuditFinding[];
   rawMarkdown: string;
@@ -107,6 +113,8 @@ export interface AuditReport {
     taskChars: number;
     diffChars: number;
     changedFiles: ChangedFileEntry[];
+    selectedFiles?: string[];
+    connectedFiles?: string[];
     diffTruncated: boolean;
   };
   localFacts: LocalFacts;

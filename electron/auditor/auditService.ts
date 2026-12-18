@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  AuditFileRole,
   AuditFinding,
   AuditFlowStep,
   AuditReport,
@@ -16,7 +17,10 @@ import type {
   VerifySummary,
 } from "../../src/types/auditorBridge.ts";
 import type { VerifyReport } from "../../src/types/pidevBridge.ts";
+import { pruneToAstSignatures } from "../context/astSignaturePruner.ts";
+import { expandSerenaOneHopRefs } from "../context/serenaGraph.ts";
 import type { CheckpointManager } from "../patch/checkpointManager.ts";
+import { assertInsideWorkspace } from "../shared/workspaceStore.ts";
 import type { AgyFallbackAuditor } from "./agyFallbackAuditor.ts";
 import type { ClaudeCliRunner } from "./claudeCliRunner.ts";
 import { collectLocalFacts, summarizeTricks } from "./localFacts.ts";
@@ -35,18 +39,35 @@ export const AUDIT_SECTIONS = [".pidev/decisions.md", ".pidev/task.md", "git dif
 
 export const AUDIT_SYSTEM_PROMPT = `You are an independent, adversarial code AUDITOR. You did not write this code and you must not trust any explanation from the implementer.
 Rules:
-1. Reconstruct the real execution path and branch conditions ONLY from the git diff. Compare them with the agreed flow in task.md ("3. 합의된 실행 흐름") and flag every divergence.
-2. Detect violations of decisions.md and task.md (especially "5. 하지 않을 것" and "4. 수정 허용 파일 범위"), hard-coded bypasses, swallowed errors, duplicated state, and test/type-check evasion. Use localFacts as objective evidence.
-3. Classify edge cases, async/state races and missing error handling by severity CRITICAL / WARN / NIT, each with an exact file:line pointer (new-file line numbers from the diff), the triggering condition, and a 1-2 line fix direction.
-4. Do not praise, do not restate the diff, do not propose unrelated refactors. Write all human-readable strings in Korean.
+1. First identify the exact role of each target/changed file from its actual code and connections (what responsibility it owns in the system).
+2. Reconstruct the real execution path and branch conditions ONLY from the provided code and git diff. Compare them with the agreed flow in task.md ("3. 합의된 실행 흐름") and flag every divergence.
+3. Inspect cross-file connectivity carefully: verify imports, exported types/signatures, caller/callee contracts, parameter/return mismatches, missing call-site updates, and state coupling against the connected 1-hop neighbor files.
+4. Detect violations of decisions.md and task.md (especially "5. 하지 않을 것" and "4. 수정 허용 파일 범위"), hard-coded bypasses, swallowed errors, duplicated state, and test/type-check evasion. Use localFacts as objective evidence.
+5. Classify edge cases, connectivity bugs, async/state races and missing error handling by severity CRITICAL / WARN / NIT, each with an exact file:line pointer, the triggering condition, and a 1-2 line fix direction.
+6. Do not praise, do not restate the diff, do not propose unrelated refactors. Write all human-readable strings in Korean.
 Respond with ONE JSON object only (no prose before/after), matching:
-{"verdict":"한 줄 총평","planCompliance":"MATCH|PARTIAL|DEVIATED","complianceNote":"도면 대비 일치/이탈 요약 1~2줄","executionFlow":[{"step":"역산된 실행 단계","deviation":false,"note":"합의 흐름과 다르면 이유"}],"findings":[{"severity":"CRITICAL|WARN|NIT","title":"결함 요약","file":"path/to/file.ts","line":42,"condition":"발생 조건","fix":"수정 방향 1~2줄"}]}`;
+{"verdict":"한 줄 총평","planCompliance":"MATCH|PARTIAL|DEVIATED","complianceNote":"도면 대비 일치/이탈 요약 1~2줄","fileRoles":[{"file":"path/to/file.ts","role":"이 파일의 핵심 역할 1줄"}],"executionFlow":[{"step":"역산된 실행 단계","deviation":false,"note":"합의 흐름과 다르면 이유"}],"findings":[{"severity":"CRITICAL|WARN|NIT","title":"결함 요약","file":"path/to/file.ts","line":42,"condition":"발생 조건","fix":"수정 방향 1~2줄"}]}`;
+
+export interface SelectedFileContext {
+  relPath: string;
+  lineCount: number;
+  numberedContent: string;
+  truncated: boolean;
+}
+
+export interface ConnectedFileContext {
+  relPath: string;
+  prunedSignatures: string;
+}
 
 export interface AuditContext {
   decisionsMd: string;
   taskMd: string;
   gitDiff: GitDiffSnapshot;
   localFacts: LocalFacts;
+  selectedFiles?: SelectedFileContext[];
+  connectedFiles?: ConnectedFileContext[];
+  focusNote?: string;
 }
 
 export interface AuditPayload {
@@ -79,11 +100,96 @@ export function verifyReportToSummary(report: VerifyReport | null | undefined): 
   };
 }
 
-/** Builds the audit input strictly from the 4 allowed sources. */
+function formatNumberedFile(contentLf: string, maxChars = 18_000): { text: string; lineCount: number; truncated: boolean } {
+  const lines = contentLf.split("\n");
+  const out: string[] = [];
+  let chars = 0;
+  let truncated = false;
+  for (let i = 0; i < lines.length; i++) {
+    const lineStr = `L${i + 1}: ${lines[i]}`;
+    if (chars + lineStr.length + 1 > maxChars) {
+      truncated = true;
+      out.push(`... (${lines.length - i} more lines omitted) ...`);
+      break;
+    }
+    out.push(lineStr);
+    chars += lineStr.length + 1;
+  }
+  return { text: out.join("\n"), lineCount: lines.length, truncated };
+}
+
+/**
+ * Reads user-selected target files (with exact line numbers so Claude knows what each file does)
+ * and discovers bidirectional 1-hop connected files (imports + callers), compressing neighbors via AST signatures.
+ */
+export async function collectSelectedAndConnectedContext(
+  workspaceRoot: string,
+  rawSelectedRelPaths: string[]
+): Promise<{ selectedFiles: SelectedFileContext[]; connectedFiles: ConnectedFileContext[] }> {
+  const realRoot = fs.realpathSync(workspaceRoot);
+  const selectedFiles: SelectedFileContext[] = [];
+  const validRelPaths: string[] = [];
+  let totalBudget = 64_000;
+
+  for (const rawRel of rawSelectedRelPaths.slice(0, 12)) {
+    try {
+      const { fullPath, normalizedRel } = assertInsideWorkspace(realRoot, rawRel);
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
+      if (validRelPaths.includes(normalizedRel)) continue;
+      const buf = fs.readFileSync(fullPath);
+      if (buf.subarray(0, Math.min(buf.length, 4096)).includes(0)) continue;
+      const lf = buf.toString("utf8").replace(/\r\n?/g, "\n");
+      const perFileCap = Math.min(18_000, Math.max(4_000, totalBudget));
+      const numbered = formatNumberedFile(lf, perFileCap);
+      totalBudget = Math.max(0, totalBudget - numbered.text.length);
+      validRelPaths.push(normalizedRel);
+      selectedFiles.push({
+        relPath: normalizedRel,
+        lineCount: numbered.lineCount,
+        numberedContent: numbered.text,
+        truncated: numbered.truncated,
+      });
+    } catch {
+      // ignore invalid or outside-workspace path
+    }
+  }
+
+  const connectedFiles: ConnectedFileContext[] = [];
+  if (validRelPaths.length > 0) {
+    try {
+      const graph = await expandSerenaOneHopRefs(realRoot, validRelPaths, { useSerenaLsp: false });
+      const neighborCap = 12;
+      for (const rel of graph.addedFiles.slice(0, neighborCap)) {
+        try {
+          const { fullPath, normalizedRel } = assertInsideWorkspace(realRoot, rel);
+          if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
+          const buf = fs.readFileSync(fullPath);
+          if (buf.subarray(0, Math.min(buf.length, 4096)).includes(0)) continue;
+          const lf = buf.toString("utf8").replace(/\r\n?/g, "\n");
+          const pruned = pruneToAstSignatures(normalizedRel, lf);
+          connectedFiles.push({
+            relPath: normalizedRel,
+            prunedSignatures: pruned.outline.slice(0, 6_000),
+          });
+        } catch {
+          // ignore unreadable neighbor
+        }
+      }
+    } catch {
+      // non-fatal if graph fails
+    }
+  }
+
+  return { selectedFiles, connectedFiles };
+}
+
+/** Builds the audit input strictly from the 4 allowed sources (plus user-selected target files & 1-hop AST connectivity when chosen). */
 export function buildAuditPayload(ctx: AuditContext): AuditPayload {
   const factsForModel = {
     changedFiles: ctx.localFacts.changedFiles,
     allowedScope: ctx.localFacts.allowedScope,
+    selectedTargets: ctx.selectedFiles?.map((f) => f.relPath) || [],
+    connectedOneHopFiles: ctx.connectedFiles?.map((f) => f.relPath) || [],
     structure: ctx.localFacts.structure,
     trickCounts: summarizeTricks(ctx.localFacts.tricks),
     tricks: ctx.localFacts.tricks,
@@ -92,6 +198,29 @@ export function buildAuditPayload(ctx: AuditContext): AuditPayload {
   const diffBody = ctx.gitDiff.diffText.trim()
     ? ctx.gitDiff.diffText
     : `(변경 없음${ctx.gitDiff.note ? ` — ${ctx.gitDiff.note}` : ""})`;
+
+  const extraSelectedBlocks: string[] = [];
+  if (ctx.focusNote && ctx.focusNote.trim()) {
+    extraSelectedBlocks.push(`## 사용자 감수 초점\n${ctx.focusNote.trim()}`);
+  }
+  if (ctx.selectedFiles && ctx.selectedFiles.length > 0) {
+    extraSelectedBlocks.push(
+      `### 감수 대상 파일 원문 (${ctx.selectedFiles.length}개 — 역할 파악 및 라인별 정밀 검토용)`,
+      ...ctx.selectedFiles.map(
+        (f) =>
+          `#### FILE: ${f.relPath} (${f.lineCount} lines${f.truncated ? ", truncated" : ""})\n<<<FILE\n${f.numberedContent}\nFILE>>>`
+      )
+    );
+  }
+  if (ctx.connectedFiles && ctx.connectedFiles.length > 0) {
+    extraSelectedBlocks.push(
+      `### 연결된 1-hop 연관 파일 시그니처 (${ctx.connectedFiles.length}개 — import 대상 및 호출자 연결성 검증용)`,
+      ...ctx.connectedFiles.map(
+        (c) => `#### CONNECTED: ${c.relPath}\n<<<SIGNATURES\n${c.prunedSignatures}\nSIGNATURES>>>`
+      )
+    );
+  }
+
   const prompt = [
     "# AUDIT INPUT (4 sources only)",
     "",
@@ -109,6 +238,7 @@ export function buildAuditPayload(ctx: AuditContext): AuditPayload {
     "<<<DIFF",
     diffBody,
     "DIFF>>>",
+    ...(extraSelectedBlocks.length > 0 ? ["", ...extraSelectedBlocks] : []),
     "",
     `## [4] ${AUDIT_SECTIONS[3]} (0-token local static facts)`,
     "<<<FACTS",
@@ -123,9 +253,11 @@ export function buildAuditPayload(ctx: AuditContext): AuditPayload {
 export interface PrepareAuditOptions {
   verify?: (workspaceRoot: string, changedRelPaths: string[]) => Promise<VerifySummary>;
   serenaSymbols?: (workspaceRoot: string, relPath: string) => Promise<string[] | null>;
+  selectedFiles?: string[];
+  focusNote?: string;
 }
 
-/** Gathers the 4 audit sources from disk/git/local tools only. Chat history is never read here. */
+/** Gathers the 4 audit sources (plus optional selected target files & 1-hop connected files). Chat history is never read here. */
 export async function prepareAuditContext(
   workspaceRoot: string,
   opts: PrepareAuditOptions = {}
@@ -133,11 +265,12 @@ export async function prepareAuditContext(
   ensurePidevState(workspaceRoot);
   const { decisions, task } = readPidevDocs(workspaceRoot);
   const gitDiff = collectGitDiff(workspaceRoot);
-  const existingChanged = gitDiff.changedFiles
-    .filter((c) => c.status !== "deleted")
-    .map((c) => c.path);
-  const verify = opts.verify && existingChanged.length > 0
-    ? await opts.verify(workspaceRoot, existingChanged).catch((e: unknown) => ({
+  const hasSelected = Array.isArray(opts.selectedFiles) && opts.selectedFiles.length > 0;
+  const verifyTargets = hasSelected
+    ? opts.selectedFiles!
+    : gitDiff.changedFiles.filter((c) => c.status !== "deleted").map((c) => c.path);
+  const verify = opts.verify && verifyTargets.length > 0
+    ? await opts.verify(workspaceRoot, verifyTargets).catch((e: unknown) => ({
         ran: false,
         passed: null,
         status: "ERROR",
@@ -154,7 +287,19 @@ export async function prepareAuditContext(
     verify,
     serenaSymbols: opts.serenaSymbols ? (rel) => opts.serenaSymbols!(workspaceRoot, rel) : undefined,
   });
-  return { decisionsMd: decisions, taskMd: task, gitDiff, localFacts };
+  const base: AuditContext = { decisionsMd: decisions, taskMd: task, gitDiff, localFacts };
+  if (hasSelected) {
+    const { selectedFiles, connectedFiles } = await collectSelectedAndConnectedContext(
+      workspaceRoot,
+      opts.selectedFiles!
+    );
+    base.selectedFiles = selectedFiles;
+    base.connectedFiles = connectedFiles;
+  }
+  if (opts.focusNote && opts.focusNote.trim()) {
+    base.focusNote = opts.focusNote.trim();
+  }
+  return base;
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +432,19 @@ function heuristicFindingsFromMarkdown(text: string): AuditFinding[] {
   return out;
 }
 
+function normalizeFileRoles(raw: unknown): AuditFileRole[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item): AuditFileRole | null => {
+      if (!item || typeof item !== "object") return null;
+      const o = item as Record<string, unknown>;
+      const file = typeof o.file === "string" ? o.file.trim().replace(/\\/g, "/") : "";
+      const role = typeof o.role === "string" ? o.role.trim() : "";
+      return file && role ? { file, role } : null;
+    })
+    .filter((x): x is AuditFileRole => Boolean(x));
+}
+
 export function parseAuditResponse(rawText: string): ParsedAuditReport {
   const text = String(rawText || "").trim();
   const fenced = Array.from(text.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/gi)).map((m) => m[1].trim());
@@ -300,6 +458,7 @@ export function parseAuditResponse(rawText: string): ParsedAuditReport {
       verdict: String(obj.verdict ?? obj.summary ?? "").trim() || "(총평 없음)",
       planCompliance: normalizeCompliance(obj),
       complianceNote: String(obj.complianceNote ?? obj.compliance_note ?? "").trim(),
+      fileRoles: normalizeFileRoles(obj.fileRoles ?? obj.file_roles),
       executionFlow: normalizeFlow(obj.executionFlow ?? obj.flow),
       findings: normalizeFindings(obj.findings ?? obj.issues),
       rawMarkdown: text,
@@ -381,17 +540,23 @@ export class AuditService {
     engine?: "auto" | "claude" | "gemini";
     model?: ClaudeModelChoice;
     thinking?: ThinkingChoice;
+    selectedFiles?: string[];
+    focusNote?: string;
   }): Promise<AuditReport> {
     const started = Date.now();
     const root = fs.realpathSync(params.workspaceRoot);
-    const ctx = await prepareAuditContext(root, this.deps.prepare);
+    const ctx = await prepareAuditContext(root, {
+      ...this.deps.prepare,
+      selectedFiles: params.selectedFiles,
+      focusNote: params.focusNote,
+    });
     const payload = buildAuditPayload(ctx);
     const auto = resolveClaudeAuto({
-      message: ctx.taskMd,
+      message: ctx.taskMd + (params.focusNote ? `\n${params.focusNote}` : ""),
       model: params.model || "auto",
       mode: "audit",
       thinking: params.thinking || "auto",
-      diffFileCount: ctx.gitDiff.changedFiles.length,
+      diffFileCount: Math.max(ctx.gitDiff.changedFiles.length, ctx.selectedFiles?.length || 0),
       forAudit: true,
     });
 
@@ -452,6 +617,8 @@ export class AuditService {
         taskChars: ctx.taskMd.length,
         diffChars: ctx.gitDiff.diffText.length,
         changedFiles: ctx.gitDiff.changedFiles,
+        selectedFiles: ctx.selectedFiles?.map((f) => f.relPath),
+        connectedFiles: ctx.connectedFiles?.map((f) => f.relPath),
         diffTruncated: ctx.gitDiff.truncated,
       },
       localFacts: ctx.localFacts,

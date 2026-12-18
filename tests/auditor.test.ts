@@ -366,3 +366,49 @@ test("Auditor #6: audit response parser handles strict JSON, fenced JSON with pr
   assert.equal(typeof broken.verdict, "string");
   assert.doesNotThrow(() => parseAuditResponse(""));
 });
+
+test("Auditor #7: selected target files include numbered code + 1-hop connected files (imports & callers) and fileRoles parse cleanly", async () => {
+  const repo = makeRepo("pidev-aud-sel-");
+  try {
+    fs.writeFileSync(path.join(repo, "src", "dep.ts"), "export function helper(n: number): number {\n  return n * 10;\n}\n");
+    fs.writeFileSync(
+      path.join(repo, "src", "a.ts"),
+      'import { helper } from "./dep.ts";\nexport function a(x: number): number {\n  return helper(x) + 1;\n}\n'
+    );
+    fs.writeFileSync(
+      path.join(repo, "src", "caller.ts"),
+      'import { a } from "./a.ts";\nexport function runAll(): number {\n  return a(5);\n}\n'
+    );
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "wire graph"]);
+
+    const ctx = await prepareAuditContext(repo, {
+      selectedFiles: ["src/a.ts"],
+      focusNote: "helper 반환값 오버플로 여부 확인",
+    });
+    assert.equal(ctx.selectedFiles?.length, 1);
+    assert.equal(ctx.selectedFiles?.[0].relPath, "src/a.ts");
+    assert.ok(ctx.selectedFiles?.[0].numberedContent.includes("L2: export function a(x: number): number {"));
+    const connPaths = (ctx.connectedFiles || []).map((c) => c.relPath).sort();
+    assert.deepEqual(connPaths, ["src/caller.ts", "src/dep.ts"]);
+
+    const payload = buildAuditPayload(ctx);
+    assert.ok(payload.prompt.includes("#### FILE: src/a.ts"));
+    assert.ok(payload.prompt.includes("#### CONNECTED: src/dep.ts"));
+    assert.ok(payload.prompt.includes("#### CONNECTED: src/caller.ts"));
+    assert.ok(payload.prompt.includes("helper 반환값 오버플로 여부 확인"));
+
+    const parsed = parseAuditResponse(
+      JSON.stringify({
+        verdict: "연결성 정상",
+        planCompliance: "MATCH",
+        fileRoles: [{ file: "src/a.ts", role: "dep.helper 결과를 보정해 caller에 제공하는 변환 모듈" }],
+        findings: [],
+      })
+    );
+    assert.equal(parsed.fileRoles?.length, 1);
+    assert.equal(parsed.fileRoles?.[0].file, "src/a.ts");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

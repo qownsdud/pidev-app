@@ -170,7 +170,16 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
     return picked;
   };
 
-  async function runAuditJob(conversationId: string, opts: { engine?: "auto" | "claude" | "gemini"; model?: ClaudeModelChoice; thinking?: ThinkingChoice }): Promise<JobResult> {
+  async function runAuditJob(
+    conversationId: string,
+    opts: {
+      engine?: "auto" | "claude" | "gemini";
+      model?: ClaudeModelChoice;
+      thinking?: ThinkingChoice;
+      selectedFiles?: string[];
+      focusNote?: string;
+    }
+  ): Promise<JobResult> {
     const root = requireRoot(conversationId);
     if (runningAudits.has(root)) throw new Error("이미 이 워크스페이스에서 감사가 실행 중입니다.");
     runningAudits.add(root);
@@ -196,7 +205,10 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         type: "audit_progress",
         conversationId,
         stage: "audit",
-        detail: "2/2 설계 도면과 작성 코드(git diff) 대조 검토 중...",
+        detail:
+          opts.selectedFiles && opts.selectedFiles.length > 0
+            ? `2/2 선택 파일 ${opts.selectedFiles.length}개 + 1-hop 연결 파일 정밀 감수 중...`
+            : "2/2 설계 도면과 작성 코드(git diff) 대조 감수 중...",
       });
 
       const report = await auditService.runAudit({ workspaceRoot: root, ...opts });
@@ -381,9 +393,11 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       if (req.method === "GET" && pathname === "/api/auditor/state") {
         const convId = url.searchParams.get("conversationId");
         const root = ctx.resolveWorkspaceRoot(convId);
+        const realRoot = root && fs.existsSync(root) ? fs.realpathSync(root) : null;
         const probe = claudeRunner.probe();
         const claudeAuth = getClaudeAuthStatus(ctx.claudeBinPath);
         const settings = ctx.getSettings(root);
+        const changedFiles = realRoot ? collectGitDiff(realRoot, 1024).changedFiles : [];
         ctx.sendJson(res, 200, {
           ok: true,
           claude: {
@@ -393,7 +407,8 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
             auth: claudeAuth,
           },
           autoAudit: Boolean(settings.autoAuditAfterImplement),
-          snapshot: root && fs.existsSync(root) ? getSnapshot(fs.realpathSync(root)) : null,
+          changedFiles,
+          snapshot: realRoot ? getSnapshot(realRoot) : null,
         });
         return true;
       }
@@ -448,11 +463,17 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         }
         case "/api/auditor/audit": {
           requireRoot(convId);
+          const selectedFiles = Array.isArray(body.selectedFiles)
+            ? body.selectedFiles.map((x) => String(x || "").trim()).filter(Boolean)
+            : undefined;
+          const focusNote = typeof body.focusNote === "string" ? body.focusNote.trim() : undefined;
           const jobId = startJob("audit", convId, () =>
             runAuditJob(convId!, {
               engine: (body.engine as "auto" | "claude" | "gemini") || "auto",
               model: (body.model as ClaudeModelChoice) || "auto",
               thinking: (body.thinking as ThinkingChoice) || "auto",
+              selectedFiles,
+              focusNote,
             })
           );
           ctx.broadcast("auditor", { type: "audit_started", conversationId: convId, jobId });
