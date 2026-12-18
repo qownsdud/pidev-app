@@ -349,6 +349,16 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       ctx.appendTimelineMessage(conversationId, "user", message.startsWith("@claude") ? message : `@claude ${message}`);
       ctx.appendTimelineMessage(conversationId, "assistant", buildSpeakerMarker(engine === "claude" ? "claude" : "auditor") + finalText);
     }
+    let checkpointFiles: string[] = [];
+    if (checkpointId && realRoot && ctx.checkpointManager.hasCheckpoint(realRoot, checkpointId)) {
+      try {
+        checkpointFiles = ctx.checkpointManager
+          .readManifest(realRoot, checkpointId)
+          .entries.map((e) => e.relPath);
+      } catch {
+        checkpointFiles = [];
+      }
+    }
     return {
       ok: true,
       text: finalText,
@@ -357,6 +367,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       mode: auto.mode,
       effort: auto.effort,
       checkpointId: checkpointId || null,
+      checkpointFiles,
       sessionUsed: engine === "claude" ? sessionId : null,
     };
   }
@@ -532,6 +543,27 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         }
         case "/api/auditor/rollback": {
           const root = requireRoot(convId);
+          const cpIds = Array.isArray(body.checkpointIds)
+            ? body.checkpointIds.filter((x): x is string => typeof x === "string" && x.length > 0)
+            : [];
+          if (cpIds.length > 0) {
+            const restored = new Set<string>();
+            const deleted = new Set<string>();
+            for (const cpId of cpIds) {
+              if (!ctx.checkpointManager.hasCheckpoint(root, cpId)) continue;
+              const r = ctx.checkpointManager.rollback(root, cpId);
+              for (const f of r.restored) restored.add(f);
+              for (const f of r.deleted) deleted.add(f);
+            }
+            const out = {
+              method: "claude-edit-checkpoint" as const,
+              restored: Array.from(restored),
+              deleted: Array.from(deleted),
+            };
+            ctx.broadcast("auditor", { type: "rolled_back", conversationId: convId, ...out });
+            ctx.sendJson(res, 200, { ok: true, ...out, snapshot: getSnapshot(root) });
+            return true;
+          }
           const out = rollbackTask(root, ctx.checkpointManager);
           ctx.broadcast("auditor", { type: "rolled_back", conversationId: convId, ...out });
           ctx.sendJson(res, 200, { ok: true, ...out, snapshot: getSnapshot(root) });

@@ -39,7 +39,15 @@ type Engine = "gemini" | "claude";
 type ClaudeFeedItem =
   | { kind: "report"; id: string; report: AuditReport }
   | { kind: "user"; id: string; text: string }
-  | { kind: "claude"; id: string; text: string; meta?: string; pending?: boolean };
+  | {
+      kind: "claude";
+      id: string;
+      text: string;
+      meta?: string;
+      pending?: boolean;
+      checkpointId?: string | null;
+      checkpointFiles?: string[];
+    };
 
 interface ClaudeTab {
   id: string;
@@ -363,11 +371,12 @@ const CSS = `
 .fixer-opt:disabled{opacity:.4;cursor:not-allowed}
 
 /* Chat messages inside unified Claude feed */
-.aud-chat-msg{max-width:100%;border-radius:10px;padding:10px 13px;font-family:var(--sans);font-size:13.5px;line-height:1.65}
-.aud-chat-msg.user{align-self:flex-end;background:#eef2ff;border:1px solid #e0e7ff;color:var(--text-strong);white-space:pre-wrap;max-width:88%}
+.aud-chat-msg{max-width:100%;border-radius:10px;padding:10px 13px;font-family:var(--sans);font-size:13.5px;line-height:1.65;display:flex;flex-direction:column}
+.aud-chat-msg.user{align-self:flex-end;background:#eef2ff;border:1px solid #e0e7ff;color:var(--text-strong);max-width:88%}
+.aud-chat-msg.user .aud-user-text{white-space:pre-wrap;word-break:break-word}
 .aud-chat-msg.claude{background:#fff;border:1px solid var(--border);color:var(--text)}
-.aud-chat-msg .aud-actions{opacity:0;pointer-events:none;transition:opacity .15s}
-.aud-chat-msg:hover .aud-actions,.aud-chat-msg:focus-within .aud-actions{opacity:1;pointer-events:auto}
+.aud-chat-msg .msg-actions{opacity:0;pointer-events:none;transition:opacity .15s}
+.aud-chat-msg:hover .msg-actions,.aud-chat-msg:focus-within .msg-actions,.aud-chat-msg .msg-actions.copied{opacity:1;pointer-events:auto}
 .aud-chat-meta{font-size:11px;color:var(--muted);margin-top:6px}
 
 /* Bottom unified Claude composer */
@@ -1529,10 +1538,6 @@ function renderReportBlockHtml(rep: AuditReport, isLatest: boolean): string {
           </div>
           <button type="button" class="aud-btn primary" data-act="applyfix" ${p.findings.length === 0 ? "disabled" : ""}>${fixBtnLabel}</button>
         </div>
-        <div class="wf-row">
-          <button type="button" class="aud-btn" data-act="approve">승인</button>
-          <button type="button" class="aud-btn danger-ghost" data-act="rollback">롤백</button>
-        </div>
       </div>`
     : "";
 
@@ -1621,16 +1626,23 @@ function renderClaudePane(): void {
         return renderReportBlockHtml(item.report, item.report.id === latestReportId);
       }
       if (item.kind === "user") {
-        return `<div class="aud-chat-msg user">${esc(item.text)}</div>`;
+        return `<div class="aud-chat-msg user" data-cidx="${idx}">
+          <div class="aud-user-text">${esc(item.text)}</div>
+          <div class="msg-actions">
+            <button type="button" class="msg-act-btn" data-cedit="${idx}" title="메시지 수정 후 재실행">✎</button>
+            <button type="button" class="msg-act-btn danger" data-cdel="${idx}" title="이 메시지와 이후 대화 삭제 / 파일 롤백">×</button>
+            <button type="button" class="msg-copy-btn" data-ccopy="${idx}" title="복사">copy</button>
+          </div>
+        </div>`;
       }
-      return `<div class="aud-chat-msg claude">${
+      return `<div class="aud-chat-msg claude" data-cidx="${idx}">${
         item.pending
           ? `<div class="aud-pending">${esc(item.text)}</div>`
           : `<div class="msg-body">${S.host ? S.host.renderMarkdown(item.text) : esc(item.text)}</div>`
       }${item.meta ? `<div class="aud-chat-meta">${esc(item.meta)}</div>` : ""}${
         item.pending
           ? ""
-          : `<div class="aud-actions"><button type="button" class="aud-btn" data-fwd="${idx}">Gemini에 수정 전달</button><button type="button" class="aud-btn ghost" data-bp="${idx}">도면 반영</button></div>`
+          : `<div class="msg-actions"><button type="button" class="msg-act-btn" data-fwd="${idx}">Gemini에 수정 전달</button><button type="button" class="msg-copy-btn" data-ccopy="${idx}" title="복사">copy</button></div>`
       }</div>`;
     })
     .join("");
@@ -1702,8 +1714,6 @@ function renderClaudePane(): void {
     if (S.fixer === "claude" && S.claudeInstalled) void claudeEdit();
     else void geminiFix();
   });
-  panel.querySelector('[data-act="approve"]')?.addEventListener("click", () => void approve());
-  panel.querySelector('[data-act="rollback"]')?.addEventListener("click", () => void rollback());
   panel.querySelectorAll<HTMLElement>('[data-act="reanalyze"]').forEach((b) =>
     b.addEventListener("click", () => void openAuditPickerModal())
   );
@@ -1759,10 +1769,38 @@ function renderClaudePane(): void {
     })
   );
 
-  panel.querySelectorAll<HTMLElement>("[data-bp]").forEach((b) =>
+  panel.querySelectorAll<HTMLElement>("[data-cedit]").forEach((b) =>
     b.addEventListener("click", () => {
-      const m = tab.items[Number(b.getAttribute("data-bp"))];
-      if (m && m.kind === "claude") void distill(m.text);
+      const idx = Number(b.getAttribute("data-cedit"));
+      openClaudeTurnModal("edit", idx);
+    })
+  );
+
+  panel.querySelectorAll<HTMLElement>("[data-cdel]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const idx = Number(b.getAttribute("data-cdel"));
+      openClaudeTurnModal("delete", idx);
+    })
+  );
+
+  panel.querySelectorAll<HTMLElement>("[data-ccopy]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const m = tab.items[Number(b.getAttribute("data-ccopy"))];
+      if (!m || m.kind === "report") return;
+      try {
+        await navigator.clipboard.writeText(m.text);
+        b.textContent = "copied ✓";
+        b.classList.add("copied");
+        const wrap = b.closest(".msg-actions");
+        wrap?.classList.add("copied");
+        setTimeout(() => {
+          b.textContent = "copy";
+          b.classList.remove("copied");
+          wrap?.classList.remove("copied");
+        }, 1400);
+      } catch {
+        toast("복사 실패", true);
+      }
     })
   );
 
@@ -1810,12 +1848,13 @@ async function geminiFix(): Promise<void> {
 async function claudeEdit(): Promise<void> {
   const ids = selectedIds();
   if (!ids.length) return toast("수정할 지적 항목을 체크하세요.", true);
-  if (!confirm(`선택한 ${ids.length}개 항목을 Claude가 직접 수정합니다. 실행 전 체크포인트를 저장합니다. 진행할까요?`)) return;
+  if (!confirm(`선택한 ${ids.length}개 항목을 Claude가 직접 수정합니다. 실행 전 자동 백업을 저장합니다. 진행할까요?`)) return;
   const tab = activeClaudeTab();
+  tab.items.push({ kind: "user", id: uuid(), text: `선택된 지적 항목 ${ids.length}개 직접 수정` });
   const pending: ClaudeFeedItem = {
     kind: "claude",
     id: uuid(),
-    text: `체크포인트 저장 후 ${ids.length}개 지적 항목을 Claude가 수정하는 중...`,
+    text: `백업 저장 후 ${ids.length}개 지적 항목을 Claude가 수정하는 중...`,
     pending: true,
   };
   tab.items.push(pending);
@@ -1832,10 +1871,12 @@ async function claudeEdit(): Promise<void> {
     if (!r.ok) throw new Error(String(r.error || "Claude 직접 수정 실패"));
     pending.pending = false;
     pending.text = String(r.text || "수정 완료");
-    pending.meta = "Claude Edit · 체크포인트 저장됨";
+    pending.meta = "Claude Edit · 백업 저장됨";
+    pending.checkpointId = typeof r.checkpointId === "string" ? r.checkpointId : null;
+    pending.checkpointFiles = Array.isArray(r.checkpointFiles) ? (r.checkpointFiles as string[]) : [];
     S.selected.clear();
     saveBuckets();
-    toast("Claude 직접 수정 완료 — [롤백]으로 복구 가능합니다.");
+    toast("Claude 직접 수정 완료 (메시지 × 버튼으로 파일 포함 롤백 가능)");
     await refreshState();
   } catch (e) {
     pending.pending = false;
@@ -1845,48 +1886,128 @@ async function claudeEdit(): Promise<void> {
   renderClaudePane();
 }
 
-async function approve(): Promise<void> {
-  if (!confirm("현재 task.md를 아카이브하고 다음 작업용 빈 도면으로 초기화할까요? (decisions.md는 유지)")) return;
-  try {
-    const r = await api<{ snapshot: PidevStateSnapshot; archivedPath: string }>("/api/auditor/approve", { conversationId: S.convId });
-    S.snapshot = r.snapshot;
-    S.selected.clear();
-    toast(`승인 완료 — ${r.archivedPath.split("/").slice(-2).join("/")}`);
-    renderPanel();
-  } catch (e) {
-    toast((e as Error).message, true);
-  }
-}
+function openClaudeTurnModal(action: "edit" | "delete", itemIndex: number): void {
+  const tab = activeClaudeTab();
+  const target = tab.items[itemIndex];
+  if (!target || target.kind !== "user") return;
 
-async function rollback(): Promise<void> {
-  const hasEditCp = Boolean(S.snapshot?.lastEditCheckpointId);
-  const msg = hasEditCp
-    ? "직전 Claude 직접 수정 이전 체크포인트로 바이트 단위 복구할까요?"
-    : "현재 작업의 변경 파일들을 Git HEAD 기준선으로 되돌릴까요? (되돌리기 전 안전 체크포인트를 저장합니다)";
-  if (!confirm(msg)) return;
-  try {
-    const r = await api<{ method: string; restored: string[]; deleted: string[]; snapshot: PidevStateSnapshot }>("/api/auditor/rollback", { conversationId: S.convId });
-    S.snapshot = r.snapshot;
-    toast(`롤백 완료 · 복구 ${r.restored.length} · 삭제 ${r.deleted.length}`);
-    renderPanel();
-  } catch (e) {
-    toast((e as Error).message, true);
+  // Collect checkpoints created at or after this turn (newest -> oldest for safe rewind)
+  const cpIds: string[] = [];
+  const cpFiles = new Set<string>();
+  for (let i = tab.items.length - 1; i >= itemIndex; i--) {
+    const it = tab.items[i];
+    if (it.kind === "claude" && it.checkpointId) {
+      cpIds.push(it.checkpointId);
+      for (const f of it.checkpointFiles || []) cpFiles.add(f);
+    }
   }
-}
+  const fileList = Array.from(cpFiles);
 
-async function distill(extraText = ""): Promise<void> {
-  if (!S.convId) return;
-  S.busy.add("distill");
-  try {
-    const r = await runJob("/api/auditor/distill", { conversationId: S.convId, extraText });
-    if (!r.ok) throw new Error(String(r.error || "도면 추출 실패"));
-    S.snapshot = r.snapshot as PidevStateSnapshot;
-    toast(r.decisionsUpdated ? "task.md · decisions.md 갱신 완료" : "task.md 갱신 완료");
-  } catch (e) {
-    toast((e as Error).message, true);
-  } finally {
-    S.busy.delete("distill");
+  let modal = $("claudeTurnActionModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.className = "modal-backdrop";
+    modal.id = "claudeTurnActionModal";
+    modal.innerHTML = `
+      <div class="modal" style="width:520px;">
+        <div class="modal-hdr">
+          <h3 id="claudeTurnTitle"></h3>
+          <button type="button" class="icon-btn" id="btnCloseClaudeTurnModal">×</button>
+        </div>
+        <div id="claudeTurnDesc" style="font-size:12.5px;color:var(--muted);margin-bottom:10px;line-height:1.55;"></div>
+        <textarea class="modal-input" id="claudeTurnTextarea" style="min-height:110px;resize:vertical;font-family:var(--sans);font-size:13.5px;line-height:1.6;"></textarea>
+        <div id="claudeTurnPreview" style="display:none;padding:10px 12px;border-radius:9px;background:var(--bg-panel);border:1px solid var(--border);font-size:13px;max-height:140px;overflow:auto;white-space:pre-wrap;margin-bottom:10px;"></div>
+        <div id="claudeTurnRollbackBox" style="margin:8px 0 12px;padding:10px 12px;border-radius:9px;background:var(--bg-panel);border:1px solid var(--border);"></div>
+        <div class="modal-footer">
+          <button type="button" class="cli-btn" id="btnCancelClaudeTurn">취소</button>
+          <button type="button" class="cli-btn primary" id="btnConfirmClaudeTurn"></button>
+        </div>
+      </div>`;
+    document.body.appendChild(modal);
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal!.classList.remove("open");
+    });
+    $("btnCloseClaudeTurnModal")?.addEventListener("click", () => modal!.classList.remove("open"));
+    $("btnCancelClaudeTurn")?.addEventListener("click", () => modal!.classList.remove("open"));
   }
+
+  const isEdit = action === "edit";
+  $("claudeTurnTitle")!.textContent = isEdit ? "EDIT MESSAGE & RE-RUN" : "DELETE MESSAGE";
+  $("claudeTurnDesc")!.textContent = isEdit
+    ? "이 메시지를 수정하면 이 메시지 이후의 대화 내역이 초기화되고 수정된 내용으로 다시 실행됩니다."
+    : "이 메시지와 그 이후의 모든 대화 내역이 삭제됩니다.";
+
+  const ta = $("claudeTurnTextarea") as HTMLTextAreaElement;
+  const prev = $("claudeTurnPreview")!;
+  const confirmBtn = $("btnConfirmClaudeTurn") as HTMLButtonElement;
+  if (isEdit) {
+    ta.style.display = "block";
+    ta.value = target.text;
+    prev.style.display = "none";
+    confirmBtn.className = "cli-btn primary";
+    confirmBtn.textContent = "수정 후 재실행";
+  } else {
+    ta.style.display = "none";
+    prev.style.display = "block";
+    prev.textContent = target.text;
+    confirmBtn.className = "cli-btn";
+    confirmBtn.style.color = "#b91c1c";
+    confirmBtn.style.borderColor = "#fca5a5";
+    confirmBtn.textContent = "삭제하기";
+  }
+  if (isEdit) {
+    confirmBtn.style.color = "";
+    confirmBtn.style.borderColor = "";
+  }
+
+  const rbBox = $("claudeTurnRollbackBox")!;
+  if (cpIds.length === 0) {
+    rbBox.innerHTML = `<div style="font-size:12px;color:var(--muted);">이 대화 이후 기록된 파일 변경 내역이 없습니다. (대화 내역만 ${isEdit ? "수정" : "삭제"}됩니다)</div>`;
+  } else {
+    rbBox.innerHTML = `
+      <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--text-strong);cursor:pointer;">
+        <input type="checkbox" id="chkClaudeRollbackFiles" checked />
+        <span>이 대화 이후 Claude가 수정한 파일도 함께 롤백 (${fileList.length > 0 ? `${fileList.length}개 파일` : `백업 ${cpIds.length}건`})</span>
+      </label>
+      ${fileList.length > 0 ? `<div style="margin-top:6px;max-height:100px;overflow:auto;font-family:var(--mono);font-size:11px;color:var(--muted);line-height:1.55;">${fileList.map((f) => `<div>• ${esc(f)}</div>`).join("")}</div>` : ""}`;
+  }
+
+  confirmBtn.onclick = async () => {
+    const editedText = isEdit ? ta.value.trim() : "";
+    if (isEdit && !editedText) {
+      toast("수정할 내용을 입력하세요.", true);
+      return;
+    }
+    const doRollback =
+      cpIds.length > 0 && Boolean(($("chkClaudeRollbackFiles") as HTMLInputElement | null)?.checked);
+    modal!.classList.remove("open");
+
+    if (doRollback && S.convId) {
+      try {
+        const rb = await api<{ restored: string[]; deleted: string[] }>("/api/auditor/rollback", {
+          conversationId: S.convId,
+          checkpointIds: cpIds,
+        });
+        toast(`파일 롤백 완료 · 복구 ${rb.restored.length} · 삭제 ${rb.deleted.length}`);
+      } catch (e) {
+        toast(`파일 롤백 실패: ${(e as Error).message}`, true);
+        return;
+      }
+    }
+
+    tab.items = tab.items.slice(0, itemIndex);
+    tab.sessionId = uuid();
+    tab.resumed = false;
+    saveBuckets();
+    renderClaudePane();
+
+    if (isEdit) {
+      await sendChatText(editedText);
+    }
+  };
+
+  modal.classList.add("open");
+  if (isEdit) setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 20);
 }
 
 function openChat(opts: { withAudit?: boolean; findingId?: string | null; prefill?: string } = {}): void {
@@ -1906,8 +2027,13 @@ function openChat(opts: { withAudit?: boolean; findingId?: string | null; prefil
 async function sendChat(): Promise<void> {
   const ta = $("audChatInput") as HTMLTextAreaElement | null;
   const text = ta?.value.trim() || "";
-  if (!text || !S.convId) return;
+  if (!text) return;
   if (ta) ta.value = "";
+  await sendChatText(text);
+}
+
+async function sendChatText(text: string): Promise<void> {
+  if (!text || !S.convId) return;
   const tab = activeClaudeTab();
   tab.items.push({ kind: "user", id: uuid(), text });
   if (!tab.customTitle && tab.items.filter((i) => i.kind === "user").length === 1 && !tab.items.some((i) => i.kind === "report")) {
@@ -1938,7 +2064,9 @@ async function sendChat(): Promise<void> {
     if (!r.ok) throw new Error(String(r.error || "Claude 호출 실패"));
     pending.pending = false;
     pending.text = String(r.text || "");
-    pending.meta = `${r.engine === "claude" ? `Claude ${r.model}` : "Gemini 분리 스트림"} · ${r.mode === "edit" ? "Edit (체크포인트 저장됨)" : "Audit"}`;
+    pending.meta = `${r.engine === "claude" ? `Claude ${r.model}` : "Gemini 분리 스트림"} · ${r.mode === "edit" ? "Edit (백업 저장됨)" : "Audit"}`;
+    pending.checkpointId = typeof r.checkpointId === "string" ? r.checkpointId : null;
+    pending.checkpointFiles = Array.isArray(r.checkpointFiles) ? (r.checkpointFiles as string[]) : [];
     if (r.sessionUsed) tab.resumed = true;
     saveBuckets();
     if (r.checkpointId) void refreshState();
