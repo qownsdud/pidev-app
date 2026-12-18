@@ -674,13 +674,6 @@ function openWf(tab: WfTab | "report" | "chat" | "blueprint"): void {
   panel.classList.add("show");
   if (normalized === "claude") {
     wfTabs.classList.add("show");
-    if (S.snapshot?.latestAudit) {
-      const bucket = getBucket();
-      const anyHasLatest = bucket.tabs.some((t) =>
-        t.items.some((it) => it.kind === "report" && it.report.id === S.snapshot!.latestAudit!.id)
-      );
-      if (!anyHasLatest) attachReportToActiveTab(S.snapshot.latestAudit);
-    }
     renderClaudeTabBar();
     renderClaudePane();
   } else if (normalized === "hub") {
