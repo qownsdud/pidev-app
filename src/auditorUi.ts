@@ -123,6 +123,7 @@ const S = {
   fixer: (localStorage.getItem("pidev.fixer") === "claude" ? "claude" : "gemini") as Engine,
   engine: (localStorage.getItem("pidev.engine") === "claude" ? "claude" : "gemini") as Engine,
   tabBuckets: loadPersistedBuckets(),
+  hydratedConvs: new Set<string>(),
   renamingTabId: null as string | null,
   draggingTabId: null as string | null,
   jobs: new Map<string, { resolve: (v: Record<string, unknown>) => void }>(),
@@ -153,22 +154,41 @@ function uuid(): string {
   });
 }
 
+function serializeBucket(v: ClaudeTabBucket): ClaudeTabBucket {
+  return {
+    activeTabId: v.activeTabId,
+    tabs: v.tabs.slice(0, 20).map((t) => ({
+      ...t,
+      items: t.items.slice(-40).filter((it) => !(it.kind === "claude" && it.pending)),
+    })),
+  };
+}
+
+let persistTabsTimer: number | null = null;
+
 function saveBuckets(): void {
   try {
     const out: Record<string, ClaudeTabBucket> = {};
     for (const [k, v] of S.tabBuckets.entries()) {
-      out[k] = {
-        activeTabId: v.activeTabId,
-        tabs: v.tabs.slice(0, 20).map((t) => ({
-          ...t,
-          items: t.items.slice(-40).filter((it) => !(it.kind === "claude" && it.pending)),
-        })),
-      };
+      out[k] = serializeBucket(v);
     }
     localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(out));
   } catch {
     // storage quota exceeded — keep in-memory state
   }
+  const convId = S.convId;
+  if (!convId) return;
+  const bucket = S.tabBuckets.get(convId);
+  if (!bucket) return;
+  S.hydratedConvs.add(convId);
+  if (persistTabsTimer) clearTimeout(persistTabsTimer);
+  const payload = serializeBucket(bucket);
+  persistTabsTimer = window.setTimeout(() => {
+    persistTabsTimer = null;
+    void api("/api/auditor/claude-tabs", { conversationId: convId, bucket: payload }).catch(() => {
+      // ignore transient network error
+    });
+  }, 150);
 }
 
 function makeClaudeTab(index: number): ClaudeTab {
@@ -2384,6 +2404,7 @@ async function refreshState(): Promise<void> {
       changedFiles?: Array<{ path: string; status: string }>;
       scopeDir?: string | null;
       scopeRelPrefix?: string;
+      claudeTabs?: ClaudeTabBucket | null;
       snapshot: PidevStateSnapshot | null;
     }>(url);
     S.claudeInstalled = r.claude.installed;
@@ -2395,6 +2416,19 @@ async function refreshState(): Promise<void> {
     S.scopeRelPrefix = r.scopeRelPrefix || "";
     S.autoAudit = r.autoAudit;
     S.snapshot = r.snapshot;
+    if (S.convId && !S.hydratedConvs.has(S.convId)) {
+      S.hydratedConvs.add(S.convId);
+      if (r.claudeTabs && Array.isArray(r.claudeTabs.tabs)) {
+        const cleaned: ClaudeTabBucket = {
+          activeTabId: r.claudeTabs.activeTabId || "",
+          tabs: r.claudeTabs.tabs.map((t) => ({
+            ...t,
+            items: (t.items || []).filter((it) => !(it.kind === "claude" && it.pending)),
+          })),
+        };
+        S.tabBuckets.set(S.convId, cleaned);
+      }
+    }
     const chk = $("chkAutoAudit") as HTMLInputElement | null;
     if (chk) chk.checked = S.autoAudit;
     applyEngine();

@@ -52,6 +52,26 @@ import {
 
 export const SPEAKER_MARKER_RE = /^<!--pidev:speaker=([\w-]+)(?:;audit=([\w.-]+))?-->\s*\n?/;
 
+const CLAUDE_TABS_FILE = path.join(os.homedir(), ".pidev", "claude-tabs.json");
+
+function readClaudeTabsStore(): Record<string, unknown> {
+  try {
+    if (!fs.existsSync(CLAUDE_TABS_FILE)) return {};
+    const raw = JSON.parse(fs.readFileSync(CLAUDE_TABS_FILE, "utf8"));
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeClaudeTabsStore(store: Record<string, unknown>): void {
+  const dir = path.dirname(CLAUDE_TABS_FILE);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${CLAUDE_TABS_FILE}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(store), "utf8");
+  fs.renameSync(tmp, CLAUDE_TABS_FILE);
+}
+
 export function buildSpeakerMarker(speaker: "gemini" | "claude" | "auditor", auditId?: string): string {
   return `<!--pidev:speaker=${speaker}${auditId ? `;audit=${auditId}` : ""}-->\n`;
 }
@@ -597,6 +617,8 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         const claudeAuth = getClaudeAuthStatus(ctx.claudeBinPath);
         const settings = ctx.getSettings(root);
         const changedFiles = realRoot ? collectGitDiff(realRoot, 1024).changedFiles : [];
+        const tabsStore = readClaudeTabsStore();
+        const claudeTabs = convId ? (tabsStore[convId] ?? null) : null;
         ctx.sendJson(res, 200, {
           ok: true,
           claude: {
@@ -610,6 +632,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           changedFiles,
           scopeDir,
           scopeRelPrefix,
+          claudeTabs,
           snapshot: realRoot ? getSnapshot(realRoot) : null,
         });
         return true;
@@ -629,6 +652,16 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       const convId = (body.conversationId as string) || null;
 
       switch (pathname) {
+        case "/api/auditor/claude-tabs": {
+          if (!convId) throw new Error("conversationId가 필요합니다.");
+          const bucket = body.bucket;
+          if (!bucket || typeof bucket !== "object") throw new Error("bucket이 필요합니다.");
+          const store = readClaudeTabsStore();
+          store[convId] = bucket;
+          writeClaudeTabsStore(store);
+          ctx.sendJson(res, 200, { ok: true });
+          return true;
+        }
         case "/api/auditor/claude-auth/login": {
           const started = startClaudeAuthLogin(ctx.claudeBinPath, () => {
             const auth = getClaudeAuthStatus(ctx.claudeBinPath);
