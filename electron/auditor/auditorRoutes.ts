@@ -367,23 +367,57 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
             ? `**수정 완료 (${totalFixed}건)**\n- Claude 지적 항목을 설계 범위 내에서 최소 수정했습니다.\n\n**상태:** 수정 완료`
             : `**검토 결과:** 설계 범위 내 실제 결함 없음\n**상태:** 변경 없음`;
 
-      const detailParts: string[] = [`### Auto Fix 상세 내역`, "", summaryText];
+      const detailParts: string[] = [`### Auto Fix 상세 분석`, ""];
+      const fp = finalReport.parsed;
+      const compMap: Record<string, string> = {
+        MATCH: "설계 일치",
+        PARTIAL: "부분 일치",
+        DEVIATED: "설계 이탈",
+        UNKNOWN: "정적 점검",
+      };
+      if (fp.verdict) {
+        detailParts.push(`**총평 (${compMap[fp.planCompliance] || "점검"}):** ${fp.verdict}`);
+      }
+      if (fp.complianceNote) {
+        detailParts.push("", fp.complianceNote);
+      }
+
+      const roles = fp.fileRoles || [];
+      const conn = finalReport.inputs.connectedFiles || [];
+      if (roles.length > 0 || conn.length > 0) {
+        detailParts.push("", "#### 검토 대상 & 연결성");
+        for (const r of roles) {
+          detailParts.push(`- \`${r.file}\` — ${r.role}`);
+        }
+        if (conn.length > 0) {
+          detailParts.push(`- **교차 검증한 1-hop 연결 파일 (${conn.length}개):** ${conn.map((c) => `\`${c}\``).join(", ")}`);
+        }
+      }
+
+      if (fp.executionFlow.length > 0) {
+        detailParts.push("", "#### 코드 기준 실행 흐름");
+        fp.executionFlow.forEach((step, idx) => {
+          detailParts.push(`${idx + 1}. ${step.step}${step.note ? ` *(${step.note})*` : ""}`);
+        });
+      }
+
       const activeRounds = rounds.filter((r) => r.findings.length > 0);
       if (activeRounds.length > 0) {
         detailParts.push("", "---", "");
         for (const r of activeRounds) {
-          detailParts.push(`#### Round ${r.round} — Claude 지적 (${r.findings.length}건)`);
+          detailParts.push(`#### 수정 내역 — Round ${r.round} (${r.findings.length}건)`);
           for (const f of r.findings) {
             const ptr = f.file ? `\`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
             detailParts.push(
               `- **[${f.severity}] ${f.title}** ${ptr}\n  - 원인: ${f.condition || "-"}\n  - 방향: ${f.fix || "-"}`
             );
           }
-          detailParts.push("", `#### Round ${r.round} — Gemini 수정 결과`, r.fixReply || "(응답 없음)", "");
+          detailParts.push("", `**Gemini 적용 내용:**`, r.fixReply || "(응답 없음)", "");
         }
-      } else if (finalReport.parsed.verdict) {
-        detailParts.push("", "---", "", `**Claude 총평:** ${finalReport.parsed.verdict}`);
+      } else {
+        detailParts.push("", "#### 수정 내역", "- 설계 범위 내 실제 결함이 발견되지 않아 코드를 변경하지 않았습니다.");
       }
+
       const detailMarkdown = detailParts.join("\n");
 
       ctx.appendTimelineMessage(
