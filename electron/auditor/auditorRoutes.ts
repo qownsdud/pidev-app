@@ -1,0 +1,464 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import type http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import type {
+  AuditFinding,
+  ClaudeModelChoice,
+  ClaudeModeChoice,
+  PidevStateSnapshot,
+  ThinkingChoice,
+} from "../../src/types/auditorBridge.ts";
+import type { DoctorCheckItem, WorkspaceSettings } from "../../src/types/pidevBridge.ts";
+import type { CheckpointManager } from "../patch/checkpointManager.ts";
+import { AgyFallbackAuditor, type IsolatedAgyRunner } from "./agyFallbackAuditor.ts";
+import {
+  AuditService,
+  DISTILL_SYSTEM_PROMPT,
+  buildClaudeEditPrompt,
+  buildDistillPrompt,
+  buildGeminiFixPrompt,
+  loadAuditReport,
+  parseDistillOutput,
+  resolveClaudeAuto,
+  rollbackTask,
+  summarizeAuditForTimeline,
+  verifyReportToSummary,
+} from "./auditService.ts";
+import { ClaudeCliRunner, probeClaudeCli } from "./claudeCliRunner.ts";
+import { parseSerenaSymbolNames } from "./localFacts.ts";
+import {
+  archiveAndResetTask,
+  collectGitDiff,
+  ensurePidevState,
+  parseAllowedScope,
+  readPidevDocs,
+  readRuntimeState,
+  writePidevDoc,
+  writeRuntimeState,
+} from "./pidevStateSync.ts";
+
+export const SPEAKER_MARKER_RE = /^<!--pidev:speaker=([\w-]+)(?:;audit=([\w.-]+))?-->\s*\n?/;
+
+export function buildSpeakerMarker(speaker: "claude" | "auditor", auditId?: string): string {
+  return `<!--pidev:speaker=${speaker}${auditId ? `;audit=${auditId}` : ""}-->\n`;
+}
+
+export interface AuditorHostContext {
+  broadcast: (type: string, data: unknown) => void;
+  resolveWorkspaceRoot: (conversationId: string | null) => string | null;
+  getConversationCwd: (conversationId: string | null) => string | null;
+  appendTimelineMessage: (conversationId: string, role: "user" | "assistant", text: string) => void;
+  readConversationTurns: (conversationId: string) => Array<{ role: string; text: string }>;
+  agyRunner: IsolatedAgyRunner;
+  resolveAgySlug: (family: string, effort: "low" | "medium" | "high") => string;
+  checkpointManager: CheckpointManager;
+  getSettings: (workspaceRoot: string | null) => WorkspaceSettings;
+  runVerify?: (workspaceRoot: string, relPaths: string[]) => Promise<import("../../src/types/pidevBridge.ts").VerifyReport>;
+  serenaSymbolsOverview?: (workspaceRoot: string, relPath: string) => Promise<string | null>;
+  claudeBinPath?: string | null;
+  readJsonBody: (req: http.IncomingMessage) => Promise<Record<string, unknown>>;
+  sendJson: (res: http.ServerResponse, status: number, obj: unknown) => void;
+}
+
+export const CLAUDE_CHAT_SYSTEM_PROMPT = `You are Claude acting as the INDEPENDENT AUDITOR of this repository (the implementation is done by a separate Gemini session).
+Answer the user's direct question precisely, grounded only in the provided context blocks. When asked to modify code (Edit mode), make the smallest correct change and report changed files in 3 Korean lines or fewer.
+Never invent files you were not shown. Reply in Korean.`;
+
+export function buildClaudeDoctorCheck(binPath?: string | null): DoctorCheckItem {
+  const probe = probeClaudeCli(binPath, false);
+  if (!probe.installed) {
+    return {
+      id: "claude-cli",
+      name: "Claude Code CLI (독립 감사관)",
+      ok: false,
+      warn: true,
+      detail: "미설치 — Gemini 분리 스트림 감사 폴백 활성 (구현 세션과 분리된 별도 agy 프로세스)",
+      fixHint: "npm i -g @anthropic-ai/claude-code 후 claude 로그인",
+    };
+  }
+  const key = ["--output-format", "--tools", "--model", "--effort", "--permission-mode", "--append-system-prompt", "--session-id", "--resume"]
+    .filter((f) => probe.supportedFlags.includes(f))
+    .join(" ");
+  return {
+    id: "claude-cli",
+    name: "Claude Code CLI (독립 감사관)",
+    ok: true,
+    detail: `${probe.version || "version ?"} (${probe.binPath}) · 지원 플래그: ${key || "-p 기본"}`,
+  };
+}
+
+interface JobResult {
+  ok: boolean;
+  [key: string]: unknown;
+}
+
+export function createAuditorRouter(ctx: AuditorHostContext) {
+  const claudeRunner = new ClaudeCliRunner({ binPath: ctx.claudeBinPath });
+  const fallback = new AgyFallbackAuditor(ctx.agyRunner, ctx.resolveAgySlug);
+  const auditService = new AuditService({
+    claudeRunner,
+    fallback,
+    prepare: {
+      verify: ctx.runVerify
+        ? async (root, rels) => verifyReportToSummary(await ctx.runVerify!(root, rels))
+        : undefined,
+      serenaSymbols: ctx.serenaSymbolsOverview
+        ? async (root, rel) => parseSerenaSymbolNames(await ctx.serenaSymbolsOverview!(root, rel))
+        : undefined,
+    },
+  });
+  const runningAudits = new Set<string>();
+
+  const requireRoot = (conversationId: string | null): string => {
+    const root = ctx.resolveWorkspaceRoot(conversationId);
+    if (!root || !fs.existsSync(root)) {
+      throw new Error("이 대화는 프로젝트 폴더에 연결되어 있지 않습니다. 좌측 탐색기에서 폴더를 선택한 뒤 다시 시도하세요.");
+    }
+    return fs.realpathSync(root);
+  };
+
+  const startJob = (
+    kind: string,
+    conversationId: string | null,
+    fn: () => Promise<JobResult>
+  ): string => {
+    const jobId = `job-${kind}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+    ctx.broadcast("auditor", { type: "job_started", jobId, kind, conversationId });
+    void fn()
+      .then((result) => ctx.broadcast("auditor", { type: "job_done", jobId, kind, conversationId, result }))
+      .catch((e: unknown) =>
+        ctx.broadcast("auditor", {
+          type: "job_done",
+          jobId,
+          kind,
+          conversationId,
+          result: { ok: false, error: e instanceof Error ? e.message : String(e) },
+        })
+      );
+    return jobId;
+  };
+
+  const getSnapshot = (root: string): PidevStateSnapshot => {
+    const paths = ensurePidevState(root);
+    const docs = readPidevDocs(root);
+    const st = readRuntimeState(root);
+    return {
+      workspaceRoot: root,
+      isGitRepo: paths.isGitRepo,
+      decisions: docs.decisions,
+      task: docs.task,
+      latestAudit: loadAuditReport(root),
+      lastEditCheckpointId: st.lastEditCheckpointId,
+    };
+  };
+
+  const pickFindings = (root: string, auditId: string | null, ids: unknown): AuditFinding[] => {
+    const report = loadAuditReport(root, auditId);
+    if (!report) throw new Error("감사 리포트가 없습니다. 먼저 [클로드 감사]를 실행하세요.");
+    const wanted = Array.isArray(ids) ? new Set(ids.map(String)) : null;
+    const picked = report.parsed.findings.filter((f) => !wanted || wanted.has(f.id));
+    if (picked.length === 0) throw new Error("선택된 지적 항목이 없습니다.");
+    return picked;
+  };
+
+  async function runAuditJob(conversationId: string, opts: { engine?: "auto" | "claude" | "gemini"; model?: ClaudeModelChoice; thinking?: ThinkingChoice }): Promise<JobResult> {
+    const root = requireRoot(conversationId);
+    if (runningAudits.has(root)) throw new Error("이미 이 워크스페이스에서 감사가 실행 중입니다.");
+    runningAudits.add(root);
+    try {
+      const report = await auditService.runAudit({ workspaceRoot: root, ...opts });
+      const speaker = report.engineUsed === "claude" ? "claude" : "auditor";
+      const summaryMarkdown = summarizeAuditForTimeline(report);
+      ctx.appendTimelineMessage(conversationId, "assistant", buildSpeakerMarker(speaker, report.id) + summaryMarkdown);
+      ctx.broadcast("auditor", { type: "audit_done", conversationId, report, summaryMarkdown, speaker });
+      return { ok: true, report, summaryMarkdown, speaker };
+    } finally {
+      runningAudits.delete(root);
+    }
+  }
+
+  function collectEditTargets(root: string, extra: Array<string | null | undefined>): string[] {
+    const targets = new Set<string>();
+    for (const c of collectGitDiff(root).changedFiles) targets.add(c.path);
+    for (const pat of parseAllowedScope(readPidevDocs(root).task)) {
+      if (!/[*?]/.test(pat)) {
+        const full = path.join(root, pat);
+        if (fs.existsSync(full) && fs.statSync(full).isFile()) targets.add(pat);
+      }
+    }
+    for (const e of extra) {
+      if (!e) continue;
+      const rel = path.isAbsolute(e) ? path.relative(root, e) : e;
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) targets.add(rel.replace(/\\/g, "/"));
+    }
+    return Array.from(targets);
+  }
+
+  async function runClaudeTurn(body: Record<string, unknown>): Promise<JobResult> {
+    const conversationId = (body.conversationId as string) || null;
+    const message = String(body.message || "").trim();
+    if (!message) throw new Error("메시지를 입력하세요.");
+    const root = ctx.resolveWorkspaceRoot(conversationId);
+    const realRoot = root && fs.existsSync(root) ? fs.realpathSync(root) : null;
+    const cwd = realRoot || ctx.getConversationCwd(conversationId) || os.homedir();
+    const target = body.target === "timeline" ? "timeline" : "panel";
+    const contexts = (body.contexts as Record<string, boolean>) || {};
+    const useDecisions = contexts.decisions !== false;
+    const useTask = contexts.task !== false;
+
+    const blocks: string[] = [];
+    let diffFileCount = 0;
+    if (realRoot) {
+      const docs = readPidevDocs(realRoot);
+      if (useDecisions) blocks.push(`## .pidev/decisions.md\n${docs.decisions.trim()}`);
+      if (useTask) blocks.push(`## .pidev/task.md\n${docs.task.trim()}`);
+      if (contexts.audit) {
+        const rep = loadAuditReport(realRoot);
+        if (rep) {
+          const focus = typeof body.findingId === "string" ? body.findingId : null;
+          const list = rep.parsed.findings
+            .map((f) => `${focus === f.id ? ">>> " : ""}[${f.severity}] ${f.title} (${f.file || "?"}:${f.line ?? "?"}) — 조건: ${f.condition} / 수정: ${f.fix}`)
+            .join("\n");
+          blocks.push(`## 최근 감사 요약\n총평: ${rep.parsed.verdict}\n도면 준수: ${rep.parsed.planCompliance}\n${list}`);
+        }
+      }
+      if (contexts.diff) {
+        const d = collectGitDiff(realRoot, 60_000);
+        diffFileCount = d.changedFiles.length;
+        blocks.push(`## 현재 git diff (.pidev 제외)\n<<<DIFF\n${d.diffText || "(변경 없음)"}\nDIFF>>>`);
+      }
+    }
+    const openFilePath = typeof body.openFilePath === "string" ? body.openFilePath : "";
+    if (contexts.openFile && openFilePath && fs.existsSync(openFilePath) && fs.statSync(openFilePath).isFile()) {
+      const content = fs.readFileSync(openFilePath, "utf8").slice(0, 40_000);
+      blocks.push(`## 열린 파일: ${realRoot ? path.relative(realRoot, openFilePath) : openFilePath}\n<<<FILE\n${content}\nFILE>>>`);
+    }
+    const prompt = [...blocks, `## 사용자 질문/지시\n${message}`].join("\n\n");
+
+    const auto = resolveClaudeAuto({
+      message,
+      model: (body.model as ClaudeModelChoice) || "auto",
+      mode: (body.mode as ClaudeModeChoice) || "auto",
+      thinking: (body.thinking as ThinkingChoice) || "auto",
+      diffFileCount,
+    });
+
+    const notes: string[] = [];
+    let text = "";
+    let engine: "claude" | "gemini-fallback" = "claude";
+    let checkpointId: string | undefined;
+    const sessionId = typeof body.sessionId === "string" && /^[0-9a-f-]{36}$/i.test(body.sessionId) ? body.sessionId : null;
+
+    if (auto.mode === "edit" && !realRoot) throw new Error("Edit 모드는 프로젝트 폴더가 연결된 대화에서만 실행할 수 있습니다.");
+
+    if (claudeRunner.isAvailable()) {
+      const targets = auto.mode === "edit" && realRoot ? collectEditTargets(realRoot, [openFilePath]) : [];
+      const res = await claudeRunner.run({
+        mode: auto.mode,
+        cwd,
+        prompt,
+        systemPrompt: CLAUDE_CHAT_SYSTEM_PROMPT,
+        model: auto.model,
+        effort: auto.effort,
+        sessionId,
+        resumeSession: Boolean(body.resume),
+        checkpoint:
+          auto.mode === "edit" && realRoot
+            ? { manager: ctx.checkpointManager, workspaceRoot: realRoot, targetRelPaths: targets }
+            : undefined,
+      });
+      checkpointId = res.checkpointId;
+      if (checkpointId && realRoot) {
+        writeRuntimeState(realRoot, { lastEditCheckpointId: checkpointId });
+        const post = collectGitDiff(realRoot).changedFiles.map((c) => c.path);
+        const outside = post.filter((p) => !targets.includes(p));
+        if (outside.length > 0) notes.push(`⚠ 스냅샷 밖 파일 변경 감지: ${outside.join(", ")} (롤백 대상 아님)`);
+      }
+      if (res.ok) {
+        text = res.text;
+      } else if (auto.mode === "edit") {
+        throw new Error(res.error || "Claude Edit 실행 실패");
+      } else {
+        notes.push(res.limited ? "Claude 사용 한도 도달 → Gemini 분리 스트림 응답" : `Claude 호출 실패 → Gemini 분리 스트림 응답 (${(res.error || "").slice(0, 120)})`);
+      }
+    } else {
+      if (auto.mode === "edit") throw new Error("claude CLI가 설치되어 있지 않아 Claude 직접 수정을 실행할 수 없습니다.");
+      notes.push("claude CLI 미설치 → Gemini 분리 스트림 응답");
+    }
+
+    if (!text) {
+      engine = "gemini-fallback";
+      const fb = await fallback.run({
+        systemPrompt: CLAUDE_CHAT_SYSTEM_PROMPT,
+        prompt,
+        workspaceCwd: cwd,
+        effort: auto.effort || "medium",
+        purpose: "chat",
+      });
+      if (!fb.ok) throw new Error(fb.error || "응답 생성 실패");
+      text = fb.text;
+    }
+
+    const finalText = [text.trim(), ...notes.map((n) => `> ${n}`)].join("\n\n");
+    if (target === "timeline" && conversationId) {
+      ctx.appendTimelineMessage(conversationId, "user", message.startsWith("@claude") ? message : `@claude ${message}`);
+      ctx.appendTimelineMessage(conversationId, "assistant", buildSpeakerMarker(engine === "claude" ? "claude" : "auditor") + finalText);
+    }
+    return {
+      ok: true,
+      text: finalText,
+      engine,
+      model: auto.model,
+      mode: auto.mode,
+      effort: auto.effort,
+      checkpointId: checkpointId || null,
+      sessionUsed: engine === "claude" ? sessionId : null,
+    };
+  }
+
+  async function runDistill(conversationId: string, extraText = ""): Promise<JobResult> {
+    const root = requireRoot(conversationId);
+    const docs = readPidevDocs(root);
+    const turns = ctx.readConversationTurns(conversationId);
+    if (extraText.trim()) turns.push({ role: "assistant", text: `[Claude 1:1 논의 결론]\n${extraText.trim()}` });
+    if (turns.length === 0) throw new Error("도면에 반영할 대화 내용이 없습니다.");
+    const res = await fallback.run({
+      systemPrompt: DISTILL_SYSTEM_PROMPT,
+      prompt: buildDistillPrompt({ decisionsMd: docs.decisions, taskMd: docs.task, conversation: turns }),
+      workspaceCwd: root,
+      effort: "medium",
+      purpose: "distill",
+    });
+    if (!res.ok) throw new Error(res.error || "도면 추출 실패");
+    const parsed = parseDistillOutput(res.text);
+    if (!parsed.task) throw new Error("모델 응답에서 task.md 구조를 찾지 못했습니다. 다시 시도해 주세요.");
+    writePidevDoc(root, "task", parsed.task);
+    if (parsed.decisions) writePidevDoc(root, "decisions", parsed.decisions);
+    return { ok: true, snapshot: getSnapshot(root), decisionsUpdated: Boolean(parsed.decisions) };
+  }
+
+  async function handle(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    url: URL,
+    pathname: string
+  ): Promise<boolean> {
+    if (!pathname.startsWith("/api/auditor/")) return false;
+    try {
+      if (req.method === "GET" && pathname === "/api/auditor/state") {
+        const convId = url.searchParams.get("conversationId");
+        const root = ctx.resolveWorkspaceRoot(convId);
+        const probe = claudeRunner.probe();
+        const settings = ctx.getSettings(root);
+        ctx.sendJson(res, 200, {
+          ok: true,
+          claude: { installed: probe.installed, version: probe.version, binPath: probe.binPath },
+          autoAudit: Boolean(settings.autoAuditAfterImplement),
+          snapshot: root && fs.existsSync(root) ? getSnapshot(fs.realpathSync(root)) : null,
+        });
+        return true;
+      }
+
+      if (req.method !== "POST") {
+        ctx.sendJson(res, 404, { error: "Not found" });
+        return true;
+      }
+      const body = await ctx.readJsonBody(req);
+      const convId = (body.conversationId as string) || null;
+
+      switch (pathname) {
+        case "/api/auditor/doc": {
+          const root = requireRoot(convId);
+          const kind = body.kind === "decisions" ? "decisions" : "task";
+          writePidevDoc(root, kind, String(body.content ?? ""));
+          ctx.sendJson(res, 200, { ok: true, snapshot: getSnapshot(root) });
+          return true;
+        }
+        case "/api/auditor/distill": {
+          requireRoot(convId);
+          ctx.sendJson(res, 200, {
+            ok: true,
+            jobId: startJob("distill", convId, () => runDistill(convId!, String(body.extraText || ""))),
+          });
+          return true;
+        }
+        case "/api/auditor/audit": {
+          requireRoot(convId);
+          const jobId = startJob("audit", convId, () =>
+            runAuditJob(convId!, {
+              engine: (body.engine as "auto" | "claude" | "gemini") || "auto",
+              model: (body.model as ClaudeModelChoice) || "auto",
+              thinking: (body.thinking as ThinkingChoice) || "auto",
+            })
+          );
+          ctx.broadcast("auditor", { type: "audit_started", conversationId: convId, jobId });
+          ctx.sendJson(res, 200, { ok: true, jobId });
+          return true;
+        }
+        case "/api/auditor/fix-prompt": {
+          const root = requireRoot(convId);
+          const findings = pickFindings(root, (body.auditId as string) || null, body.findingIds);
+          ctx.sendJson(res, 200, { ok: true, prompt: buildGeminiFixPrompt(findings) });
+          return true;
+        }
+        case "/api/auditor/claude-edit": {
+          const root = requireRoot(convId);
+          const findings = pickFindings(root, (body.auditId as string) || null, body.findingIds);
+          const jobId = startJob("claude-edit", convId, async () => {
+            const out = await runClaudeTurn({
+              conversationId: convId,
+              message: buildClaudeEditPrompt(findings, String(body.instruction || "")),
+              mode: "edit",
+              model: body.model || "auto",
+              thinking: body.thinking || "auto",
+              contexts: { decisions: true, task: true, audit: false, diff: false },
+              target: "timeline",
+            });
+            return out;
+          });
+          ctx.sendJson(res, 200, { ok: true, jobId });
+          return true;
+        }
+        case "/api/auditor/claude-chat": {
+          const jobId = startJob("claude-chat", convId, () => runClaudeTurn(body));
+          ctx.sendJson(res, 200, { ok: true, jobId });
+          return true;
+        }
+        case "/api/auditor/approve": {
+          const root = requireRoot(convId);
+          const out = archiveAndResetTask(root);
+          ctx.sendJson(res, 200, { ok: true, ...out, snapshot: getSnapshot(root) });
+          return true;
+        }
+        case "/api/auditor/rollback": {
+          const root = requireRoot(convId);
+          const out = rollbackTask(root, ctx.checkpointManager);
+          ctx.broadcast("auditor", { type: "rolled_back", conversationId: convId, ...out });
+          ctx.sendJson(res, 200, { ok: true, ...out, snapshot: getSnapshot(root) });
+          return true;
+        }
+        default:
+          ctx.sendJson(res, 404, { error: "Not found" });
+          return true;
+      }
+    } catch (e) {
+      ctx.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      return true;
+    }
+  }
+
+  /** Thin hook called after each Gemini implementation turn (auto audit is OFF by default). */
+  function onImplementationTurnFinished(conversationId: string, patchedRelPaths: string[]): void {
+    if (patchedRelPaths.length === 0) return;
+    const root = ctx.resolveWorkspaceRoot(conversationId);
+    if (!root || !fs.existsSync(root)) return;
+    if (!ctx.getSettings(root).autoAuditAfterImplement) return;
+    if (runningAudits.has(fs.realpathSync(root))) return;
+    const jobId = startJob("audit", conversationId, () => runAuditJob(conversationId, { engine: "auto" }));
+    ctx.broadcast("auditor", { type: "audit_started", conversationId, jobId, auto: true });
+  }
+
+  return { handle, onImplementationTurnFinished, auditService, claudeRunner, fallback, runClaudeTurn, runDistill };
+}

@@ -63,6 +63,15 @@ await Promise.all([
     target: "es2022",
     sourcemap: false,
   }),
+  esbuild.build({
+    entryPoints: [path.join(rootDir, "src", "auditorUi.ts")],
+    outfile: path.join(publicBundle, "auditor-ui.js"),
+    bundle: true,
+    platform: "browser",
+    format: "iife",
+    target: "es2022",
+    sourcemap: false,
+  }),
 ]);
 
 fs.chmodSync(path.join(distElectron, "cli.mjs"), 0o755);

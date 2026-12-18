@@ -1557,6 +1557,7 @@
   <div class="file-pick-pop" id="filePickPopover"></div>
 
   <script src="/bundle/pty-client.js"></script>
+  <script src="/bundle/auditor-ui.js"></script>
   <script>
     const state = {
       projects: [],
@@ -2879,10 +2880,12 @@
       state.activeViewerTabId = null;
       renderViewerTabs();
       renderSidebar();
+      if (window.pidevAuditor) window.pidevAuditor.onViewerClosed();
     }
     $("btnVpClose").onclick = () => closeViewer();
 
     async function openFileViewer(projectRoot, relPath, fullPath, opts = {}) {
+      if (window.pidevAuditor) window.pidevAuditor.onFileViewerOpen();
       const name = relPath.split("/").pop();
       const tabId = opts.existingTabId || `file::${fullPath}`;
       if (!opts.skipDirtyCheck && !confirmDiscardDirtyViewerIfNeeded(tabId)) return;
@@ -3292,6 +3295,8 @@
         bodyWrap.appendChild(txtDiv);
         div.appendChild(bodyWrap);
       } else if (isMarkdown) {
+        const spk = cls === "assistant" && window.pidevAuditor ? window.pidevAuditor.extractSpeaker(content) : null;
+        if (spk) content = spk.body;
         div.dataset.rawMd = content;
         const actions = document.createElement("div");
         actions.className = "msg-actions";
@@ -3302,6 +3307,10 @@
         bodyDiv.className = "msg-body";
         bodyDiv.innerHTML = renderMarkdown(content);
         div.appendChild(bodyDiv);
+        if (cls === "assistant" && window.pidevAuditor) {
+          log.appendChild(div);
+          window.pidevAuditor.decorateMessage(div, spk);
+        }
       } else {
         div.textContent = content;
       }
@@ -5281,6 +5290,18 @@
         openPtyViewer({ launchAgy: msg === "/agy" });
         return;
       }
+      const forceGemini = state.forceGeminiOnce;
+      state.forceGeminiOnce = false;
+      if (!forceGemini && window.pidevAuditor && window.pidevAuditor.shouldHandleComposer(msg)) {
+        input.value = "";
+        composerCollapsedPreview = false;
+        setComposerExpanded(false);
+        state.pendingAttachments = [];
+        renderAttachBar();
+        updateSendButton();
+        window.pidevAuditor.sendFromComposer(msg, attachments);
+        return;
+      }
       input.value = "";
       composerCollapsedPreview = false;
       setComposerExpanded(false);
@@ -6010,6 +6031,20 @@
     });
 
     const es = new EventSource("/api/events");
+    window.pidevHost = {
+      getState: () => state,
+      es,
+      appendMsg,
+      renderMarkdown,
+      openFileViewer,
+      scrollChatToBottom,
+      sendGeminiMessage: (text) => {
+        $("promptInput").value = text;
+        state.forceGeminiOnce = true;
+        sendPrompt();
+      },
+    };
+    if (window.pidevAuditor) window.pidevAuditor.attachHost(window.pidevHost);
     es.addEventListener("status", (e) => {
       const d = JSON.parse(e.data);
       if (d.runningActivities) state.runningActivities = d.runningActivities;

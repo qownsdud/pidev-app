@@ -16,6 +16,7 @@ import {
   type UIModelOption,
 } from "../agy/agyQuotaService.ts";
 import { selectEcoContextPlan } from "../context/autoContextSelector.ts";
+import { createAuditorRouter } from "../auditor/auditorRoutes.ts";
 import { ContextPackager } from "../context/contextPackager.ts";
 import { buildObservationMaskedHistory } from "../context/observationMasker.ts";
 import type { LineRange } from "../context/targetSymbolSlicer.ts";
@@ -316,6 +317,8 @@ export interface StartCompatServerOptions {
   port?: number;
   checkpointsDir?: string;
   mockAgyTurnHandler?: MockAgyTurnHandler;
+  /** Override `claude` binary (tests). `""` disables Claude; omitted = auto-detect (disabled in mock mode). */
+  claudeBinPath?: string | null;
 }
 
 export async function startCompatUiServer(opts: StartCompatServerOptions = {}): Promise<{
@@ -366,6 +369,63 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     }
     return ids;
   }
+
+  // Independent code-audit pipeline (Claude CLI + isolated Gemini fallback) — additive module, thin hooks only
+  const resolveConvWorkspaceRoot = (convId: string | null): string | null => {
+    const conv = getConvMeta(convId);
+    if (!conv) return null;
+    const projectRoot = getConvProjectRoot(convId);
+    return projectRoot || (conv.projectId && conv.cwd !== getPaths().emptyWorkspace ? conv.cwd : null);
+  };
+  const auditor = createAuditorRouter({
+    broadcast,
+    resolveWorkspaceRoot: resolveConvWorkspaceRoot,
+    getConversationCwd: (convId) => getConvMeta(convId)?.cwd || null,
+    appendTimelineMessage: (convId, role, text) => {
+      const conv = getConvMeta(convId);
+      if (!conv) return;
+      appendSessionMessage(convId, conv.cwd, {
+        role,
+        content: role === "user" ? text : [{ type: "text", text }],
+      });
+    },
+    readConversationTurns: (convId) =>
+      readSessionMessages(convId)
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m) => ({
+          role: m.role,
+          text:
+            typeof m.content === "string"
+              ? m.content
+              : m.content
+                  .filter((b) => b.type === "text" && typeof b.text === "string")
+                  .map((b) => b.text as string)
+                  .join("\n"),
+        }))
+        .filter((t) => t.text.trim().length > 0),
+    agyRunner: agyManager,
+    resolveAgySlug: (family, effort) =>
+      quotaService.resolveConcreteModelSlug(`eco:${family}`, effort).slug,
+    checkpointManager,
+    getSettings: (root) => getEffectiveSettings(root),
+    runVerify: opts.mockAgyTurnHandler
+      ? undefined
+      : (root, rels) => {
+          const settings = getEffectiveSettings(root);
+          return runVerifyGate(root, rels, {
+            ...settings,
+            verifyEnabled: true,
+            verifyCommand: settings.verifyCommand || detectRecommendedVerifyCommand(root),
+          });
+        },
+    serenaSymbolsOverview: opts.mockAgyTurnHandler
+      ? undefined
+      : (root, rel) => serenaPool.getSymbolsOverview(root, rel),
+    claudeBinPath:
+      opts.claudeBinPath !== undefined ? opts.claudeBinPath : opts.mockAgyTurnHandler ? "" : undefined,
+    readJsonBody,
+    sendJson,
+  });
 
   function getRunningActivities(): Record<
     string,
@@ -1276,6 +1336,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       void quotaService.getQuotaSnapshot(true).then(() => {
         broadcast("auth-done", { refreshedAt: Date.now() });
       });
+      auditor.onImplementationTurnFinished(sess.conversationId, patchedRelPaths);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg !== "ABORTED") {
@@ -1711,6 +1772,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
     const pathname = url.pathname;
+
+    if (pathname.startsWith("/api/auditor/") && (await auditor.handle(req, res, url, pathname))) {
+      return;
+    }
 
     if (req.method === "GET" && pathname === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

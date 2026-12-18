@@ -202,6 +202,20 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     };
     const convId = convJson.conversation.id;
     assert.equal(convJson.state.model.id, "auto:auto");
+
+    // Auditor thin hook: routes mounted, Claude disabled in mock mode → Gemini-only fallback, .pidev/ created
+    assert.ok(htmlText.includes('src="/bundle/auditor-ui.js"'));
+    const audStateRes = await fetch(`${started.url}/api/auditor/state?conversationId=${encodeURIComponent(convId)}`);
+    assert.equal(audStateRes.status, 200);
+    const audState = (await audStateRes.json()) as {
+      claude: { installed: boolean };
+      autoAudit: boolean;
+      snapshot: { task: string; decisions: string } | null;
+    };
+    assert.equal(audState.claude.installed, false);
+    assert.equal(audState.autoAudit, false);
+    assert.ok(audState.snapshot?.task.includes("# Current Task"));
+    assert.ok(fs.existsSync(path.join(wsProjectDir, ".pidev", "task.md")));
     assert.equal(convJson.state.thinkingLevel, "auto");
     assert.ok(convJson.models.some((m) => m.id === "agent:gemini-4-carbon"));
     assert.ok(!convJson.models.some((m) => m.id.includes("claude")));

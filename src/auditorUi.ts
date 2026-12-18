@@ -1,0 +1,1125 @@
+/**
+ * pidev Auditor UI (browser IIFE bundle → public/bundle/auditor-ui.js)
+ *
+ * Additive layer on top of public/index.html:
+ *  - Composer: [engine: Gemini | Claude] + Claude-specific [model · mode · think] slots
+ *  - Timeline: speaker badges, audit banner + summary card with @claude / To: Claude / [감사 리포트 보기]
+ *  - Right pane workflow tabs: [파일] [도면] [감사 리포트] [Claude 대화]
+ *  - Settings: "구현 완료 후 자동 감사 실행" switch
+ * The host page exposes `window.pidevHost`; this module never re-implements existing viewers.
+ */
+
+import type {
+  AuditFinding,
+  AuditReport,
+  FactLocation,
+  PidevStateSnapshot,
+} from "./types/auditorBridge.ts";
+
+interface PidevHost {
+  getState(): {
+    activeConversationId: string | null;
+    viewerTabs: Array<{ id: string; type: string; fullPath?: string }>;
+    viewerState: { type?: string; fullPath?: string } | null;
+  };
+  es: EventSource;
+  appendMsg(cls: string, content: string, isMarkdown?: boolean): HTMLElement;
+  renderMarkdown(text: string): string;
+  openFileViewer(root: string, rel: string, full: string, opts?: { line?: number | null }): Promise<void>;
+  sendGeminiMessage(text: string): void;
+  scrollChatToBottom(force?: boolean): void;
+}
+
+type WfTab = "file" | "blueprint" | "report" | "chat";
+type Engine = "gemini" | "claude";
+
+interface ChatMsg {
+  role: "user" | "claude";
+  text: string;
+  meta?: string;
+  pending?: boolean;
+}
+
+interface ChatState {
+  sessionId: string;
+  resumed: boolean;
+  messages: ChatMsg[];
+  contexts: { decisions: boolean; task: boolean; audit: boolean; diff: boolean; openFile: boolean };
+  focusFindingId: string | null;
+}
+
+const SPEAKER_RE = /^<!--pidev:speaker=([\w-]+)(?:;audit=([\w.-]+))?-->\s*\n?/;
+
+const S = {
+  host: null as PidevHost | null,
+  convId: null as string | null,
+  snapshot: null as PidevStateSnapshot | null,
+  claudeInstalled: false,
+  claudeVersion: "" as string,
+  autoAudit: false,
+  activeWf: "file" as WfTab,
+  docTab: "task" as "task" | "decisions",
+  drafts: { task: null as string | null, decisions: null as string | null },
+  selected: new Set<string>(),
+  engine: (localStorage.getItem("pidev.engine") === "claude" ? "claude" : "gemini") as Engine,
+  chats: new Map<string, ChatState>(),
+  jobs: new Map<string, { resolve: (v: Record<string, unknown>) => void }>(),
+  earlyJobResults: new Map<string, Record<string, unknown>>(),
+  busy: new Set<string>(),
+  auditRunning: false,
+};
+
+const $ = (id: string): HTMLElement | null => document.getElementById(id);
+
+function esc(s: unknown): string {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function uuid(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+function chatState(): ChatState {
+  const key = S.convId || "_";
+  let st = S.chats.get(key);
+  if (!st) {
+    st = {
+      sessionId: uuid(),
+      resumed: false,
+      messages: [],
+      contexts: { decisions: true, task: true, audit: false, diff: false, openFile: false },
+      focusFindingId: null,
+    };
+    S.chats.set(key, st);
+  }
+  return st;
+}
+
+async function api<T = Record<string, unknown>>(url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, body === undefined
+    ? undefined
+    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function runJob(url: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const { jobId } = await api<{ jobId: string }>(url, body);
+  const early = S.earlyJobResults.get(jobId);
+  if (early) {
+    S.earlyJobResults.delete(jobId);
+    return early;
+  }
+  return new Promise((resolve) => S.jobs.set(jobId, { resolve }));
+}
+
+function toast(text: string, isError = false): void {
+  let el = $("auditorToast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "auditorToast";
+    el.className = "aud-toast";
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.classList.toggle("err", isError);
+  el.classList.add("show");
+  clearTimeout((el as HTMLElement & { _t?: number })._t);
+  (el as HTMLElement & { _t?: number })._t = window.setTimeout(() => el!.classList.remove("show"), 3200);
+}
+
+// ---------------------------------------------------------------------------
+// Styles
+// ---------------------------------------------------------------------------
+
+const CSS = `
+.spk-badge{display:inline-flex;align-items:center;gap:4px;font-family:var(--sans);font-size:10.5px;font-weight:700;letter-spacing:.02em;padding:1px 8px;border-radius:999px;margin-bottom:6px;border:1px solid}
+.spk-gemini{color:#3730a3;background:#eef2ff;border-color:#c7d2fe}
+.spk-claude{color:#9a3412;background:#fff7ed;border-color:#fdba74}
+.spk-auditor{color:#115e59;background:#f0fdfa;border-color:#99f6e4}
+.msg.assistant.speaker-claude{border-left:3px solid #fb923c;padding-left:12px}
+.msg.assistant.speaker-auditor{border-left:3px solid #2dd4bf;padding-left:12px}
+.aud-banner{max-width:1040px;width:100%;margin:6px auto 2px;display:flex;align-items:center;gap:10px;font-family:var(--sans);font-size:11px;color:var(--muted)}
+.aud-banner:before,.aud-banner:after{content:"";flex:1;border-top:1px dashed var(--border-strong)}
+.aud-banner b{color:#9a3412;font-weight:700}
+.aud-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.aud-btn{height:26px;padding:0 10px;border-radius:7px;border:1px solid var(--border-strong);background:var(--bg-panel);color:var(--text-strong);font-family:var(--sans);font-size:11.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:background .12s,border-color .12s}
+.aud-btn:hover:not(:disabled){border-color:var(--accent);background:var(--accent-soft)}
+.aud-btn:disabled{opacity:.45;cursor:not-allowed}
+.aud-btn.primary{background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;border-color:transparent}
+.aud-btn.claude{color:#9a3412;border-color:#fdba74;background:#fff7ed}
+.aud-btn.danger{color:#be123c;border-color:#fda4af;background:#fff1f2}
+.aud-btn.ok{color:#047857;border-color:#6ee7b7;background:#ecfdf5}
+.aud-pending{font-size:12.5px;color:var(--muted);padding:6px 2px}
+.wf-tabs{display:flex;gap:6px;padding:6px 10px;border-bottom:1px solid var(--border);background:#fff;flex-shrink:0}
+.wf-tab{height:26px;padding:0 11px;border-radius:999px;border:1px solid var(--border-strong);background:var(--bg-panel);color:var(--muted);font-family:var(--sans);font-size:11.5px;font-weight:600;cursor:pointer;line-height:1.4}
+.wf-tab.active{color:#3730a3;border-color:#818cf8;background:var(--accent-soft)}
+.wf-tab .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#f97316;margin-left:5px;vertical-align:middle}
+.wf-panel{flex:1;min-height:0;display:none;flex-direction:column;overflow:hidden;background:var(--bg-elev,#fff)}
+.wf-panel.show{display:flex}
+.wf-scroll{flex:1;min-height:0;overflow-y:auto;padding:12px 14px 16px;display:flex;flex-direction:column;gap:12px}
+.wf-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border);flex-shrink:0;flex-wrap:wrap}
+.wf-title{font-family:var(--sans);font-size:13px;font-weight:700;color:var(--text-strong)}
+.wf-sub{font-size:10.5px;color:var(--muted);font-weight:500;margin-left:6px}
+.wf-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.wf-subtabs{display:flex;gap:6px;padding:8px 14px 0;flex-shrink:0}
+.wf-editor{flex:1;min-height:0;margin:8px 14px;border:1px solid var(--border-strong);border-radius:10px;padding:10px 12px;font-family:var(--mono);font-size:12.5px;line-height:1.6;resize:none;outline:none;background:var(--bg-panel);color:var(--text-strong)}
+.wf-editor:focus{border-color:var(--accent)}
+.wf-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0 14px 10px;flex-shrink:0}
+.wf-status{font-size:11px;color:var(--muted)}
+.wf-empty{padding:28px 18px;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.7}
+.aud-card{border:1px solid var(--border);border-radius:12px;background:#fff;box-shadow:var(--shadow-xs);overflow:hidden}
+.aud-card-h{padding:9px 12px;border-bottom:1px solid var(--border);font-family:var(--sans);font-size:12px;font-weight:700;color:var(--text-strong);display:flex;justify-content:space-between;align-items:center;gap:6px;background:#f8fafd}
+.aud-card-b{padding:10px 12px;font-size:12.5px;line-height:1.6;color:var(--text)}
+.aud-verdict{font-size:13.5px;font-weight:600;color:var(--text-strong);line-height:1.55}
+.aud-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:10.5px;font-weight:700;border:1px solid;font-family:var(--sans);line-height:1.5;white-space:nowrap}
+.p-ok{color:#047857;background:#ecfdf5;border-color:#6ee7b7}
+.p-warn{color:#b45309;background:#fffbeb;border-color:#fcd34d}
+.p-err{color:#be123c;background:#fff1f2;border-color:#fda4af}
+.p-mute{color:var(--muted);background:var(--bg-panel);border-color:var(--border-strong)}
+.p-crit{color:#fff;background:#e11d48;border-color:#e11d48}
+.p-nit{color:#475569;background:#f1f5f9;border-color:#cbd5e1}
+.aud-badges{display:flex;flex-wrap:wrap;gap:6px}
+.aud-list{margin:6px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+.aud-list li{font-size:12px}
+.aud-ptr{font-family:var(--mono);font-size:11px;color:#0369a1;background:#e0f2fe;border:1px solid #7dd3fc;border-radius:6px;padding:0 6px;cursor:pointer;line-height:1.6;display:inline-block}
+.aud-ptr:hover{background:#bae6fd}
+.aud-flow{display:flex;flex-direction:column;gap:4px;margin:4px 0 0;padding:0;list-style:none;counter-reset:fl}
+.aud-flow li{counter-increment:fl;padding:5px 8px 5px 30px;border-radius:8px;background:var(--bg-panel);position:relative;font-size:12px}
+.aud-flow li:before{content:counter(fl);position:absolute;left:8px;top:5px;font-weight:700;color:var(--muted);font-size:11px}
+.aud-flow li.dev{background:#fff7ed;border:1px solid #fdba74}
+.aud-flow li .note{display:block;color:#9a3412;font-size:11px;margin-top:2px}
+.aud-agreed{font-size:11.5px;color:var(--muted);margin:2px 0 8px;white-space:pre-wrap}
+.aud-struct{font-family:var(--mono);font-size:11px;line-height:1.6;margin-top:6px}
+.aud-struct .add{color:#047857}.aud-struct .rem{color:#be123c}.aud-struct .chg{color:#b45309}
+.aud-find{border:1px solid var(--border);border-radius:10px;padding:8px 10px;display:flex;gap:8px;align-items:flex-start;background:#fff}
+.aud-find.CRITICAL{border-color:#fda4af;background:#fff8f9}
+.aud-find.WARN{border-color:#fcd34d;background:#fffdf5}
+.aud-find input{margin-top:3px}
+.aud-find-body{flex:1;min-width:0}
+.aud-find-title{font-weight:600;color:var(--text-strong);font-size:12.5px}
+.aud-find-meta{font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.55}
+.aud-find-tools{display:flex;gap:6px;align-items:center;margin-top:5px;flex-wrap:wrap}
+.aud-decide{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;padding:9px 14px;border-top:1px solid var(--border);background:#fff;flex-shrink:0}
+.aud-pre{white-space:pre-wrap;font-family:var(--mono);font-size:11px;background:var(--bg-panel);border-radius:8px;padding:8px;max-height:220px;overflow:auto;margin-top:6px}
+.aud-chips{display:flex;gap:6px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--border);flex-shrink:0}
+.aud-chip{height:24px;padding:0 9px;border-radius:999px;border:1px dashed var(--border-strong);background:#fff;color:var(--muted);font-size:11px;font-weight:600;cursor:pointer;font-family:var(--sans)}
+.aud-chip.on{border-style:solid;border-color:#fdba74;background:#fff7ed;color:#9a3412}
+.aud-focus{margin:8px 14px 0;padding:6px 10px;border-radius:8px;background:#fff7ed;border:1px solid #fdba74;font-size:11.5px;color:#9a3412;display:flex;justify-content:space-between;gap:8px;flex-shrink:0}
+.aud-chat-msg{max-width:100%;border-radius:10px;padding:8px 11px;font-size:13px;line-height:1.65}
+.aud-chat-msg.user{align-self:flex-end;background:linear-gradient(135deg,#eef2ff,#f5f3ff);border:1px solid #c7d2fe;white-space:pre-wrap;max-width:88%}
+.aud-chat-msg.claude{background:#fff;border:1px solid #fed7aa}
+.aud-chat-meta{font-size:10.5px;color:var(--muted);margin-top:4px}
+.aud-composer{border-top:1px solid var(--border);padding:8px 12px 10px;display:flex;flex-direction:column;gap:6px;flex-shrink:0;background:#fff}
+.aud-composer textarea{width:100%;min-height:58px;max-height:30vh;border:1px solid var(--border-strong);border-radius:10px;padding:8px 10px;font-family:var(--sans);font-size:14.5px;line-height:1.6;resize:vertical;outline:none;box-sizing:border-box}
+.aud-composer textarea:focus{border-color:#fb923c}
+.aud-hdr-btns{margin-left:auto;display:flex;gap:6px}
+.aud-toast{position:fixed;right:18px;bottom:18px;z-index:9999;background:#111827;color:#fff;padding:9px 14px;border-radius:10px;font-size:12.5px;opacity:0;transform:translateY(8px);transition:all .18s;pointer-events:none;max-width:420px}
+.aud-toast.show{opacity:1;transform:none}
+.aud-toast.err{background:#be123c}
+.aud-setting{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);margin:0 0 12px}
+`;
+
+// ---------------------------------------------------------------------------
+// Timeline speaker decoration
+// ---------------------------------------------------------------------------
+
+function extractSpeaker(content: string): { speaker: string; auditId: string | null; body: string } | null {
+  const m = String(content || "").match(SPEAKER_RE);
+  if (!m) return null;
+  return { speaker: m[1], auditId: m[2] || null, body: content.slice(m[0].length) };
+}
+
+function speakerLabel(speaker: string): { cls: string; text: string } {
+  if (speaker === "claude") return { cls: "spk-claude", text: "Claude" };
+  if (speaker === "auditor") return { cls: "spk-auditor", text: "Auditor · Gemini 분리 스트림" };
+  return { cls: "spk-gemini", text: "Gemini" };
+}
+
+function buildBanner(): HTMLElement {
+  const b = document.createElement("div");
+  b.className = "aud-banner";
+  b.innerHTML = `<span><b>Claude 감사 실행</b> (수신: decisions.md, task.md, git diff, 검증 결과)</span>`;
+  return b;
+}
+
+function decorateMessage(div: HTMLElement, info: { speaker: string; auditId: string | null } | null): void {
+  const speaker = info?.speaker || "gemini";
+  const lbl = speakerLabel(speaker);
+  div.classList.add(`speaker-${speaker}`);
+  if (!div.querySelector(":scope > .spk-badge")) {
+    const badge = document.createElement("div");
+    badge.className = `spk-badge ${lbl.cls}`;
+    badge.textContent = lbl.text;
+    const body = div.querySelector(":scope > .msg-body");
+    div.insertBefore(badge, body || div.firstChild);
+  }
+  if (info?.auditId) {
+    const prev = div.previousElementSibling;
+    if (!prev || !prev.classList.contains("aud-banner")) {
+      div.parentElement?.insertBefore(buildBanner(), div);
+    }
+    const bar = document.createElement("div");
+    bar.className = "aud-actions";
+    bar.innerHTML = `
+      <button type="button" class="aud-btn claude" data-aud="chat">@claude</button>
+      <button type="button" class="aud-btn claude" data-aud="to">To: Claude</button>
+      <button type="button" class="aud-btn primary" data-aud="report">감사 리포트 보기</button>`;
+    bar.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest("button");
+      if (!btn) return;
+      e.stopPropagation();
+      const act = btn.getAttribute("data-aud");
+      if (act === "report") openWf("report");
+      else openChat({ withAudit: true, prefill: act === "to" ? "감사 결과에 대해: " : "" });
+    });
+    div.appendChild(bar);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Composer: [engine] + Claude [model · mode · think]
+// ---------------------------------------------------------------------------
+
+function makeField(label: string, id: string, options: Array<[string, string]>, title: string): HTMLLabelElement {
+  const lab = document.createElement("label");
+  lab.className = "sel-field";
+  lab.title = title;
+  lab.innerHTML = `<span class="sel-k">${esc(label)}</span><select class="sel" id="${id}">${options
+    .map(([v, t]) => `<option value="${v}">${esc(t)}</option>`)
+    .join("")}</select>`;
+  return lab;
+}
+
+function injectComposer(): void {
+  const left = document.querySelector(".composer-left");
+  const modelSel = $("modelSelect");
+  if (!left || !modelSel || $("engineSelect")) return;
+  const geminiModelField = modelSel.closest(".sel-field");
+  const engineField = makeField("engine", "engineSelect", [["gemini", "Gemini"], ["claude", "Claude"]], "실행 엔진 (Gemini: 설계·구현 / Claude: 독립 감사·질의)");
+  left.insertBefore(engineField, geminiModelField);
+
+  const thinkField = $("thinkingSelect")?.closest(".sel-field");
+  const cModel = makeField("model", "claudeModelSelect", [["auto", "Auto"], ["sonnet", "Sonnet"], ["opus", "Opus"], ["haiku", "Haiku"]], "Claude 모델 (Auto: 질의·일반 감사 Sonnet / 고난도 Opus)");
+  const cMode = makeField("mode", "claudeModeSelect", [["auto", "Auto"], ["audit", "Audit"], ["edit", "Edit"]], "Claude 모드 (Auto: 질의·감사는 읽기 전용 Audit / 명시적 수정 지시만 체크포인트 후 Edit)");
+  const cThink = makeField("think", "claudeThinkSelect", [["auto", "Auto"], ["off", "Off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]], "Claude 생각 깊이");
+  for (const f of [cModel, cMode, cThink]) {
+    f.classList.add("claude-slot");
+    f.style.display = "none";
+  }
+  // Claude slots sit right after the Gemini think slot: model → mode → think
+  thinkField?.after(cModel);
+  cModel.after(cMode);
+  cMode.after(cThink);
+
+  for (const id of ["claudeModelSelect", "claudeModeSelect", "claudeThinkSelect"]) {
+    const sel = $(id) as HTMLSelectElement;
+    sel.value = localStorage.getItem(`pidev.${id}`) || "auto";
+    sel.addEventListener("change", () => localStorage.setItem(`pidev.${id}`, sel.value));
+  }
+  const engineSel = $("engineSelect") as HTMLSelectElement;
+  engineSel.addEventListener("change", () => {
+    S.engine = engineSel.value === "claude" ? "claude" : "gemini";
+    localStorage.setItem("pidev.engine", S.engine);
+    applyEngine();
+  });
+  applyEngine();
+}
+
+function applyEngine(): void {
+  const engineSel = $("engineSelect") as HTMLSelectElement | null;
+  if (!engineSel) return;
+  const claudeOpt = engineSel.querySelector('option[value="claude"]') as HTMLOptionElement;
+  claudeOpt.disabled = !S.claudeInstalled;
+  const field = engineSel.closest(".sel-field") as HTMLElement;
+  field.title = S.claudeInstalled
+    ? `실행 엔진 (Claude ${S.claudeVersion})`
+    : "Claude Code CLI 미설치 — `npm i -g @anthropic-ai/claude-code` 설치 후 로그인하면 활성화됩니다 (현재 Gemini 단독 모드)";
+  if (!S.claudeInstalled && S.engine === "claude") S.engine = "gemini";
+  engineSel.value = S.engine;
+  const isClaude = S.engine === "claude";
+  for (const id of ["modelSelect", "gearSelect", "thinkingSelect"]) {
+    const f = $(id)?.closest(".sel-field") as HTMLElement | null;
+    if (f) f.style.display = isClaude ? "none" : "";
+  }
+  document.querySelectorAll<HTMLElement>(".claude-slot").forEach((f) => (f.style.display = isClaude ? "" : "none"));
+  const quota = $("composerQuotaBadge");
+  if (quota) quota.style.display = isClaude ? "none" : "";
+}
+
+function claudeSlots(): { model: string; mode: string; thinking: string } {
+  return {
+    model: ($("claudeModelSelect") as HTMLSelectElement | null)?.value || "auto",
+    mode: ($("claudeModeSelect") as HTMLSelectElement | null)?.value || "auto",
+    thinking: ($("claudeThinkSelect") as HTMLSelectElement | null)?.value || "auto",
+  };
+}
+
+function shouldHandleComposer(msg: string): boolean {
+  return /^@claude\b/i.test(msg.trim()) || (S.engine === "claude" && S.claudeInstalled);
+}
+
+async function sendFromComposer(msg: string, attachments: Array<{ fullPath?: string; name?: string }> = []): Promise<void> {
+  const host = S.host;
+  if (!host) return;
+  const convId = host.getState().activeConversationId;
+  if (!convId) {
+    host.appendMsg("sys", "[warn] 먼저 좌측에서 폴더나 대화를 선택하세요.");
+    return;
+  }
+  const explicit = /^@claude\b/i.test(msg.trim());
+  let text = msg.trim().replace(/^@claude\b\s*/i, "");
+  const paths = attachments.map((a) => a.fullPath).filter(Boolean);
+  if (paths.length) text += `\n\n첨부 파일 경로:\n${paths.map((p) => `- ${p}`).join("\n")}`;
+  if (!text) return;
+  host.appendMsg("user", explicit ? msg.trim() : `@claude ${msg.trim()}`);
+  const pending = host.appendMsg("assistant", "<!--pidev:speaker=claude-->\n", true);
+  const body = pending.querySelector(".msg-body");
+  if (body) body.innerHTML = `<div class="aud-pending">Claude 응답 생성 중...</div>`;
+  const slots = S.engine === "claude" ? claudeSlots() : { model: "auto", mode: "auto", thinking: "auto" };
+  try {
+    const r = await runJob("/api/auditor/claude-chat", {
+      conversationId: convId,
+      message: text,
+      target: "timeline",
+      contexts: { decisions: true, task: true },
+      ...slots,
+    });
+    if (!r.ok) throw new Error(String(r.error || "Claude 호출 실패"));
+    const finalText = String(r.text || "");
+    pending.dataset.rawMd = finalText;
+    if (body) body.innerHTML = host.renderMarkdown(finalText);
+    if (r.engine !== "claude") {
+      pending.classList.remove("speaker-claude");
+      pending.classList.add("speaker-auditor");
+      const b = pending.querySelector(".spk-badge");
+      if (b) {
+        b.className = "spk-badge spk-auditor";
+        b.textContent = "Auditor · Gemini 분리 스트림";
+      }
+    }
+    if (r.checkpointId) toast("Claude Edit 완료 — 수정 전 체크포인트 저장됨 ([롤백]으로 복구 가능)");
+    host.scrollChatToBottom(false);
+    void refreshState();
+  } catch (e) {
+    if (body) body.innerHTML = `<div class="aud-pending" style="color:var(--err)">오류: ${esc((e as Error).message)}</div>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Right pane workflow tabs
+// ---------------------------------------------------------------------------
+
+function injectWorkflowPane(): void {
+  const pane = $("viewerPane");
+  if (!pane || $("wfTabs")) return;
+  const tabs = document.createElement("div");
+  tabs.className = "wf-tabs";
+  tabs.id = "wfTabs";
+  tabs.innerHTML = `
+    <button type="button" class="wf-tab" data-wf="file">파일</button>
+    <button type="button" class="wf-tab" data-wf="blueprint">도면</button>
+    <button type="button" class="wf-tab" data-wf="report">감사 리포트</button>
+    <button type="button" class="wf-tab" data-wf="chat">Claude 대화</button>`;
+  tabs.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest("[data-wf]");
+    if (b) openWf(b.getAttribute("data-wf") as WfTab);
+  });
+  pane.insertBefore(tabs, pane.firstChild);
+  const panel = document.createElement("div");
+  panel.className = "wf-panel";
+  panel.id = "wfPanel";
+  pane.appendChild(panel);
+
+  const hdr = document.querySelector(".center-hdr");
+  if (hdr && !$("audHdrBtns")) {
+    const g = document.createElement("div");
+    g.className = "aud-hdr-btns";
+    g.id = "audHdrBtns";
+    g.innerHTML = `
+      <button type="button" class="aud-btn" data-wf="blueprint" title="도면 (.pidev/task.md · decisions.md)">도면</button>
+      <button type="button" class="aud-btn" data-wf="report" title="감사 리포트">감사</button>
+      <button type="button" class="aud-btn claude" data-wf="chat" title="Claude 1:1 대화">Claude</button>`;
+    g.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest("[data-wf]");
+      if (b) openWf(b.getAttribute("data-wf") as WfTab);
+    });
+    hdr.appendChild(g);
+  }
+}
+
+function setFileViewVisible(visible: boolean): void {
+  for (const sel of ["#viewerTabs", "#viewerPane > .vp-hdr", "#vpBody"]) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el) el.style.display = visible ? "" : "none";
+  }
+}
+
+function openWf(tab: WfTab): void {
+  S.activeWf = tab;
+  const pane = $("viewerPane");
+  if (!pane) return;
+  pane.classList.remove("hidden");
+  $("resizerViewer")?.classList.remove("hidden");
+  document.querySelectorAll<HTMLElement>("#wfTabs .wf-tab").forEach((b) =>
+    b.classList.toggle("active", b.getAttribute("data-wf") === tab)
+  );
+  const panel = $("wfPanel")!;
+  if (tab === "file") {
+    panel.classList.remove("show");
+    setFileViewVisible(true);
+    const host = S.host;
+    const body = $("vpBody");
+    if (host && body && host.getState().viewerTabs.length === 0 && !body.innerHTML.trim()) {
+      body.innerHTML = `<div class="wf-empty">좌측 탐색기에서 파일을 선택하거나, 감사 리포트의 <b>파일:라인</b> 포인터를 누르면 이곳에 열립니다.</div>`;
+    }
+    return;
+  }
+  setFileViewVisible(false);
+  panel.classList.add("show");
+  renderPanel();
+}
+
+function renderPanel(): void {
+  if (S.activeWf === "blueprint") renderBlueprint();
+  else if (S.activeWf === "report") renderReport();
+  else if (S.activeWf === "chat") renderChat();
+  const reportTab = document.querySelector('#wfTabs [data-wf="report"]');
+  if (reportTab) reportTab.innerHTML = `감사 리포트${S.snapshot?.latestAudit ? '<span class="dot"></span>' : ""}`;
+}
+
+function noWorkspaceHtml(): string {
+  return `<div class="wf-empty">이 대화는 프로젝트 폴더에 연결되어 있지 않습니다.<br/>좌측 탐색기에서 프로젝트 폴더(또는 하위 폴더)를 선택한 대화에서 사용할 수 있습니다.</div>`;
+}
+
+// ---- [도면]
+function renderBlueprint(): void {
+  const panel = $("wfPanel")!;
+  if (!S.snapshot) {
+    panel.innerHTML = noWorkspaceHtml();
+    return;
+  }
+  const kind = S.docTab;
+  const value = S.drafts[kind] ?? (kind === "task" ? S.snapshot.task : S.snapshot.decisions);
+  panel.innerHTML = `
+    <div class="wf-head">
+      <div class="wf-title">도면<span class="wf-sub">${esc(S.snapshot.workspaceRoot)}/.pidev${S.snapshot.isGitRepo ? " · .git/info/exclude 등록됨" : ""}</span></div>
+      <div class="wf-row">
+        <button type="button" class="aud-btn" data-act="distill" ${S.busy.has("distill") ? "disabled" : ""}>${S.busy.has("distill") ? "도면 추출 중..." : "대화 결과 → 도면 반영"}</button>
+        <button type="button" class="aud-btn primary" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "감사 실행 중..." : "클로드 감사"}</button>
+      </div>
+    </div>
+    <div class="wf-subtabs">
+      <button type="button" class="wf-tab ${kind === "task" ? "active" : ""}" data-doc="task">task.md${S.drafts.task !== null ? " •" : ""}</button>
+      <button type="button" class="wf-tab ${kind === "decisions" ? "active" : ""}" data-doc="decisions">decisions.md${S.drafts.decisions !== null ? " •" : ""}</button>
+    </div>
+    <textarea class="wf-editor" id="wfEditor" spellcheck="false"></textarea>
+    <div class="wf-foot"><span class="wf-status" id="wfStatus">${S.drafts[kind] !== null ? "저장되지 않은 변경사항" : "Ctrl+S 저장"}</span><button type="button" class="aud-btn ok" data-act="save">저장</button></div>`;
+  const ed = $("wfEditor") as HTMLTextAreaElement;
+  ed.value = value;
+  ed.addEventListener("input", () => {
+    S.drafts[kind] = ed.value;
+    const st = $("wfStatus");
+    if (st) st.textContent = "저장되지 않은 변경사항";
+  });
+  ed.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void saveDoc();
+    }
+  });
+  panel.querySelectorAll<HTMLElement>("[data-doc]").forEach((b) =>
+    b.addEventListener("click", () => {
+      S.docTab = b.getAttribute("data-doc") as "task" | "decisions";
+      renderBlueprint();
+    })
+  );
+  panel.querySelector('[data-act="save"]')?.addEventListener("click", () => void saveDoc());
+  panel.querySelector('[data-act="distill"]')?.addEventListener("click", () => void distill());
+  panel.querySelector('[data-act="audit"]')?.addEventListener("click", () => void startAudit());
+}
+
+async function saveDoc(): Promise<void> {
+  const kind = S.docTab;
+  const ed = $("wfEditor") as HTMLTextAreaElement | null;
+  if (!ed || !S.convId) return;
+  try {
+    const r = await api<{ snapshot: PidevStateSnapshot }>("/api/auditor/doc", { conversationId: S.convId, kind, content: ed.value });
+    S.snapshot = r.snapshot;
+    S.drafts[kind] = null;
+    const st = $("wfStatus");
+    if (st) st.textContent = `저장됨 (${new Date().toLocaleTimeString()})`;
+    renderBlueprint();
+  } catch (e) {
+    toast(`저장 실패: ${(e as Error).message}`, true);
+  }
+}
+
+async function distill(extraText = ""): Promise<void> {
+  if (!S.convId) return;
+  if ((S.drafts.task !== null || S.drafts.decisions !== null) && !confirm("저장하지 않은 도면 편집 내용이 있습니다. 대화 결과로 덮어쓸까요?")) return;
+  S.busy.add("distill");
+  renderPanel();
+  try {
+    const r = await runJob("/api/auditor/distill", { conversationId: S.convId, extraText });
+    if (!r.ok) throw new Error(String(r.error || "도면 추출 실패"));
+    S.snapshot = r.snapshot as PidevStateSnapshot;
+    S.drafts = { task: null, decisions: null };
+    toast(r.decisionsUpdated ? "task.md · decisions.md 갱신 완료" : "task.md 갱신 완료");
+  } catch (e) {
+    toast((e as Error).message, true);
+  } finally {
+    S.busy.delete("distill");
+    if (S.activeWf !== "blueprint") openWf("blueprint");
+    else renderPanel();
+  }
+}
+
+// ---- Audit start/finish
+async function startAudit(): Promise<void> {
+  const host = S.host;
+  if (!host || !S.convId) return;
+  if (S.drafts.task !== null || S.drafts.decisions !== null) {
+    if (!confirm("저장하지 않은 도면 편집 내용이 있습니다. 저장된 도면 기준으로 감사할까요?")) return;
+  }
+  try {
+    S.auditRunning = true;
+    renderPanel();
+    const slots = S.engine === "claude" ? claudeSlots() : { model: "auto", thinking: "auto" };
+    await api("/api/auditor/audit", { conversationId: S.convId, engine: "auto", model: slots.model, thinking: slots.thinking });
+  } catch (e) {
+    S.auditRunning = false;
+    renderPanel();
+    toast(`감사 시작 실패: ${(e as Error).message}`, true);
+  }
+}
+
+function showPendingAudit(): void {
+  const log = $("chatLog");
+  if (!log || log.querySelector(".aud-live")) return;
+  const wrap = document.createElement("div");
+  wrap.className = "aud-live";
+  wrap.style.cssText = "display:flex;flex-direction:column;gap:4px;width:100%";
+  wrap.appendChild(buildBanner());
+  const card = document.createElement("div");
+  card.className = "msg assistant speaker-claude";
+  card.innerHTML = `<div class="spk-badge spk-claude">Claude</div><div class="aud-pending">독립 감사 실행 중... (로컬 정적 팩트 수집 → 감사 호출)</div>`;
+  wrap.appendChild(card);
+  log.appendChild(wrap);
+  S.host?.scrollChatToBottom(false);
+}
+
+function clearPendingAudit(errorText?: string): void {
+  const live = document.querySelector("#chatLog .aud-live");
+  if (!live) return;
+  if (errorText) {
+    const p = live.querySelector(".aud-pending");
+    if (p) {
+      p.textContent = `감사 실패: ${errorText}`;
+      (p as HTMLElement).style.color = "var(--err)";
+    }
+    live.classList.remove("aud-live");
+  } else {
+    live.remove();
+  }
+}
+
+// ---- [감사 리포트]
+function severityPill(sev: string): string {
+  const cls = sev === "CRITICAL" ? "p-crit" : sev === "WARN" ? "p-warn" : "p-nit";
+  return `<span class="aud-pill ${cls}">${esc(sev)}</span>`;
+}
+
+function ptrHtml(file: string | null, line: number | null): string {
+  if (!file) return "";
+  return `<span class="aud-ptr" data-file="${esc(file)}" data-line="${line ?? ""}">${esc(file)}${line ? `:${line}` : ""}</span>`;
+}
+
+function locList(items: FactLocation[]): string {
+  if (!items.length) return "";
+  return `<ul class="aud-list">${items
+    .slice(0, 30)
+    .map((l) => `<li>${ptrHtml(l.file, l.line)} <span style="color:var(--muted)">${esc(l.snippet)}</span></li>`)
+    .join("")}</ul>`;
+}
+
+function agreedFlowLines(taskMd: string): string {
+  const lines = taskMd.split(/\r?\n/);
+  const s = lines.findIndex((l) => /^##\s*3\./.test(l.trim()));
+  if (s === -1) return "";
+  const out: string[] = [];
+  for (let i = s + 1; i < lines.length && !/^##\s/.test(lines[i].trim()); i++) if (lines[i].trim()) out.push(lines[i].trim());
+  return out.join("\n");
+}
+
+function renderReport(): void {
+  const panel = $("wfPanel")!;
+  if (!S.snapshot) {
+    panel.innerHTML = noWorkspaceHtml();
+    return;
+  }
+  const rep = S.snapshot.latestAudit as AuditReport | null;
+  if (!rep) {
+    panel.innerHTML = `<div class="wf-empty">아직 감사 리포트가 없습니다.<br/>도면을 확정한 뒤 구현이 끝나면 감사를 실행하세요.<br/><br/><button type="button" class="aud-btn primary" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "감사 실행 중..." : "클로드 감사"}</button></div>`;
+    panel.querySelector('[data-act="audit"]')?.addEventListener("click", () => void startAudit());
+    return;
+  }
+  const p = rep.parsed;
+  const f = rep.localFacts;
+  const t = f.tricks;
+  const compCls = p.planCompliance === "MATCH" ? "p-ok" : p.planCompliance === "PARTIAL" ? "p-warn" : p.planCompliance === "DEVIATED" ? "p-err" : "p-mute";
+  const compTxt = { MATCH: "도면 준수", PARTIAL: "부분 이탈", DEVIATED: "도면 이탈", UNKNOWN: "판정 불가" }[p.planCompliance];
+  const v = f.verify;
+  const verifyPill = !v.ran
+    ? `<span class="aud-pill p-mute">검증 ${esc(v.status)}</span>`
+    : v.passed
+      ? `<span class="aud-pill p-ok">검증 PASS</span>`
+      : `<span class="aud-pill p-err">검증 FAIL · ${v.errorCount}</span>`;
+  const trick = (n: number, label: string): string => `<span class="aud-pill ${n > 0 ? "p-warn" : "p-ok"}">${label} ${n}</span>`;
+  const counts = { CRITICAL: 0, WARN: 0, NIT: 0 } as Record<string, number>;
+  p.findings.forEach((x) => counts[x.severity]++);
+
+  const structHtml = f.structure.length
+    ? f.structure
+        .map(
+          (s) => `<div class="aud-struct"><b>${ptrHtml(s.file, null)}</b> <span style="color:var(--muted)">(${s.source})</span>
+          ${s.importsAdded.map((i) => `<div class="add">+ import ${esc(i)}</div>`).join("")}
+          ${s.importsRemoved.map((i) => `<div class="rem">- import ${esc(i)}</div>`).join("")}
+          ${s.signaturesAdded.map((i) => `<div class="add">+ ${esc(i)}</div>`).join("")}
+          ${s.signaturesRemoved.map((i) => `<div class="rem">- ${esc(i)}</div>`).join("")}
+          ${s.signaturesChanged.map((i) => `<div class="chg">~ ${esc(i)}</div>`).join("")}</div>`
+        )
+        .join("")
+    : `<div style="color:var(--muted);font-size:12px">공개 시그니처·의존성 변화 없음</div>`;
+
+  const agreed = agreedFlowLines(S.snapshot.task);
+  const findingsHtml = p.findings.length
+    ? p.findings
+        .map(
+          (x: AuditFinding) => `<div class="aud-find ${x.severity}">
+          <input type="checkbox" data-fid="${esc(x.id)}" ${S.selected.has(x.id) ? "checked" : ""}/>
+          <div class="aud-find-body">
+            <div class="aud-find-title">${severityPill(x.severity)} ${esc(x.title)}</div>
+            ${x.condition ? `<div class="aud-find-meta">발생 조건: ${esc(x.condition)}</div>` : ""}
+            ${x.fix ? `<div class="aud-find-meta">수정 방향: ${esc(x.fix)}</div>` : ""}
+            <div class="aud-find-tools">${ptrHtml(x.file, x.line)}<button type="button" class="aud-btn claude" data-ask="${esc(x.id)}">@claude</button></div>
+          </div></div>`
+        )
+        .join("")
+    : `<div style="color:var(--muted);font-size:12px">지적 항목 없음</div>`;
+
+  panel.innerHTML = `
+    <div class="wf-head">
+      <div class="wf-title">감사 리포트<span class="wf-sub">${esc(rep.engineUsed === "claude" ? rep.modelUsed : `Gemini 분리 스트림 · ${rep.modelUsed}`)} · ${new Date(rep.createdAt).toLocaleString()}</span></div>
+      <div class="wf-row"><button type="button" class="aud-btn" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "감사 실행 중..." : "재감사"}</button></div>
+    </div>
+    <div class="wf-scroll">
+      <div class="aud-card"><div class="aud-card-b">
+        <div class="aud-verdict">${esc(p.verdict)}</div>
+        <div class="aud-badges" style="margin-top:6px"><span class="aud-pill ${compCls}">${compTxt}</span><span class="aud-pill p-crit">CRITICAL ${counts.CRITICAL}</span><span class="aud-pill p-warn">WARN ${counts.WARN}</span><span class="aud-pill p-nit">NIT ${counts.NIT}</span></div>
+        ${p.complianceNote ? `<div class="aud-find-meta" style="margin-top:6px">${esc(p.complianceNote)}</div>` : ""}
+        ${rep.fallbackReason ? `<div class="aud-find-meta">${esc(rep.fallbackReason)}</div>` : ""}
+      </div></div>
+
+      <div class="aud-card"><div class="aud-card-h">검증 & 꼼수 스캔 <span class="wf-sub">0토큰 로컬 팩트</span></div><div class="aud-card-b">
+        <div class="aud-badges">${verifyPill}${trick(t.scopeViolations.length, "범위 이탈")}${trick(t.emptyCatches.length, "빈 catch")}${trick(t.typeSuppressions.length, "타입 무시")}${trick(t.anyUsages.length, "any")}${trick(t.testSkips.length, "테스트 스킵")}${trick(t.newTodos.length, "신규 TODO")}</div>
+        ${v.summary && v.ran ? `<details><summary style="cursor:pointer;font-size:11.5px;margin-top:6px">검증 로그 요약 (RTK)</summary><div class="aud-pre">${esc(v.summary)}</div></details>` : ""}
+        ${locList([...t.scopeViolations, ...t.emptyCatches, ...t.typeSuppressions, ...t.testSkips, ...t.newTodos, ...t.anyUsages])}
+      </div></div>
+
+      <div class="aud-card"><div class="aud-card-h">실제 실행 흐름 & 구조 변화</div><div class="aud-card-b">
+        ${agreed ? `<div style="font-size:11px;font-weight:700;color:var(--muted)">합의 흐름 (task.md)</div><div class="aud-agreed">${esc(agreed)}</div>` : ""}
+        <div style="font-size:11px;font-weight:700;color:var(--muted)">코드에서 역산한 흐름</div>
+        ${p.executionFlow.length ? `<ol class="aud-flow">${p.executionFlow.map((s) => `<li class="${s.deviation ? "dev" : ""}">${esc(s.step)}${s.note ? `<span class="note">${esc(s.note)}</span>` : ""}</li>`).join("")}</ol>` : `<div style="color:var(--muted);font-size:12px">역산 흐름 정보 없음</div>`}
+        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-top:10px">의존성 · 시그니처 변화</div>
+        ${structHtml}
+      </div></div>
+
+      <div class="aud-card"><div class="aud-card-h">결함 및 지적 항목<button type="button" class="aud-btn primary" data-act="gemfix">선택 항목 제미나이 수정</button></div><div class="aud-card-b" style="display:flex;flex-direction:column;gap:6px">${findingsHtml}</div></div>
+
+      ${!p.parsedAsJson ? `<div class="aud-card"><div class="aud-card-h">원문 응답 (비정형)</div><div class="aud-card-b msg-body">${S.host ? S.host.renderMarkdown(p.rawMarkdown) : esc(p.rawMarkdown)}</div></div>` : ""}
+    </div>
+    <div class="aud-decide">
+      <button type="button" class="aud-btn ok" data-act="approve">최종 승인</button>
+      <button type="button" class="aud-btn danger" data-act="rollback">롤백</button>
+      <button type="button" class="aud-btn claude" data-act="claudeedit" ${S.claudeInstalled ? "" : 'disabled title="claude CLI 미설치"'}>비상: Claude 직접 수정</button>
+    </div>`;
+
+  panel.querySelectorAll<HTMLInputElement>("input[data-fid]").forEach((cb) =>
+    cb.addEventListener("change", () => {
+      const id = cb.getAttribute("data-fid")!;
+      if (cb.checked) S.selected.add(id);
+      else S.selected.delete(id);
+    })
+  );
+  panel.querySelectorAll<HTMLElement>(".aud-ptr").forEach((el) => el.addEventListener("click", () => openPointer(el.dataset.file || "", Number(el.dataset.line) || null)));
+  panel.querySelectorAll<HTMLElement>("[data-ask]").forEach((el) =>
+    el.addEventListener("click", () => {
+      const fnd = p.findings.find((x) => x.id === el.getAttribute("data-ask"));
+      openChat({ withAudit: true, findingId: fnd?.id || null, prefill: fnd ? `[${fnd.severity}] ${fnd.title} — ` : "" });
+    })
+  );
+  panel.querySelector('[data-act="audit"]')?.addEventListener("click", () => void startAudit());
+  panel.querySelector('[data-act="gemfix"]')?.addEventListener("click", () => void geminiFix());
+  panel.querySelector('[data-act="approve"]')?.addEventListener("click", () => void approve());
+  panel.querySelector('[data-act="rollback"]')?.addEventListener("click", () => void rollback());
+  panel.querySelector('[data-act="claudeedit"]')?.addEventListener("click", () => void claudeEdit());
+}
+
+function openPointer(file: string, line: number | null): void {
+  if (!S.host || !S.snapshot || !file) return;
+  const root = S.snapshot.workspaceRoot;
+  void S.host.openFileViewer(root, file, `${root}/${file}`, { line });
+}
+
+function selectedIds(): string[] {
+  const rep = S.snapshot?.latestAudit;
+  if (!rep) return [];
+  return rep.parsed.findings.filter((f) => S.selected.has(f.id)).map((f) => f.id);
+}
+
+async function geminiFix(): Promise<void> {
+  const ids = selectedIds();
+  if (!ids.length) return toast("수정할 지적 항목을 체크하세요.", true);
+  try {
+    const r = await api<{ prompt: string }>("/api/auditor/fix-prompt", { conversationId: S.convId, findingIds: ids, auditId: S.snapshot?.latestAudit?.id });
+    S.host?.sendGeminiMessage(r.prompt);
+    S.selected.clear();
+    toast("선택 항목을 Gemini 세션에 1회 수정 요청했습니다. 완료 후 결과를 확인하세요.");
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
+async function approve(): Promise<void> {
+  if (!confirm("현재 task.md를 아카이브하고 다음 작업용 빈 도면으로 초기화할까요? (decisions.md는 유지)")) return;
+  try {
+    const r = await api<{ snapshot: PidevStateSnapshot; archivedPath: string }>("/api/auditor/approve", { conversationId: S.convId });
+    S.snapshot = r.snapshot;
+    S.selected.clear();
+    toast(`최종 승인 완료 — ${r.archivedPath.split("/").slice(-2).join("/")}`);
+    renderPanel();
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
+async function rollback(): Promise<void> {
+  const hasEditCp = Boolean(S.snapshot?.lastEditCheckpointId);
+  const msg = hasEditCp
+    ? "직전 Claude 직접 수정 이전 체크포인트로 바이트 단위 복구할까요?"
+    : "현재 작업의 변경 파일들을 Git HEAD 기준선으로 되돌릴까요? (되돌리기 전 안전 체크포인트를 저장합니다)";
+  if (!confirm(msg)) return;
+  try {
+    const r = await api<{ method: string; restored: string[]; deleted: string[]; snapshot: PidevStateSnapshot }>("/api/auditor/rollback", { conversationId: S.convId });
+    S.snapshot = r.snapshot;
+    toast(`롤백 완료 (${r.method === "claude-edit-checkpoint" ? "Claude 수정 체크포인트" : "Git 기준선"}) · 복구 ${r.restored.length} · 삭제 ${r.deleted.length}`);
+    renderPanel();
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
+async function claudeEdit(): Promise<void> {
+  const ids = selectedIds();
+  if (!ids.length) return toast("Claude가 직접 수정할 지적 항목을 체크하세요.", true);
+  if (!confirm(`선택한 ${ids.length}개 항목을 Claude Edit 모드로 직접 수정합니다. 실행 전 체크포인트를 저장합니다. 진행할까요?`)) return;
+  const host = S.host;
+  host?.appendMsg("sys", `[Claude 직접 수정] 체크포인트 저장 후 ${ids.length}개 지적 항목 수정 중...`);
+  try {
+    const slots = claudeSlots();
+    const r = await runJob("/api/auditor/claude-edit", { conversationId: S.convId, findingIds: ids, auditId: S.snapshot?.latestAudit?.id, model: slots.model, thinking: slots.thinking });
+    if (!r.ok) throw new Error(String(r.error || "Claude 직접 수정 실패"));
+    const div = host?.appendMsg("assistant", `<!--pidev:speaker=claude-->\n${String(r.text || "")}`, true);
+    if (div) host?.scrollChatToBottom(false);
+    S.selected.clear();
+    toast("Claude 직접 수정 완료 — 재감사 또는 [롤백]을 선택하세요.");
+    await refreshState();
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
+// ---- [Claude 대화]
+function openChat(opts: { withAudit?: boolean; findingId?: string | null; prefill?: string } = {}): void {
+  const st = chatState();
+  if (opts.withAudit) st.contexts.audit = true;
+  if (opts.findingId !== undefined) st.focusFindingId = opts.findingId;
+  openWf("chat");
+  const ta = $("audChatInput") as HTMLTextAreaElement | null;
+  if (ta && opts.prefill) {
+    ta.value = opts.prefill;
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  } else ta?.focus();
+}
+
+function renderChat(): void {
+  const panel = $("wfPanel")!;
+  const st = chatState();
+  const slots = claudeSlots();
+  const focus = st.focusFindingId ? S.snapshot?.latestAudit?.parsed.findings.find((f) => f.id === st.focusFindingId) : null;
+  const chip = (key: keyof ChatState["contexts"], label: string): string =>
+    `<button type="button" class="aud-chip ${st.contexts[key] ? "on" : ""}" data-chip="${key}">${label}</button>`;
+  const msgs = st.messages
+    .map((m, idx) =>
+      m.role === "user"
+        ? `<div class="aud-chat-msg user">${esc(m.text)}</div>`
+        : `<div class="aud-chat-msg claude">${m.pending ? `<div class="aud-pending">${esc(m.text)}</div>` : `<div class="msg-body">${S.host ? S.host.renderMarkdown(m.text) : esc(m.text)}</div>`}
+           ${m.meta ? `<div class="aud-chat-meta">${esc(m.meta)}</div>` : ""}
+           ${m.pending ? "" : `<div class="aud-actions"><button type="button" class="aud-btn primary" data-fwd="${idx}">결론 → 제미나이 수정 전달</button><button type="button" class="aud-btn" data-bp="${idx}">도면 반영</button></div>`}</div>`
+    )
+    .join("");
+  panel.innerHTML = `
+    <div class="wf-head"><div class="wf-title">Claude 대화<span class="wf-sub">${S.claudeInstalled ? `1:1 · ${esc(S.claudeVersion)}` : "claude 미설치 — Gemini 분리 스트림이 대신 응답"}</span></div>
+      <div class="wf-row"><button type="button" class="aud-btn" data-act="reset">새 대화</button></div></div>
+    <div class="aud-chips">${chip("decisions", "decisions.md")}${chip("task", "task.md")}${chip("audit", "+감사요약")}${chip("diff", "+현재 diff")}${chip("openFile", "+열린 파일")}</div>
+    ${focus ? `<div class="aud-focus"><span>연결된 지적: [${esc(focus.severity)}] ${esc(focus.title)}</span><button type="button" class="aud-btn" data-act="unfocus" style="height:20px">×</button></div>` : ""}
+    <div class="wf-scroll" id="audChatLog">${msgs || `<div class="wf-empty">감사관 Claude에게 직접 질문하거나 수정을 지시하세요.<br/>상단 칩으로 실제 전송될 컨텍스트 범위를 조절합니다.</div>`}</div>
+    <div class="aud-composer">
+      <textarea id="audChatInput" placeholder="Claude에게 질문 (Enter 전송 · Shift+Enter 줄바꿈)"></textarea>
+      <div class="wf-row">
+        <label class="sel-field"><span class="sel-k">model</span><select class="sel" id="audChatModel"><option value="auto">Auto</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku</option></select></label>
+        <label class="sel-field"><span class="sel-k">mode</span><select class="sel" id="audChatMode"><option value="auto">Auto</option><option value="audit">Audit</option><option value="edit">Edit</option></select></label>
+        <label class="sel-field"><span class="sel-k">think</span><select class="sel" id="audChatThink"><option value="auto">Auto</option><option value="off">Off</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+        <button type="button" class="aud-btn claude" data-act="send" style="margin-left:auto">전송</button>
+      </div>
+    </div>`;
+  ($("audChatModel") as HTMLSelectElement).value = localStorage.getItem("pidev.audChatModel") || slots.model;
+  ($("audChatMode") as HTMLSelectElement).value = localStorage.getItem("pidev.audChatMode") || slots.mode;
+  ($("audChatThink") as HTMLSelectElement).value = localStorage.getItem("pidev.audChatThink") || slots.thinking;
+  for (const id of ["audChatModel", "audChatMode", "audChatThink"]) {
+    const sel = $(id) as HTMLSelectElement;
+    sel.addEventListener("change", () => localStorage.setItem(`pidev.${id}`, sel.value));
+  }
+  panel.querySelectorAll<HTMLElement>("[data-chip]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const k = b.getAttribute("data-chip") as keyof ChatState["contexts"];
+      st.contexts[k] = !st.contexts[k];
+      b.classList.toggle("on", st.contexts[k]);
+    })
+  );
+  panel.querySelector('[data-act="unfocus"]')?.addEventListener("click", () => {
+    st.focusFindingId = null;
+    renderChat();
+  });
+  panel.querySelector('[data-act="reset"]')?.addEventListener("click", () => {
+    S.chats.delete(S.convId || "_");
+    renderChat();
+  });
+  const ta = $("audChatInput") as HTMLTextAreaElement;
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void sendChat();
+    }
+  });
+  panel.querySelector('[data-act="send"]')?.addEventListener("click", () => void sendChat());
+  panel.querySelectorAll<HTMLElement>("[data-fwd]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const m = st.messages[Number(b.getAttribute("data-fwd"))];
+      if (!m) return;
+      S.host?.sendGeminiMessage(
+        `[Claude 1:1 논의 결론 반영 요청 — 1회 수정 후 사용자 확인 대기]\n.pidev/task.md 범위와 '하지 않을 것'을 지키며 아래 결론만 반영하세요.\n\n${m.text}`
+      );
+      toast("결론을 Gemini 세션에 전달했습니다.");
+    })
+  );
+  panel.querySelectorAll<HTMLElement>("[data-bp]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const m = st.messages[Number(b.getAttribute("data-bp"))];
+      if (m) void distill(m.text);
+    })
+  );
+  const log = $("audChatLog");
+  if (log) log.scrollTop = log.scrollHeight;
+}
+
+async function sendChat(): Promise<void> {
+  const ta = $("audChatInput") as HTMLTextAreaElement | null;
+  const text = ta?.value.trim() || "";
+  if (!text || !S.convId) return;
+  const st = chatState();
+  st.messages.push({ role: "user", text });
+  const pending: ChatMsg = { role: "claude", text: "Claude 응답 생성 중...", pending: true };
+  st.messages.push(pending);
+  renderChat();
+  const host = S.host;
+  const openFile = host?.getState().viewerState?.type === "file" ? host.getState().viewerState?.fullPath || "" : "";
+  try {
+    const r = await runJob("/api/auditor/claude-chat", {
+      conversationId: S.convId,
+      message: text,
+      target: "panel",
+      contexts: st.contexts,
+      openFilePath: openFile,
+      findingId: st.focusFindingId,
+      model: ($("audChatModel") as HTMLSelectElement | null)?.value || "auto",
+      mode: ($("audChatMode") as HTMLSelectElement | null)?.value || "auto",
+      thinking: ($("audChatThink") as HTMLSelectElement | null)?.value || "auto",
+      sessionId: st.sessionId,
+      resume: st.resumed,
+    });
+    if (!r.ok) throw new Error(String(r.error || "Claude 호출 실패"));
+    pending.pending = false;
+    pending.text = String(r.text || "");
+    pending.meta = `${r.engine === "claude" ? `Claude ${r.model}` : "Gemini 분리 스트림"} · ${r.mode === "edit" ? "Edit (체크포인트 저장됨)" : "Audit (읽기 전용)"}`;
+    if (r.sessionUsed) st.resumed = true;
+    if (r.checkpointId) void refreshState();
+  } catch (e) {
+    pending.pending = false;
+    pending.text = `오류: ${(e as Error).message}`;
+  }
+  if (S.activeWf === "chat") renderChat();
+}
+
+// ---------------------------------------------------------------------------
+// Settings toggle + state sync
+// ---------------------------------------------------------------------------
+
+function injectSettingsToggle(): void {
+  const list = $("modalDoctorList");
+  if (!list || $("chkAutoAudit")) return;
+  const row = document.createElement("label");
+  row.className = "aud-setting";
+  row.innerHTML = `<input type="checkbox" id="chkAutoAudit" /> 구현 완료 후 자동 감사 실행 (패치·검증 직후 독립 감사 자동 호출)`;
+  list.after(row);
+  const chk = $("chkAutoAudit") as HTMLInputElement;
+  chk.checked = S.autoAudit;
+  chk.addEventListener("change", async () => {
+    try {
+      await api("/api/settings", { autoAuditAfterImplement: chk.checked });
+      S.autoAudit = chk.checked;
+      toast(chk.checked ? "자동 감사 ON" : "자동 감사 OFF");
+    } catch (e) {
+      chk.checked = !chk.checked;
+      toast((e as Error).message, true);
+    }
+  });
+}
+
+async function refreshState(): Promise<void> {
+  try {
+    const url = `/api/auditor/state${S.convId ? `?conversationId=${encodeURIComponent(S.convId)}` : ""}`;
+    const r = await api<{ claude: { installed: boolean; version: string | null }; autoAudit: boolean; snapshot: PidevStateSnapshot | null }>(url);
+    S.claudeInstalled = r.claude.installed;
+    S.claudeVersion = r.claude.version || "";
+    S.autoAudit = r.autoAudit;
+    S.snapshot = r.snapshot;
+    const chk = $("chkAutoAudit") as HTMLInputElement | null;
+    if (chk) chk.checked = S.autoAudit;
+    applyEngine();
+    if (S.activeWf !== "file" && $("wfPanel")?.classList.contains("show")) renderPanel();
+  } catch {
+    // server restarting; next poll retries
+  }
+}
+
+function onAuditorEvent(ev: MessageEvent): void {
+  let d: Record<string, unknown>;
+  try {
+    d = JSON.parse(ev.data) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const type = d.type as string;
+  if (type === "job_done") {
+    const jobId = d.jobId as string;
+    const result = (d.result as Record<string, unknown>) || { ok: false, error: "결과 없음" };
+    const waiter = S.jobs.get(jobId);
+    if (waiter) {
+      S.jobs.delete(jobId);
+      waiter.resolve(result);
+    } else {
+      S.earlyJobResults.set(jobId, result);
+      setTimeout(() => S.earlyJobResults.delete(jobId), 60_000);
+    }
+    if (d.kind === "audit" && !result.ok) {
+      S.auditRunning = false;
+      if (d.conversationId === S.convId) {
+        clearPendingAudit(String(result.error || "알 수 없는 오류"));
+        toast(`감사 실패: ${result.error}`, true);
+        renderPanel();
+      }
+    }
+    return;
+  }
+  if (d.conversationId !== S.convId) return;
+  if (type === "audit_started") {
+    S.auditRunning = true;
+    showPendingAudit();
+    renderPanel();
+  } else if (type === "audit_done") {
+    S.auditRunning = false;
+    clearPendingAudit();
+    const report = d.report as AuditReport;
+    const speaker = (d.speaker as string) || "claude";
+    S.host?.appendMsg("assistant", `<!--pidev:speaker=${speaker};audit=${report.id}-->\n${String(d.summaryMarkdown || "")}`, true);
+    S.host?.scrollChatToBottom(false);
+    S.selected = new Set(report.parsed.findings.filter((f) => f.severity !== "NIT").map((f) => f.id));
+    void refreshState().then(() => openWf("report"));
+  } else if (type === "rolled_back") {
+    void refreshState();
+  }
+}
+
+function attachHost(host: PidevHost): void {
+  if (S.host) return;
+  S.host = host;
+  const style = document.createElement("style");
+  style.textContent = CSS;
+  document.head.appendChild(style);
+  injectComposer();
+  injectWorkflowPane();
+  injectSettingsToggle();
+  host.es.addEventListener("auditor", onAuditorEvent as EventListener);
+  S.convId = host.getState().activeConversationId;
+  void refreshState();
+  window.setInterval(() => {
+    const cur = host.getState().activeConversationId;
+    if (cur !== S.convId) {
+      S.convId = cur;
+      S.drafts = { task: null, decisions: null };
+      S.selected.clear();
+      S.auditRunning = false;
+      void refreshState();
+    }
+  }, 700);
+  document.addEventListener("keydown", (e) => {
+    if (S.activeWf !== "file" && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && document.activeElement?.id === "wfEditor") {
+      e.preventDefault();
+    }
+  });
+}
+
+function onFileViewerOpen(): void {
+  if (S.activeWf !== "file" && $("wfTabs")) openWf("file");
+}
+
+function onViewerClosed(): void {
+  S.activeWf = "file";
+  $("wfPanel")?.classList.remove("show");
+  setFileViewVisible(true);
+  document.querySelectorAll<HTMLElement>("#wfTabs .wf-tab").forEach((b) => b.classList.toggle("active", b.getAttribute("data-wf") === "file"));
+}
+
+(window as unknown as { pidevAuditor: unknown }).pidevAuditor = {
+  attachHost,
+  extractSpeaker,
+  decorateMessage,
+  shouldHandleComposer,
+  sendFromComposer,
+  onFileViewerOpen,
+  onViewerClosed,
+  openWf,
+  openChat,
+};

@@ -8,6 +8,7 @@ import type {
 } from "../../src/types/pidevBridge.ts";
 import type { AgyQuotaSnapshot } from "../agy/agyQuotaService.ts";
 import { AgyQuotaService } from "../agy/agyQuotaService.ts";
+import { buildClaudeDoctorCheck } from "../auditor/auditorRoutes.ts";
 import { checkOllamaModels, resolveInstalledOllamaModel } from "../patch/neuralMergeFallback.ts";
 import {
   enrichProcessPath,
@@ -262,6 +263,8 @@ export async function runDoctorDiagnostics(opts: {
         ? `미설치 — 아래 [Pull ${requestedMergeModel}] 버튼으로 원클릭 설치 가능 (선택 사항)`
         : "Ollama 구동 후 원클릭 Pull 가능 (선택 사항)",
   });
+
+  checks.push(buildClaudeDoctorCheck());
 
   const criticalIds = new Set(["node", "agy"]);
   const allCriticalOk = checks

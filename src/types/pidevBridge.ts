@@ -61,6 +61,8 @@ export interface WorkspaceSettings {
   customRepairApiKey: string;
   customRepairApiModel: string;
   centralSerena: boolean;
+  /** Run the independent Claude/Gemini audit right after each patch + verify turn (default OFF). */
+  autoAuditAfterImplement: boolean;
   theme: "dark" | "light";
   fontStyle: "paper" | "modern";
 }

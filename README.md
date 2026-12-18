@@ -33,6 +33,17 @@
 
 ---
 
+## Independent Code Audit Pipeline (Claude CLI + Gemini 분리 스트림 폴백)
+
+- **역할:** 사람 + Gemini(`agy`)가 설계·구현, Claude(`claude` CLI)는 `git diff`만 보고 도면과 대조하는 **독립 감사관**.
+- **`.pidev/` 2계층 도면:** `decisions.md`(전역 원칙) + `task.md`(현재 작업: 목표·체크리스트·합의 흐름·허용 파일·기각안). Git 저장소면 `.gitignore`는 건드리지 않고 `.git/info/exclude`에만 `.pidev/`를 등록합니다.
+- **감사 입력은 4종으로 고정:** `decisions.md` · `task.md` · `git diff`(`.pidev/` 제외) · 0토큰 `localFacts`(구조 변화, 범위 이탈·빈 catch·타입 무시·테스트 스킵·신규 TODO 스캔, VerifyGate/RTK 요약). 채팅 기록은 전달하지 않습니다.
+- **폴백:** `claude` 미설치·실패·한도 초과 시 구현 세션과 물리적으로 분리된 별도 `agy` 프로세스가 같은 감사 프롬프트를 수행합니다.
+- **UI:** 컴포저 `[engine: Gemini | Claude] + [model · mode · think]`, 메시지 앞 `@claude` 직접 호출, 우측 `[도면] [감사 리포트] [Claude 대화]` 탭, 결재 바 `[최종 승인] [롤백] [비상: Claude 직접 수정]`(실행 전 체크포인트).
+- **자동 감사:** 설정의 `구현 완료 후 자동 감사 실행`(기본 OFF).
+
+---
+
 ## Install / Update (Clean Atomic Upgrade)
 
 ```bash

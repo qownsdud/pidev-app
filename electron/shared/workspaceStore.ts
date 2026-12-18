@@ -96,6 +96,7 @@ export const DEFAULT_SETTINGS: WorkspaceSettings = {
   customRepairApiKey: "",
   customRepairApiModel: "",
   centralSerena: true,
+  autoAuditAfterImplement: false,
   theme: "dark",
   fontStyle: "modern",
 };
