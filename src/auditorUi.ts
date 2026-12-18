@@ -857,7 +857,7 @@ function openNewClaudeTabModal(opts: { selectedFiles?: string[] } = {}): void {
   const afWrap = $("claudeNewAutoFixWrap");
   const afChk = $("chkAnalyzeAutoFix") as HTMLInputElement | null;
   if (afWrap) afWrap.style.display = isAnalyze ? "flex" : "none";
-  if (afChk) afChk.checked = localStorage.getItem("pidev.analyzeAutoFix") === "1";
+  if (afChk) afChk.checked = localStorage.getItem("pidev.analyzeAutoFix") !== "0";
   const inp = $("claudeNewTitleInput") as HTMLInputElement | null;
   if (inp) inp.value = "";
   modal.classList.add("open");
