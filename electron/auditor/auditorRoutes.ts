@@ -269,7 +269,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       }
 
       const MAX_ROUNDS = 2;
-      const rounds: Array<{ round: number; findings: AuditFinding[]; fixReply: string }> = [];
+      const rounds: Array<{ round: number; findings: AuditFinding[]; fixReply: string; fixOk: boolean }> = [];
       let finalReport: AuditReport | null = null;
       let totalFixed = 0;
 
@@ -291,7 +291,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           (f) => f.severity === "CRITICAL" || f.severity === "WARN"
         );
         if (actionable.length === 0) {
-          rounds.push({ round, findings: [], fixReply: "" });
+          rounds.push({ round, findings: [], fixReply: "", fixOk: true });
           break;
         }
 
@@ -313,11 +313,12 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           gear: "agent",
           purpose: "autofix",
         });
-        totalFixed += actionable.length;
+        if (fixRes.ok) totalFixed += actionable.length;
         rounds.push({
           round,
           findings: actionable,
           fixReply: fixRes.ok ? fixRes.text.trim() : `수정 오류: ${fixRes.error || "알 수 없는 오류"}`,
+          fixOk: fixRes.ok,
         });
       }
 
@@ -331,7 +332,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         detail: "Auto Fix 완료 · Gemini가 검토 및 수정 내역을 요약 정리 중...",
       });
       const sumRes = await fallback.run({
-        systemPrompt: "간결하고 담백한 한국어 불릿 3~5줄로만 요약하라. 코드 블록을 절대 쓰지 마라.",
+        systemPrompt: "지정된 마크다운 형식대로 중복 없이 간결하게 요약하라. 코드 블록과 중복 라벨을 절대 쓰지 마라.",
         prompt: buildAutoFixSummaryPrompt({ rounds, finalReport }),
         workspaceCwd: root,
         family: "gemini-4-neon",
@@ -343,13 +344,13 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         sumRes.ok && sumRes.text.trim()
           ? sumRes.text.trim()
           : totalFixed > 0
-            ? `- **검토 결과:** 설계 범위 내 결함 ${totalFixed}건 발견\n- **수정 내역:** Claude 지적 항목만 최소 범위로 수정 완료 (${rounds.length}라운드)\n- **최종 상태:** 완료 (필요 시 메시지 × 버튼으로 파일 포함 롤백 가능)`
-            : `- **검토 결과:** 현재 설계 범위 내 실제 결함 없음\n- **수정 내역:** 변경 없음\n- **최종 상태:** 통과`;
+            ? `**수정 완료 (${totalFixed}건)**\n- Claude 지적 항목을 설계 범위 내에서 최소 수정했습니다.\n\n**상태:** 수정 완료`
+            : `**검토 결과:** 설계 범위 내 실제 결함 없음\n**상태:** 변경 없음`;
 
       ctx.appendTimelineMessage(
         conversationId,
         "assistant",
-        buildSpeakerMarker("gemini", finalReport.id) + `**[Auto Fix 완료]**\n\n${summaryText}`
+        buildSpeakerMarker("gemini", finalReport.id) + `### Auto Fix\n\n${summaryText}`
       );
       ctx.broadcast("auditor", {
         type: "autofix_done",

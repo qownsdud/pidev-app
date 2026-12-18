@@ -2447,7 +2447,7 @@ function onAuditorEvent(ev: MessageEvent): void {
     const cpFiles = Array.isArray(d.checkpointFiles) ? (d.checkpointFiles as string[]) : [];
     S.host?.appendMsg(
       "assistant",
-      `<!--pidev:speaker=gemini;audit=${report.id}-->\n**[Auto Fix 완료]**\n\n${summaryText}`,
+      `<!--pidev:speaker=gemini;audit=${report.id}-->\n### Auto Fix\n\n${summaryText}`,
       true
     );
     S.host?.scrollChatToBottom(false);
@@ -2455,8 +2455,8 @@ function onAuditorEvent(ev: MessageEvent): void {
     tab.items.push({
       kind: "claude",
       id: uuid(),
-      text: `**[Auto Fix 완료]**\n\n${summaryText}`,
-      meta: `Auto Fix · Gemini 요약${cpId ? " · 백업 저장됨" : ""}`,
+      text: `### Auto Fix\n\n${summaryText}`,
+      meta: `Auto Fix · Gemini${cpId ? " · 백업 저장됨" : ""}`,
       checkpointId: cpId,
       checkpointFiles: cpFiles,
     });

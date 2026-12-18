@@ -79,31 +79,39 @@ export function buildAutoFixEditPrompt(findings: AuditFinding[], taskMd: string)
 }
 
 export function buildAutoFixSummaryPrompt(params: {
-  rounds: Array<{ round: number; findings: AuditFinding[]; fixReply: string }>;
+  rounds: Array<{ round: number; findings: AuditFinding[]; fixReply: string; fixOk: boolean }>;
   finalReport: AuditReport;
 }): string {
+  const allFindings = params.rounds.flatMap((r) => r.findings);
+  const failedFixes = params.rounds.filter((r) => r.findings.length > 0 && !r.fixOk);
   const roundText = params.rounds
     .map((r) => {
-      const items = r.findings.map((f) => `- [${f.severity}] ${f.title} (${f.file || "-"})`).join("\n");
-      return `### Round ${r.round}\n지적:\n${items || "(없음)"}\n수정 결과:\n${r.fixReply || "(수정 불필요)"}`;
+      const items = r.findings.map((f) => `- [${f.severity}] ${f.title}`).join("\n");
+      return `Round ${r.round}:\n지적:\n${items || "(없음)"}\n수정:\n${r.fixReply || "(변경 없음)"}`;
     })
     .join("\n\n");
-  const remaining = params.finalReport.parsed.findings.filter(
-    (f) => f.severity === "CRITICAL" || f.severity === "WARN"
-  );
   return [
-    "당신은 Auto Fix(Claude 검토 ↔ Gemini 수정) 완료 후 사용자에게 최종 보고하는 요약자입니다.",
+    "당신은 Auto Fix(Claude 검토 ↔ Gemini 수정) 결과를 사용자에게 3초 만에 읽히도록 정리하는 요약자입니다.",
+    "엄격한 출력 형식 (마크다운, 코드 블록 금지, 같은 라벨 반복 금지):",
+    "",
+    "지적 및 수정 항목이 있으면:",
+    "**수정 완료 (N건)**",
+    "- **핵심 문제명 (5~10자)** — 어떻게 고쳤는지 짧은 1문장",
+    "- **핵심 문제명 (5~10자)** — 어떻게 고쳤는지 짧은 1문장",
+    "",
+    "**상태:** 한 줄 요약 (모든 지적이 수정되었으면 '수정 완료', 실패한 수정이 있을 때만 남은 사항 언급)",
+    "",
+    "지적 항목이 0건이면:",
+    "**검토 결과:** 설계 범위 내 실제 결함 없음",
+    "**상태:** 변경 없음",
+    "",
     "규칙:",
-    "- 코드 블록, 긴 파일 경로 나열, 기술적 장광설을 절대 쓰지 마세요.",
-    "- 한국어 3~5줄의 짧은 불릿으로만 정리하세요:",
-    "  1) **검토 결과:** 무엇이 발견되었는지 (없으면 '실제 결함 없음')",
-    "  2) **수정 내역:** 어떤 문제를 어떻게 고쳤는지 (핵심만 1~2줄)",
-    "  3) **최종 상태:** 남은 문제 유무 및 검증 상태",
+    "- '검토 결과:', '수정 내역:' 같은 라벨을 여러 번 반복하지 마세요.",
+    "- 모든 라운드에서 고친 내용을 중복 없이 통합해 항목당 1줄로만 쓰세요.",
+    "- 마지막 라운드에서 이미 수정 성공한 항목을 '남아 있다'고 쓰지 마세요.",
     "",
+    `총 지적 건수: ${allFindings.length}건 / 수정 실패 라운드: ${failedFixes.length}건`,
     roundText,
-    "",
-    `최종 남은 CRITICAL/WARN: ${remaining.length}건`,
-    remaining.length > 0 ? remaining.map((f) => `- [${f.severity}] ${f.title}`).join("\n") : "",
   ].join("\n");
 }
 
