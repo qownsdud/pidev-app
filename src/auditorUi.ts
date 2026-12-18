@@ -255,11 +255,16 @@ const CSS = `
 .aud-pick-bar{padding:9px 14px;border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .aud-pick-search{flex:1;min-width:160px;height:28px;border:1px solid var(--border-strong);border-radius:8px;padding:0 10px;font-size:12px;outline:none}
 .aud-pick-search:focus{border-color:var(--accent)}
-.aud-pick-tree{flex:1;min-height:180px;max-height:46vh;overflow-y:auto;padding:8px 12px;display:flex;flex-direction:column;gap:2px}
-.aud-pick-dir{font-size:11.5px;font-weight:700;color:var(--muted);padding:4px 6px;margin-top:4px;display:flex;align-items:center;gap:6px;border-radius:6px;background:var(--bg-panel)}
-.aud-pick-file{display:flex;align-items:center;gap:7px;padding:4px 8px 4px 20px;border-radius:6px;font-size:12px;color:var(--text-strong);cursor:pointer}
+.aud-pick-tree{flex:1;min-height:180px;max-height:46vh;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:1px}
+.aud-pick-dir{font-size:12px;font-weight:600;color:var(--text-strong);padding:4px 8px;display:flex;align-items:center;gap:5px;border-radius:7px;cursor:pointer;user-select:none}
+.aud-pick-dir:hover{background:#eef2ff}
+.aud-pick-chev{width:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:11px;flex-shrink:0}
+.aud-pick-ico{width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);flex-shrink:0}
+.aud-pick-dir .aud-pick-ico{color:#6366f1}
+.aud-pick-cnt{margin-left:auto;font-size:10.5px;font-weight:500;color:var(--subtle)}
+.aud-pick-file{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:7px;font-size:12px;color:var(--text-strong);cursor:pointer;user-select:none}
 .aud-pick-file:hover{background:#f1f5f9}
-.aud-pick-file .fpath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11.5px}
+.aud-pick-file .fpath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--sans);font-size:12px}
 .aud-pick-mod{font-size:10px;font-weight:700;padding:0 6px;border-radius:999px;background:#fff7ed;color:#9a3412;border:1px solid #fdba74;flex-shrink:0}
 .aud-pick-focus{padding:8px 14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:5px;background:#fafbff}
 .aud-pick-focus input{height:30px;border:1px solid var(--border-strong);border-radius:8px;padding:0 10px;font-size:12px;outline:none}
@@ -744,58 +749,164 @@ async function openAuditPickerModal(): Promise<void> {
   $("btnClosePick")?.addEventListener("click", closeModal);
   $("btnPickCancel")?.addEventListener("click", closeModal);
 
+  interface PickerTreeNode {
+    name: string;
+    relPath: string;
+    isDir: boolean;
+    children: PickerTreeNode[];
+    descendantFiles: string[];
+  }
+
+  const FOLDER_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M1.5 3.5h4.3l1.4 1.5h7.3v7.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>`;
+  const FILE_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M4 2h5.2L12.5 5.3V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 2v3.5h3.5" stroke="currentColor" stroke-width="1.2"/></svg>`;
+
+  // Expand root + any ancestor folders of pre-checked files by default
+  const expandedDirs = new Set<string>([""]);
+  const expandAncestors = (rel: string): void => {
+    const parts = rel.split("/");
+    let cur = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur = cur ? `${cur}/${parts[i]}` : parts[i];
+      expandedDirs.add(cur);
+    }
+  };
+  for (const f of chosen) expandAncestors(f);
+
+  const buildTree = (files: string[]): PickerTreeNode => {
+    const rootNode: PickerTreeNode = {
+      name: scopeFolderName,
+      relPath: "",
+      isDir: true,
+      children: [],
+      descendantFiles: [],
+    };
+    const dirMap = new Map<string, PickerTreeNode>([["", rootNode]]);
+    for (const rel of files) {
+      const parts = rel.split("/").filter(Boolean);
+      let parent = rootNode;
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        let dirNode = dirMap.get(acc);
+        if (!dirNode) {
+          dirNode = { name: parts[i], relPath: acc, isDir: true, children: [], descendantFiles: [] };
+          dirMap.set(acc, dirNode);
+          parent.children.push(dirNode);
+        }
+        parent = dirNode;
+      }
+      const fileName = parts[parts.length - 1] || rel;
+      parent.children.push({
+        name: fileName,
+        relPath: rel,
+        isDir: false,
+        children: [],
+        descendantFiles: [rel],
+      });
+    }
+    const finalize = (node: PickerTreeNode): string[] => {
+      if (!node.isDir) return [node.relPath];
+      node.children.sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      const all: string[] = [];
+      for (const ch of node.children) {
+        all.push(...finalize(ch));
+      }
+      node.descendantFiles = all;
+      return all;
+    };
+    finalize(rootNode);
+    return rootNode;
+  };
+
   const renderTree = (query = ""): void => {
     const q = query.trim().toLowerCase();
     const filtered = q ? allScopeFiles.filter((f) => f.toLowerCase().includes(q)) : allScopeFiles;
-    const groups = new Map<string, string[]>();
-    for (const rel of filtered) {
-      const slash = rel.lastIndexOf("/");
-      const dir = slash === -1 ? `${scopeFolderName}/` : `${scopeFolderName}/${rel.slice(0, slash)}/`;
-      const arr = groups.get(dir) || [];
-      arr.push(rel);
-      groups.set(dir, arr);
-    }
-
     const treeEl = $("audPickTree")!;
     if (filtered.length === 0) {
       treeEl.innerHTML = `<div class="wf-empty">현재 폴더 하위에 일치하는 파일이 없습니다.</div>`;
-    } else {
-      const parts: string[] = [];
-      for (const [dir, list] of groups.entries()) {
-        const allChecked = list.every((f) => chosen.has(f));
-        parts.push(
-          `<label class="aud-pick-dir"><input type="checkbox" data-dir="${esc(dir)}" ${allChecked ? "checked" : ""}/><span>${esc(dir)}</span><span style="margin-left:auto;font-weight:500">${list.length}</span></label>`
-        );
-        for (const rel of list) {
-          const base = rel.includes("/") ? rel.slice(rel.lastIndexOf("/") + 1) : rel;
-          const st = changedMap.get(rel);
-          parts.push(
-            `<label class="aud-pick-file"><input type="checkbox" data-file="${esc(rel)}" ${chosen.has(rel) ? "checked" : ""}/><span class="fpath" title="${esc(toWsRel(rel))}">${esc(base)}</span>${st ? `<span class="aud-pick-mod">${esc(st === "untracked" || st === "added" ? "신규" : "수정됨")}</span>` : ""}</label>`
-          );
-        }
-      }
-      treeEl.innerHTML = parts.join("");
+      updateCount();
+      return;
+    }
 
-      treeEl.querySelectorAll<HTMLInputElement>("input[data-dir]").forEach((cb) =>
-        cb.addEventListener("change", () => {
-          const d = cb.getAttribute("data-dir")!;
-          const list = groups.get(d) || [];
-          for (const f of list) {
-            if (cb.checked) chosen.add(f);
-            else chosen.delete(f);
-          }
-          renderTree(($("audPickSearch") as HTMLInputElement | null)?.value || "");
-        })
-      );
-      treeEl.querySelectorAll<HTMLInputElement>("input[data-file]").forEach((cb) =>
-        cb.addEventListener("change", () => {
-          const f = cb.getAttribute("data-file")!;
+    const rootNode = buildTree(filtered);
+    const dirNodeByPath = new Map<string, PickerTreeNode>();
+    const parts: string[] = [];
+
+    const emitNode = (node: PickerTreeNode, depth: number): void => {
+      if (node.isDir) {
+        dirNodeByPath.set(node.relPath, node);
+        const isOpen = Boolean(q) || expandedDirs.has(node.relPath);
+        const total = node.descendantFiles.length;
+        const checkedCount = node.descendantFiles.filter((f) => chosen.has(f)).length;
+        const allChecked = total > 0 && checkedCount === total;
+        const padLeft = depth * 16 + 6;
+        parts.push(
+          `<div class="aud-pick-dir" data-toggle-dir="${esc(node.relPath)}" style="padding-left:${padLeft}px">` +
+            `<span class="aud-pick-chev">${isOpen ? "▾" : "▸"}</span>` +
+            `<input type="checkbox" data-dir="${esc(node.relPath)}" ${allChecked ? "checked" : ""}/>` +
+            `<span class="aud-pick-ico">${FOLDER_SVG}</span>` +
+            `<span>${esc(node.name)}</span>` +
+            `<span class="aud-pick-cnt">${checkedCount > 0 ? `${checkedCount}/${total}` : `${total}`}</span>` +
+          `</div>`
+        );
+        if (isOpen) {
+          for (const ch of node.children) emitNode(ch, depth + 1);
+        }
+      } else {
+        const st = changedMap.get(node.relPath);
+        const padLeft = depth * 16 + 24;
+        parts.push(
+          `<label class="aud-pick-file" style="padding-left:${padLeft}px">` +
+            `<input type="checkbox" data-file="${esc(node.relPath)}" ${chosen.has(node.relPath) ? "checked" : ""}/>` +
+            `<span class="aud-pick-ico">${FILE_SVG}</span>` +
+            `<span class="fpath" title="${esc(toWsRel(node.relPath))}">${esc(node.name)}</span>` +
+            `${st ? `<span class="aud-pick-mod">${esc(st === "untracked" || st === "added" ? "신규" : "수정됨")}</span>` : ""}` +
+          `</label>`
+        );
+      }
+    };
+
+    emitNode(rootNode, 0);
+    treeEl.innerHTML = parts.join("");
+
+    // Apply indeterminate state to partially-checked folder checkboxes
+    treeEl.querySelectorAll<HTMLInputElement>("input[data-dir]").forEach((cb) => {
+      const key = cb.getAttribute("data-dir")!;
+      const node = dirNodeByPath.get(key);
+      if (!node) return;
+      const checkedCount = node.descendantFiles.filter((f) => chosen.has(f)).length;
+      cb.indeterminate = checkedCount > 0 && checkedCount < node.descendantFiles.length;
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", () => {
+        for (const f of node.descendantFiles) {
           if (cb.checked) chosen.add(f);
           else chosen.delete(f);
-          updateCount();
-        })
-      );
-    }
+        }
+        renderTree(($("audPickSearch") as HTMLInputElement | null)?.value || "");
+      });
+    });
+
+    treeEl.querySelectorAll<HTMLElement>("[data-toggle-dir]").forEach((row) => {
+      row.addEventListener("click", () => {
+        const key = row.getAttribute("data-toggle-dir")!;
+        if (expandedDirs.has(key)) expandedDirs.delete(key);
+        else expandedDirs.add(key);
+        renderTree(($("audPickSearch") as HTMLInputElement | null)?.value || "");
+      });
+    });
+
+    treeEl.querySelectorAll<HTMLInputElement>("input[data-file]").forEach((cb) =>
+      cb.addEventListener("change", () => {
+        const f = cb.getAttribute("data-file")!;
+        if (cb.checked) chosen.add(f);
+        else chosen.delete(f);
+        renderTree(($("audPickSearch") as HTMLInputElement | null)?.value || "");
+      })
+    );
+
     updateCount();
   };
 
