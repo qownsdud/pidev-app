@@ -1692,7 +1692,7 @@ function renderClaudePane(): void {
           ? ""
           : `<div class="msg-actions">${
               item.checkpointId
-                ? `<button type="button" class="msg-act-btn danger" data-crb="${idx}" title="이 수정 이전으로 파일 롤백">롤백</button>`
+                ? `<button type="button" class="msg-act-btn danger" data-crb="${idx}" title="이 수정 이전으로 파일 롤백">rollback</button>`
                 : ""
             }<button type="button" class="msg-act-btn" data-fwd="${idx}">Gemini에 수정 전달</button><button type="button" class="msg-copy-btn" data-ccopy="${idx}" title="복사">copy</button></div>`
       }</div>`;
