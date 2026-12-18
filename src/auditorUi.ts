@@ -33,7 +33,7 @@ interface PidevHost {
   scrollChatToBottom(force?: boolean): void;
 }
 
-type WfTab = "file" | "picker" | "claude";
+type WfTab = "file" | "hub" | "picker" | "claude";
 type Engine = "gemini" | "claude";
 
 type ClaudeFeedItem =
@@ -606,18 +606,14 @@ function injectWorkflowPane(): void {
     const g = document.createElement("div");
     g.className = "aud-hdr-btns";
     g.id = "audHdrBtns";
-    g.innerHTML = `
-      <button type="button" class="aud-btn" id="btnHdrClaude" title="Claude 창 열기 / 닫기">Claude</button>
-      <button type="button" class="aud-btn primary" id="btnHdrAudit" title="현재 대화 폴더의 파일을 선택해 연결 파일(1-hop)까지 Claude가 분석합니다">Analyze</button>`;
+    g.innerHTML = `<button type="button" class="aud-btn primary" id="btnHdrAudit" title="Analyze 허브 열기 (대화 선택 · 새 대화 · 검토할 파일 선택)">Analyze</button>`;
     hdr.appendChild(g);
-    $("btnHdrAudit")?.addEventListener("click", () => void openAuditPickerModal());
-    $("btnHdrClaude")?.addEventListener("click", () => {
-      const vp = $("viewerPane");
-      if (S.activeWf === "claude" && vp && !vp.classList.contains("hidden")) {
-        closeWorkflowPane();
-      } else {
-        openWf("claude");
+    $("btnHdrAudit")?.addEventListener("click", () => {
+      if (!S.convId) {
+        toast("먼저 좌측에서 프로젝트 폴더 대화를 선택하세요.", true);
+        return;
       }
+      openWf("hub");
     });
   }
   syncHeaderButtons();
@@ -638,10 +634,6 @@ function syncHeaderButtons(): void {
     btnAudit.disabled = S.auditRunning || !S.convId;
     btnAudit.textContent = S.auditRunning ? "Analyzing..." : "Analyze";
   }
-  const btnClaude = $("btnHdrClaude") as HTMLButtonElement | null;
-  if (btnClaude) {
-    btnClaude.disabled = !S.convId;
-  }
 }
 
 function setFileViewVisible(visible: boolean): void {
@@ -652,7 +644,8 @@ function setFileViewVisible(visible: boolean): void {
 }
 
 function openWf(tab: WfTab | "report" | "chat" | "blueprint"): void {
-  const normalized: WfTab = tab === "file" ? "file" : tab === "picker" ? "picker" : "claude";
+  const normalized: WfTab =
+    tab === "file" ? "file" : tab === "hub" ? "hub" : tab === "picker" ? "picker" : "claude";
   S.activeWf = normalized;
   const pane = $("viewerPane");
   if (!pane) return;
@@ -685,6 +678,9 @@ function openWf(tab: WfTab | "report" | "chat" | "blueprint"): void {
     }
     renderClaudeTabBar();
     renderClaudePane();
+  } else if (normalized === "hub") {
+    wfTabs.classList.remove("show");
+    renderAnalyzeHub();
   } else {
     wfTabs.classList.remove("show");
     syncHeaderButtons();
@@ -696,7 +692,85 @@ function renderPanel(): void {
   if (S.activeWf === "claude") {
     renderClaudeTabBar();
     renderClaudePane();
+  } else if (S.activeWf === "hub") {
+    renderAnalyzeHub();
   }
+}
+
+function renderAnalyzeHub(): void {
+  const panel = $("wfPanel")!;
+  if (!S.convId) {
+    panel.innerHTML = noWorkspaceHtml();
+    return;
+  }
+  const scopeDir = S.scopeDir || S.snapshot?.workspaceRoot || "";
+  const scopeLabel = scopeDir ? (scopeDir.split("/").filter(Boolean).pop() || scopeDir) : "Analyze";
+  const bucket = getBucket();
+  if (S.snapshot?.latestAudit) {
+    const anyHasLatest = bucket.tabs.some((t) =>
+      t.items.some((it) => it.kind === "report" && it.report.id === S.snapshot!.latestAudit!.id)
+    );
+    if (!anyHasLatest) attachReportToActiveTab(S.snapshot.latestAudit);
+  }
+  const existing = bucket.tabs.filter((t) => t.items.length > 0 || t.customTitle || bucket.tabs.length > 1);
+  const chatSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 3.5a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H6.5L3.5 13.5V11H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
+
+  const desc =
+    existing.length > 0
+      ? `기존 대화(${existing.length}개)를 선택하거나 새 대화를 생성하고, 검토할 파일을 선택해 분석할 수 있습니다.`
+      : "새 대화를 생성하거나 검토할 파일을 선택해 Claude 분석을 시작할 수 있습니다.";
+
+  panel.innerHTML = `
+    <div class="wf-head" style="justify-content:flex-end;border-bottom:none;background:transparent;padding:8px 12px 0">
+      <button type="button" class="icon-btn" id="btnHubCloseX" title="닫기">×</button>
+    </div>
+    <div class="wf-scroll" style="background:var(--bg)">
+      <div class="empty-state">
+        <h2>${esc(scopeLabel)}</h2>
+        ${scopeDir ? `<div class="scope-hub-path" title="${esc(scopeDir)}">${esc(scopeDir)}</div>` : ""}
+        <div>${esc(desc)}</div>
+        ${
+          existing.length > 0
+            ? `<div class="scope-hub-list">${existing
+                .map(
+                  (t) => `<button type="button" class="scope-hub-item" data-hub-tab="${esc(t.id)}">
+                    <span class="tree-ico">${chatSvg}</span>
+                    <span class="scope-hub-item-title">${esc(t.title)}</span>
+                    <span class="scope-hub-item-arrow">→</span>
+                  </button>`
+                )
+                .join("")}</div>`
+            : ""
+        }
+        <div class="empty-actions">
+          <button type="button" class="cli-btn primary" id="btnHubNewChat">+ 새 대화 생성</button>
+          <button type="button" class="cli-btn" id="btnHubPickFiles">검토할 파일 선택</button>
+        </div>
+      </div>
+    </div>`;
+
+  $("btnHubCloseX")?.addEventListener("click", closeWorkflowPane);
+  panel.querySelectorAll<HTMLElement>("[data-hub-tab]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-hub-tab")!;
+      bucket.activeTabId = id;
+      saveBuckets();
+      openWf("claude");
+    })
+  );
+  $("btnHubNewChat")?.addEventListener("click", () => {
+    if (bucket.tabs.length === 1 && bucket.tabs[0].items.length === 0 && !bucket.tabs[0].customTitle) {
+      bucket.activeTabId = bucket.tabs[0].id;
+    } else {
+      const nt = makeClaudeTab(bucket.tabs.length + 1);
+      bucket.tabs.push(nt);
+      bucket.activeTabId = nt.id;
+    }
+    saveBuckets();
+    openWf("claude");
+    ($("audChatInput") as HTMLTextAreaElement | null)?.focus();
+  });
+  $("btnHubPickFiles")?.addEventListener("click", () => void openAuditPickerModal());
 }
 
 function noWorkspaceHtml(): string {
@@ -1910,7 +1984,7 @@ async function refreshState(): Promise<void> {
     applyEngine();
     renderClaudeAuthRow();
     syncHeaderButtons();
-    if (S.activeWf === "claude" && $("wfPanel")?.classList.contains("show")) renderPanel();
+    if ((S.activeWf === "claude" || S.activeWf === "hub") && $("wfPanel")?.classList.contains("show")) renderPanel();
   } catch {
     // server restarting; next poll retries
   }
