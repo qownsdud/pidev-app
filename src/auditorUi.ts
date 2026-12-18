@@ -379,13 +379,13 @@ const CSS = `
 .fixer-opt:disabled{opacity:.4;cursor:not-allowed}
 
 /* Chat messages inside unified Claude feed */
-.aud-chat-msg{max-width:100%;border-radius:10px;padding:10px 13px;font-family:var(--sans);font-size:13.5px;line-height:1.65;display:flex;flex-direction:column}
+.aud-chat-msg{position:relative;max-width:100%;border-radius:10px;padding:9px 13px;font-family:var(--sans);font-size:13.5px;line-height:1.6;display:flex;flex-direction:column}
 .aud-chat-msg.user{align-self:flex-end;background:#eef2ff;border:1px solid #e0e7ff;color:var(--text-strong);max-width:88%}
 .aud-chat-msg.user .aud-user-text{white-space:pre-wrap;word-break:break-word}
 .aud-chat-msg.claude{background:#fff;border:1px solid var(--border);color:var(--text)}
-.aud-chat-msg .msg-actions{opacity:0;pointer-events:none;transition:opacity .15s}
+.aud-chat-msg .msg-actions{position:absolute;right:8px;bottom:-12px;margin-top:0;z-index:2;opacity:0;pointer-events:none;transition:opacity .15s}
 .aud-chat-msg:hover .msg-actions,.aud-chat-msg:focus-within .msg-actions,.aud-chat-msg .msg-actions.copied{opacity:1;pointer-events:auto}
-.aud-chat-meta{font-size:11px;color:var(--muted);margin-top:6px}
+.aud-chat-meta{font-size:11px;color:var(--muted);margin-top:5px}
 
 /* Bottom unified Claude composer */
 .aud-composer{border-top:1px solid var(--border);padding:8px 14px 10px;display:flex;flex-direction:column;gap:7px;flex-shrink:0;background:#fff}
@@ -1690,7 +1690,11 @@ function renderClaudePane(): void {
       }${item.meta ? `<div class="aud-chat-meta">${esc(item.meta)}</div>` : ""}${
         item.pending
           ? ""
-          : `<div class="msg-actions"><button type="button" class="msg-act-btn" data-fwd="${idx}">Gemini에 수정 전달</button><button type="button" class="msg-copy-btn" data-ccopy="${idx}" title="복사">copy</button></div>`
+          : `<div class="msg-actions">${
+              item.checkpointId
+                ? `<button type="button" class="msg-act-btn danger" data-crb="${idx}" title="이 수정 이전으로 파일 롤백">롤백</button>`
+                : ""
+            }<button type="button" class="msg-act-btn" data-fwd="${idx}">Gemini에 수정 전달</button><button type="button" class="msg-copy-btn" data-ccopy="${idx}" title="복사">copy</button></div>`
       }</div>`;
     })
     .join("");
@@ -1828,6 +1832,32 @@ function renderClaudePane(): void {
     b.addEventListener("click", () => {
       const idx = Number(b.getAttribute("data-cdel"));
       openClaudeTurnModal("delete", idx);
+    })
+  );
+
+  panel.querySelectorAll<HTMLElement>("[data-crb]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const m = tab.items[Number(b.getAttribute("data-crb"))];
+      if (!m || m.kind !== "claude" || !m.checkpointId || !S.convId) return;
+      const files = m.checkpointFiles || [];
+      const msg =
+        files.length > 0
+          ? `이 Auto Fix 이전 상태로 파일 ${files.length}개를 되돌릴까요?\n\n${files.slice(0, 8).map((f) => `• ${f}`).join("\n")}`
+          : "이 수정 이전 체크포인트로 파일을 되돌릴까요?";
+      if (!confirm(msg)) return;
+      try {
+        const rb = await api<{ restored: string[]; deleted: string[] }>("/api/auditor/rollback", {
+          conversationId: S.convId,
+          checkpointIds: [m.checkpointId],
+        });
+        m.checkpointId = null;
+        m.meta = (m.meta || "").replace(/\s*·\s*백업 저장됨/, "") + " · 롤백됨";
+        saveBuckets();
+        renderClaudePane();
+        toast(`롤백 완료 · 복구 ${rb.restored.length} · 삭제 ${rb.deleted.length}`);
+      } catch (e) {
+        toast(`롤백 실패: ${(e as Error).message}`, true);
+      }
     })
   );
 
@@ -2413,7 +2443,6 @@ function onAuditorEvent(ev: MessageEvent): void {
     clearPendingAudit();
     const report = d.report as AuditReport;
     const summaryText = String(d.summaryText || "");
-    const rounds = Number(d.rounds || 1);
     const cpId = typeof d.checkpointId === "string" ? d.checkpointId : null;
     const cpFiles = Array.isArray(d.checkpointFiles) ? (d.checkpointFiles as string[]) : [];
     S.host?.appendMsg(
@@ -2422,15 +2451,12 @@ function onAuditorEvent(ev: MessageEvent): void {
       true
     );
     S.host?.scrollChatToBottom(false);
-    S.selected = new Set(report.parsed.findings.filter((f) => f.severity !== "NIT").map((f) => f.id));
     const tab = activeClaudeTab();
-    tab.items.push({ kind: "user", id: uuid(), text: "Auto Fix" });
-    attachReportToActiveTab(report);
     tab.items.push({
       kind: "claude",
       id: uuid(),
-      text: summaryText,
-      meta: `Auto Fix 요약 · Gemini${cpId ? " · 백업 저장됨" : ""}`,
+      text: `**[Auto Fix 완료]**\n\n${summaryText}`,
+      meta: `Auto Fix · Gemini 요약${cpId ? " · 백업 저장됨" : ""}`,
       checkpointId: cpId,
       checkpointFiles: cpFiles,
     });
