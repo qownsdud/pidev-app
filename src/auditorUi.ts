@@ -75,6 +75,13 @@ interface ClaudeAuthInfo {
   error?: string;
 }
 
+interface ClaudeUsageInfo {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
 const SPEAKER_RE = /^<!--pidev:speaker=([\w-]+)(?:;audit=([\w.-]+))?-->\s*\n?/;
 const TABS_STORAGE_KEY = "pidev.claudeTabs.v2";
 
@@ -105,6 +112,7 @@ const S = {
   claudeInstalled: false,
   claudeVersion: "" as string,
   claudeAuth: null as ClaudeAuthInfo | null,
+  claudeUsage: null as ClaudeUsageInfo | null,
   changedFiles: [] as Array<{ path: string; status: string }>,
   scopeDir: null as string | null,
   scopeRelPrefix: "" as string,
@@ -394,6 +402,11 @@ const CSS = `
 .auth-prov-tag{font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:4px;flex-shrink:0;line-height:1.35;letter-spacing:.01em}
 .auth-prov-tag.gem{color:#3730a3;background:#eef2ff;border:1px solid #c7d2fe}
 .auth-prov-tag.cld{color:#334155;background:#f1f5f9;border:1px solid #cbd5e1}
+.footer-btn.auth-card{flex-direction:column;align-items:stretch;gap:3px;padding:6px 9px}
+.auth-card-top{display:flex;align-items:center;gap:6px;min-width:0}
+.auth-card-sub{display:flex;align-items:center;gap:4px;padding-left:14px;font-family:var(--mono);font-size:10px;color:var(--muted);line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.auth-plan{font-family:var(--sans);font-size:10.5px;font-weight:700;color:var(--text-strong);flex-shrink:0}
+.auth-card-sub .q-cd{color:var(--subtle);font-size:9.5px;margin-left:1px}
 
 /* Slide-in right-pane file tree picker */
 @keyframes audSlideIn{from{opacity:0;transform:translateX(20px)}to{opacity:1;transform:translateX(0)}}
@@ -537,8 +550,6 @@ function applyEngine(): void {
     if (f) f.style.display = isClaude ? "none" : "";
   }
   document.querySelectorAll<HTMLElement>(".claude-slot").forEach((f) => (f.style.display = isClaude ? "" : "none"));
-  const quota = $("composerQuotaBadge");
-  if (quota) quota.style.display = isClaude ? "none" : "";
 }
 
 function claudeSlots(): { model: string; mode: string; thinking: string } {
@@ -752,9 +763,12 @@ function openNewClaudeTabModal(opts: { selectedFiles?: string[] } = {}): void {
         </div>
         <div id="claudeNewScopeBadge" class="modal-scope-pill"></div>
         <input type="text" class="modal-input" id="claudeNewTitleInput" placeholder="대화 이름을 입력하세요 (비워두면 기본 이름 사용)" autocomplete="off" />
-        <label id="claudeNewAutoFixWrap" style="display:none;align-items:center;gap:8px;margin:2px 0 12px;font-size:12.5px;color:var(--text-strong);cursor:pointer;user-select:none;">
-          <input type="checkbox" id="chkAnalyzeAutoFix" />
-          <span><b>Auto Fix</b> <span style="color:var(--muted);font-weight:400;">— Claude 지적을 설계 범위 내에서 Gemini가 자동 수정 후 요약</span></span>
+        <label id="claudeNewAutoFixWrap" style="display:none;align-items:flex-start;gap:8px;margin:4px 0 14px;font-size:12.5px;color:var(--text-strong);cursor:pointer;user-select:none;">
+          <input type="checkbox" id="chkAnalyzeAutoFix" style="margin-top:3px;flex-shrink:0;" />
+          <span style="display:flex;flex-direction:column;gap:2px;line-height:1.4;">
+            <b>Auto Fix</b>
+            <span style="color:var(--muted);font-size:11.5px;font-weight:400;">Claude 지적을 설계 범위 내에서 Gemini가 자동 수정 후 요약</span>
+          </span>
         </label>
         <div class="modal-footer">
           <button type="button" class="cli-btn" id="btnCancelClaudeNew">취소</button>
@@ -2116,18 +2130,36 @@ async function sendChatText(text: string): Promise<void> {
 // Account rows (Gemini + Claude) & Settings toggle
 // ---------------------------------------------------------------------------
 
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+function formatClaudePlan(sub: string | null | undefined): string {
+  if (!sub) return "Claude";
+  const s = sub.trim().toLowerCase();
+  if (s === "pro") return "Pro";
+  if (s === "max") return "Max";
+  if (s === "team") return "Team";
+  if (s === "enterprise") return "Enterprise";
+  if (s === "free") return "Free";
+  return sub.charAt(0).toUpperCase() + sub.slice(1);
+}
+
 function injectAccountRows(): void {
   const googleBtn = $("btnGoogleLogin");
   if (!googleBtn) return;
   const googleRow = googleBtn.closest(".auth-row");
   if (!googleRow) return;
 
-  if (!googleBtn.querySelector(".auth-prov-tag")) {
+  const googleTop = googleBtn.querySelector(".auth-card-top") || googleBtn;
+  if (!googleTop.querySelector(".auth-prov-tag")) {
     const tag = document.createElement("span");
     tag.className = "auth-prov-tag gem";
     tag.textContent = "Gemini";
     const lbl = $("authLabel");
-    googleBtn.insertBefore(tag, lbl || null);
+    googleTop.insertBefore(tag, lbl || null);
   }
 
   if (!$("claudeAuthRow")) {
@@ -2135,10 +2167,17 @@ function injectAccountRows(): void {
     claudeRow.className = "auth-row";
     claudeRow.id = "claudeAuthRow";
     claudeRow.innerHTML = `
-      <button class="footer-btn" id="btnClaudeLogin" title="클릭하여 Claude 계정 연동">
-        <span class="dot warn" id="claudeAuthDot"></span>
-        <span class="auth-prov-tag cld">Claude</span>
-        <span class="auth-name" id="claudeAuthLabel">checking...</span>
+      <button class="footer-btn auth-card" id="btnClaudeLogin" title="클릭하여 Claude 계정 연동">
+        <span class="auth-card-top">
+          <span class="dot warn" id="claudeAuthDot"></span>
+          <span class="auth-prov-tag cld">Claude</span>
+          <span class="auth-name" id="claudeAuthLabel">checking...</span>
+        </span>
+        <span class="auth-card-sub" id="claudeQuotaSub">
+          <span class="auth-plan" id="claudeQuotaPlan">...</span>
+          <span class="q-sep">·</span>
+          <span id="claudeQuotaRem">--</span>
+        </span>
       </button>
       <button class="logout-btn" id="btnClaudeLogout" style="display:none;" title="Claude 계정 로그아웃">logout</button>
     `;
@@ -2155,12 +2194,17 @@ function renderClaudeAuthRow(): void {
   const label = $("claudeAuthLabel");
   const btn = $("btnClaudeLogin");
   const logoutBtn = $("btnClaudeLogout");
+  const planEl = $("claudeQuotaPlan");
+  const remEl = $("claudeQuotaRem");
   if (!dot || !label || !btn || !logoutBtn) return;
 
   const auth = S.claudeAuth;
+  const usage = S.claudeUsage;
   if (!S.claudeInstalled) {
     dot.className = "dot warn";
     label.textContent = "미설치";
+    if (planEl) planEl.textContent = "CLI 없음";
+    if (remEl) remEl.textContent = "--";
     btn.title = "Claude Code CLI 미설치 — npm i -g @anthropic-ai/claude-code";
     logoutBtn.style.display = "none";
     return;
@@ -2172,12 +2216,31 @@ function renderClaudeAuthRow(): void {
       auth.orgName ||
       (auth.subscriptionType ? `Claude (${auth.subscriptionType})` : "Claude 연동됨");
     label.textContent = display;
-    const planText = [auth.subscriptionType, auth.orgName, auth.authMethod].filter(Boolean).join(" · ");
-    btn.title = `Claude 연동됨: ${display}${planText ? ` (${planText})` : ""} — 클릭하여 상태 새로고침`;
+    const planShort = formatClaudePlan(auth.subscriptionType);
+    if (planEl) planEl.textContent = planShort;
+    const totalTok = usage ? usage.inputTokens + usage.outputTokens : 0;
+    if (remEl) {
+      remEl.textContent =
+        usage && usage.requests > 0
+          ? `세션 ${formatCompactTokens(totalTok)} tok · ${usage.requests}회`
+          : "연동됨 (잔량 미제공)";
+    }
+    const tipLines = [
+      `요금제: Claude ${planShort}`,
+      `계정: ${display}`,
+      usage && usage.requests > 0
+        ? `이번 세션 사용량: ${formatCompactTokens(totalTok)} tok (in ${formatCompactTokens(usage.inputTokens)} · out ${formatCompactTokens(usage.outputTokens)} · ${usage.requests}회)`
+        : "이번 세션 사용량: 0 tok",
+      "※ Claude CLI는 공식적으로 남은 쿼터(%) 조회 API를 제공하지 않습니다.",
+      "클릭하여 상태를 새로고침합니다.",
+    ];
+    btn.title = tipLines.join("\n");
     logoutBtn.style.display = "inline-flex";
   } else {
     dot.className = "dot warn";
     label.textContent = "Claude 로그인";
+    if (planEl) planEl.textContent = "로그인 필요";
+    if (remEl) remEl.textContent = "--";
     btn.title = "클릭하여 공식 Claude 구독 계정 로그인 실행 (claude auth login)";
     logoutBtn.style.display = "none";
   }
@@ -2248,7 +2311,7 @@ async function refreshState(): Promise<void> {
   try {
     const url = `/api/auditor/state${S.convId ? `?conversationId=${encodeURIComponent(S.convId)}` : ""}`;
     const r = await api<{
-      claude: { installed: boolean; version: string | null; auth?: ClaudeAuthInfo };
+      claude: { installed: boolean; version: string | null; auth?: ClaudeAuthInfo; usage?: ClaudeUsageInfo };
       autoAudit: boolean;
       changedFiles?: Array<{ path: string; status: string }>;
       scopeDir?: string | null;
@@ -2258,6 +2321,7 @@ async function refreshState(): Promise<void> {
     S.claudeInstalled = r.claude.installed;
     S.claudeVersion = r.claude.version || "";
     S.claudeAuth = r.claude.auth || null;
+    S.claudeUsage = r.claude.usage || null;
     S.changedFiles = Array.isArray(r.changedFiles) ? r.changedFiles : [];
     S.scopeDir = r.scopeDir || r.snapshot?.workspaceRoot || null;
     S.scopeRelPrefix = r.scopeRelPrefix || "";

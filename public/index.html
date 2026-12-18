@@ -1283,9 +1283,16 @@
           </div>
         </div>
         <div class="auth-row">
-          <button class="footer-btn" id="btnGoogleLogin">
-            <span class="dot warn" id="authDot"></span>
-            <span class="auth-name" id="authLabel">auth: checking...</span>
+          <button class="footer-btn auth-card" id="btnGoogleLogin">
+            <span class="auth-card-top">
+              <span class="dot warn" id="authDot"></span>
+              <span class="auth-name" id="authLabel">auth: checking...</span>
+            </span>
+            <span class="auth-card-sub" id="geminiQuotaSub">
+              <span class="auth-plan" id="composerQuotaPlan">...</span>
+              <span class="q-sep">·</span>
+              <span class="q-rem" id="composerQuotaRem">--</span>
+            </span>
           </button>
           <button class="logout-btn" id="btnGoogleLogout" style="display:none;" title="Google 계정 로그아웃">logout</button>
         </div>
@@ -1376,11 +1383,8 @@
                   <option value="high">High</option>
                 </select>
               </label>
-              <button type="button" class="quota-pill" id="composerQuotaBadge" title="클릭하여 요금제 및 토큰 잔량 새로고침">
+              <button type="button" class="quota-pill" id="composerQuotaBadge" style="display:none;" title="클릭하여 요금제 및 토큰 잔량 새로고침">
                 <span class="q-dot" id="composerQuotaDot"></span>
-                <span class="q-plan" id="composerQuotaPlan">...</span>
-                <span class="q-sep">·</span>
-                <span class="q-rem" id="composerQuotaRem">--</span>
               </button>
             </div>
             <div class="composer-right">
@@ -4955,7 +4959,7 @@
     }
 
     function renderComposerQuotaBadge() {
-      const badge = $("composerQuotaBadge");
+      const badge = $("btnGoogleLogin") || $("composerQuotaBadge");
       if (!badge) return;
       const dot = $("composerQuotaDot");
       const planEl = $("composerQuotaPlan");
@@ -4963,10 +4967,10 @@
       const q = latestQuotaSnapshot;
 
       if (!q || !q.loggedIn) {
-        dot.className = "q-dot warn";
-        planEl.textContent = "Login";
-        remEl.textContent = "--";
-        badge.title = q?.error || "좌측 하단 Google 계정에 로그인해 주세요 (클릭하여 새로고침)";
+        if (dot) dot.className = "q-dot warn";
+        if (planEl) planEl.textContent = "로그인 필요";
+        if (remEl) remEl.textContent = "--";
+        badge.title = q?.error || "클릭하여 Google 계정에 로그인해 주세요";
         return;
       }
 

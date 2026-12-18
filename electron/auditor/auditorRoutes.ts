@@ -32,6 +32,7 @@ import {
 import {
   ClaudeCliRunner,
   getClaudeAuthStatus,
+  getClaudeSessionUsage,
   probeClaudeCli,
   runClaudeAuthLogout,
   startClaudeAuthLogin,
@@ -581,6 +582,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
             version: probe.version,
             binPath: probe.binPath,
             auth: claudeAuth,
+            usage: getClaudeSessionUsage(),
           },
           autoAudit: Boolean(settings.autoAuditAfterImplement),
           changedFiles,

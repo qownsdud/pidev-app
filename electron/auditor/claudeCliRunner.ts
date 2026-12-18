@@ -222,6 +222,24 @@ export interface ClaudeRunRequest {
   };
 }
 
+export interface ClaudeSessionUsage {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+const sessionUsage: ClaudeSessionUsage = {
+  requests: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  costUsd: 0,
+};
+
+export function getClaudeSessionUsage(): ClaudeSessionUsage {
+  return { ...sessionUsage };
+}
+
 export interface ClaudeRunResult {
   ok: boolean;
   text: string;
@@ -367,10 +385,27 @@ export class ClaudeCliRunner {
               is_error?: boolean;
               total_cost_usd?: number;
               subtype?: string;
+              usage?: {
+                input_tokens?: number;
+                output_tokens?: number;
+                cache_read_input_tokens?: number;
+                cache_creation_input_tokens?: number;
+              };
             };
             if (typeof parsed.result === "string") text = parsed.result;
             if (parsed.is_error === true) isError = true;
             if (typeof parsed.total_cost_usd === "number") costUsd = parsed.total_cost_usd;
+            if (parsed.usage && typeof parsed.usage === "object") {
+              sessionUsage.requests += 1;
+              sessionUsage.inputTokens +=
+                Number(parsed.usage.input_tokens || 0) +
+                Number(parsed.usage.cache_read_input_tokens || 0) +
+                Number(parsed.usage.cache_creation_input_tokens || 0);
+              sessionUsage.outputTokens += Number(parsed.usage.output_tokens || 0);
+              if (typeof costUsd === "number") sessionUsage.costUsd += costUsd;
+            } else if (!isError && text.length > 0) {
+              sessionUsage.requests += 1;
+            }
           } catch {
             // keep raw stdout text (text-format fallback)
           }
