@@ -48,6 +48,65 @@ Rules:
 Respond with ONE JSON object only (no prose before/after), matching:
 {"verdict":"한 줄 총평","planCompliance":"MATCH|PARTIAL|DEVIATED","complianceNote":"도면 대비 일치/이탈 요약 1~2줄","fileRoles":[{"file":"path/to/file.ts","role":"이 파일의 핵심 역할 1줄"}],"executionFlow":[{"step":"역산된 실행 단계","deviation":false,"note":"합의 흐름과 다르면 이유"}],"findings":[{"severity":"CRITICAL|WARN|NIT","title":"결함 요약","file":"path/to/file.ts","line":42,"condition":"발생 조건","fix":"수정 방향 1~2줄"}]}`;
 
+export const AUTO_FIX_AUDIT_ADDENDUM = `
+
+[STRICT AUTO-FIX SCOPE]
+- Respect the implementer's existing design and architecture in task.md. Do NOT propose redesigns, architectural rewrites, hypothetical/speculative defensive code, or cosmetic/style nitpicks (omit NIT findings entirely).
+- Report ONLY real, concrete defects that actually break behavior or cross-file contracts within the current design (CRITICAL / WARN only). If there are no real bugs, return an empty findings array [].`;
+
+export function buildAutoFixEditPrompt(findings: AuditFinding[], taskMd: string): string {
+  const list = findings
+    .map((f, i) => {
+      const ptr = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "(파일 미상)";
+      return `${i + 1}. [${f.severity}] ${f.title} (${ptr})\n   - 원인: ${f.condition || "-"}\n   - 수정 방향: ${f.fix || "-"}`;
+    })
+    .join("\n");
+  return [
+    "아래는 Claude가 현재 설계 범위 내에서 지적한 실제 결함(CRITICAL/WARN) 목록입니다.",
+    "규칙:",
+    "1. 기존 설계 구조와 인터페이스를 절대 변경하지 마세요.",
+    "2. 아래에 명시된 항목만 최소 범위로 직접 수정하세요. 언급되지 않은 코드는 건드리지 마세요.",
+    "3. 불필요한 리팩터링, 주석 추가, 스타일 변경을 금지합니다.",
+    "",
+    "## 현재 합의된 설계 (task.md)",
+    taskMd.trim() || "(없음)",
+    "",
+    "## Claude 지적 항목 (이 항목만 수정)",
+    list,
+    "",
+    "수정 완료 후 무엇을 고쳤는지 파일명과 핵심 변경점만 3줄 이내로 답하세요.",
+  ].join("\n");
+}
+
+export function buildAutoFixSummaryPrompt(params: {
+  rounds: Array<{ round: number; findings: AuditFinding[]; fixReply: string }>;
+  finalReport: AuditReport;
+}): string {
+  const roundText = params.rounds
+    .map((r) => {
+      const items = r.findings.map((f) => `- [${f.severity}] ${f.title} (${f.file || "-"})`).join("\n");
+      return `### Round ${r.round}\n지적:\n${items || "(없음)"}\n수정 결과:\n${r.fixReply || "(수정 불필요)"}`;
+    })
+    .join("\n\n");
+  const remaining = params.finalReport.parsed.findings.filter(
+    (f) => f.severity === "CRITICAL" || f.severity === "WARN"
+  );
+  return [
+    "당신은 Auto Fix(Claude 검토 ↔ Gemini 수정) 완료 후 사용자에게 최종 보고하는 요약자입니다.",
+    "규칙:",
+    "- 코드 블록, 긴 파일 경로 나열, 기술적 장광설을 절대 쓰지 마세요.",
+    "- 한국어 3~5줄의 짧은 불릿으로만 정리하세요:",
+    "  1) **검토 결과:** 무엇이 발견되었는지 (없으면 '실제 결함 없음')",
+    "  2) **수정 내역:** 어떤 문제를 어떻게 고쳤는지 (핵심만 1~2줄)",
+    "  3) **최종 상태:** 남은 문제 유무 및 검증 상태",
+    "",
+    roundText,
+    "",
+    `최종 남은 CRITICAL/WARN: ${remaining.length}건`,
+    remaining.length > 0 ? remaining.map((f) => `- [${f.severity}] ${f.title}`).join("\n") : "",
+  ].join("\n");
+}
+
 export interface SelectedFileContext {
   relPath: string;
   lineCount: number;
@@ -542,6 +601,7 @@ export class AuditService {
     thinking?: ThinkingChoice;
     selectedFiles?: string[];
     focusNote?: string;
+    strictScopeForAutoFix?: boolean;
   }): Promise<AuditReport> {
     const started = Date.now();
     const root = fs.realpathSync(params.workspaceRoot);
@@ -551,6 +611,9 @@ export class AuditService {
       focusNote: params.focusNote,
     });
     const payload = buildAuditPayload(ctx);
+    const effectiveSystemPrompt = params.strictScopeForAutoFix
+      ? payload.systemPrompt + AUTO_FIX_AUDIT_ADDENDUM
+      : payload.systemPrompt;
     const auto = resolveClaudeAuto({
       message: ctx.taskMd + (params.focusNote ? `\n${params.focusNote}` : ""),
       model: params.model || "auto",
@@ -571,7 +634,7 @@ export class AuditService {
         mode: "audit",
         cwd: root,
         prompt: payload.prompt,
-        systemPrompt: payload.systemPrompt,
+        systemPrompt: effectiveSystemPrompt,
         model: auto.model,
         effort: auto.effort,
       });
@@ -592,7 +655,7 @@ export class AuditService {
 
     if (!rawText) {
       const fb = await this.deps.fallback.run({
-        systemPrompt: payload.systemPrompt,
+        systemPrompt: effectiveSystemPrompt,
         prompt: payload.prompt,
         workspaceCwd: root,
         family: auto.model === "opus" ? "gemini-4-carbon" : "gemini-4-neon",

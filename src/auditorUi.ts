@@ -752,6 +752,10 @@ function openNewClaudeTabModal(opts: { selectedFiles?: string[] } = {}): void {
         </div>
         <div id="claudeNewScopeBadge" class="modal-scope-pill"></div>
         <input type="text" class="modal-input" id="claudeNewTitleInput" placeholder="대화 이름을 입력하세요 (비워두면 기본 이름 사용)" autocomplete="off" />
+        <label id="claudeNewAutoFixWrap" style="display:none;align-items:center;gap:8px;margin:2px 0 12px;font-size:12.5px;color:var(--text-strong);cursor:pointer;user-select:none;">
+          <input type="checkbox" id="chkAnalyzeAutoFix" />
+          <span><b>Auto Fix</b> <span style="color:var(--muted);font-weight:400;">— Claude 지적을 설계 범위 내에서 Gemini가 자동 수정 후 요약</span></span>
+        </label>
         <div class="modal-footer">
           <button type="button" class="cli-btn" id="btnCancelClaudeNew">취소</button>
           <button type="button" class="cli-btn primary" id="btnConfirmClaudeNew">시작하기</button>
@@ -782,7 +786,9 @@ function openNewClaudeTabModal(opts: { selectedFiles?: string[] } = {}): void {
       saveBuckets();
       openWf("claude");
       if (curOpts.selectedFiles !== undefined) {
-        void startAudit({ selectedFiles: curOpts.selectedFiles });
+        const autoFix = Boolean(($("chkAnalyzeAutoFix") as HTMLInputElement | null)?.checked);
+        localStorage.setItem("pidev.analyzeAutoFix", autoFix ? "1" : "0");
+        void startAudit({ selectedFiles: curOpts.selectedFiles, autoFix });
       } else {
         ($("audChatInput") as HTMLTextAreaElement | null)?.focus();
       }
@@ -819,6 +825,10 @@ function openNewClaudeTabModal(opts: { selectedFiles?: string[] } = {}): void {
   }
   const confirmBtn = $("btnConfirmClaudeNew");
   if (confirmBtn) confirmBtn.textContent = isAnalyze ? "Analyze 시작" : "시작하기";
+  const afWrap = $("claudeNewAutoFixWrap");
+  const afChk = $("chkAnalyzeAutoFix") as HTMLInputElement | null;
+  if (afWrap) afWrap.style.display = isAnalyze ? "flex" : "none";
+  if (afChk) afChk.checked = localStorage.getItem("pidev.analyzeAutoFix") === "1";
   const inp = $("claudeNewTitleInput") as HTMLInputElement | null;
   if (inp) inp.value = "";
   modal.classList.add("open");
@@ -1391,12 +1401,12 @@ async function openAuditPickerModal(): Promise<void> {
 // Audit execution
 // ---------------------------------------------------------------------------
 
-async function startAudit(opts: { selectedFiles?: string[]; focusNote?: string } = {}): Promise<void> {
+async function startAudit(opts: { selectedFiles?: string[]; focusNote?: string; autoFix?: boolean } = {}): Promise<void> {
   const host = S.host;
   if (!host || !S.convId) return;
   try {
     S.auditRunning = true;
-    S.auditProgressText = "분석 준비 중...";
+    S.auditProgressText = opts.autoFix ? "Auto Fix 준비 중..." : "분석 준비 중...";
     renderPanel();
     const slots = S.engine === "claude" ? claudeSlots() : { model: "auto", thinking: "auto" };
     await api("/api/auditor/audit", {
@@ -1406,6 +1416,7 @@ async function startAudit(opts: { selectedFiles?: string[]; focusNote?: string }
       thinking: slots.thinking,
       selectedFiles: opts.selectedFiles,
       focusNote: opts.focusNote,
+      autoFix: Boolean(opts.autoFix),
     });
   } catch (e) {
     S.auditRunning = false;
@@ -2327,6 +2338,39 @@ function onAuditorEvent(ev: MessageEvent): void {
     S.host?.scrollChatToBottom(false);
     S.selected = new Set(report.parsed.findings.filter((f) => f.severity !== "NIT").map((f) => f.id));
     attachReportToActiveTab(report);
+    void refreshState().then(() => {
+      openWf("claude");
+      const log = $("audChatLog");
+      if (log) log.scrollTop = log.scrollHeight;
+    });
+  } else if (type === "autofix_done") {
+    S.auditRunning = false;
+    S.auditProgressText = "";
+    clearPendingAudit();
+    const report = d.report as AuditReport;
+    const summaryText = String(d.summaryText || "");
+    const rounds = Number(d.rounds || 1);
+    const cpId = typeof d.checkpointId === "string" ? d.checkpointId : null;
+    const cpFiles = Array.isArray(d.checkpointFiles) ? (d.checkpointFiles as string[]) : [];
+    S.host?.appendMsg(
+      "assistant",
+      `<!--pidev:speaker=gemini;audit=${report.id}-->\n**[Auto Fix 완료]**\n\n${summaryText}`,
+      true
+    );
+    S.host?.scrollChatToBottom(false);
+    S.selected = new Set(report.parsed.findings.filter((f) => f.severity !== "NIT").map((f) => f.id));
+    const tab = activeClaudeTab();
+    tab.items.push({ kind: "user", id: uuid(), text: `Auto Fix (${rounds}라운드)` });
+    attachReportToActiveTab(report);
+    tab.items.push({
+      kind: "claude",
+      id: uuid(),
+      text: summaryText,
+      meta: `Auto Fix 요약 · Gemini${cpId ? " · 백업 저장됨" : ""}`,
+      checkpointId: cpId,
+      checkpointFiles: cpFiles,
+    });
+    saveBuckets();
     void refreshState().then(() => {
       openWf("claude");
       const log = $("audChatLog");

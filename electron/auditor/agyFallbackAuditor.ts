@@ -44,14 +44,16 @@ export class AgyFallbackAuditor {
     workspaceCwd: string;
     family?: string;
     effort?: "low" | "medium" | "high";
-    purpose?: "audit" | "distill" | "chat";
+    gear?: "eco" | "agent";
+    purpose?: "audit" | "distill" | "chat" | "autofix" | "summary";
   }): Promise<AgyFallbackResult> {
-    const conversationId = `${params.purpose === "distill" ? "distill" : "audit"}-isolated-${crypto.randomUUID()}`;
+    const tag = params.purpose || "audit";
+    const conversationId = `${tag}-isolated-${crypto.randomUUID()}`;
     const modelSlug = this.resolveSlug(params.family || "gemini-4-neon", params.effort || "medium");
     try {
       const res = await this.runner.runTurn({
         conversationId,
-        gear: "eco",
+        gear: params.gear || "eco",
         modelSlug,
         workspaceCwd: params.workspaceCwd,
         prompt: `${params.systemPrompt}\n\n---\n\n${params.prompt}`,

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type {
   AuditFinding,
+  AuditReport,
   ClaudeModelChoice,
   ClaudeModeChoice,
   PidevStateSnapshot,
@@ -16,6 +17,8 @@ import { AgyFallbackAuditor, type IsolatedAgyRunner } from "./agyFallbackAuditor
 import {
   AuditService,
   DISTILL_SYSTEM_PROMPT,
+  buildAutoFixEditPrompt,
+  buildAutoFixSummaryPrompt,
   buildClaudeEditPrompt,
   buildDistillPrompt,
   buildGeminiFixPrompt,
@@ -48,7 +51,7 @@ import {
 
 export const SPEAKER_MARKER_RE = /^<!--pidev:speaker=([\w-]+)(?:;audit=([\w.-]+))?-->\s*\n?/;
 
-export function buildSpeakerMarker(speaker: "claude" | "auditor", auditId?: string): string {
+export function buildSpeakerMarker(speaker: "gemini" | "claude" | "auditor", auditId?: string): string {
   return `<!--pidev:speaker=${speaker}${auditId ? `;audit=${auditId}` : ""}-->\n`;
 }
 
@@ -217,6 +220,155 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       ctx.appendTimelineMessage(conversationId, "assistant", buildSpeakerMarker(speaker, report.id) + summaryMarkdown);
       ctx.broadcast("auditor", { type: "audit_done", conversationId, report, summaryMarkdown, speaker });
       return { ok: true, report, summaryMarkdown, speaker };
+    } finally {
+      runningAudits.delete(root);
+    }
+  }
+
+  async function runAutoFixLoop(
+    conversationId: string,
+    opts: {
+      engine?: "auto" | "claude" | "gemini";
+      model?: ClaudeModelChoice;
+      thinking?: ThinkingChoice;
+      selectedFiles?: string[];
+      focusNote?: string;
+    }
+  ): Promise<JobResult> {
+    const root = requireRoot(conversationId);
+    if (runningAudits.has(root)) throw new Error("이미 이 워크스페이스에서 분석이 실행 중입니다.");
+    runningAudits.add(root);
+    try {
+      // Auto-sync design blueprint from Gemini conversation if empty
+      const currentDocs = readPidevDocs(root);
+      const turns = ctx.readConversationTurns(conversationId);
+      if (isTaskBlueprintEmpty(currentDocs.task) && turns.length > 0) {
+        ctx.broadcast("auditor", {
+          type: "audit_progress",
+          conversationId,
+          stage: "distill",
+          detail: "Auto Fix · 제미나이 설계 기준 자동 추출 중...",
+        });
+        try {
+          await runDistill(conversationId);
+        } catch {
+          // non-fatal
+        }
+      }
+
+      // Pre-flight checkpoint backup so the entire Auto Fix run can be rolled back in 1 click
+      const backupTargets = collectEditTargets(root, opts.selectedFiles || []);
+      let checkpointId: string | null = null;
+      let checkpointFiles: string[] = [];
+      if (backupTargets.length > 0) {
+        checkpointId = `autofix-${Date.now()}`;
+        ctx.checkpointManager.createCheckpoint(root, checkpointId, backupTargets);
+        writeRuntimeState(root, { lastEditCheckpointId: checkpointId });
+        checkpointFiles = backupTargets;
+      }
+
+      const MAX_ROUNDS = 2;
+      const rounds: Array<{ round: number; findings: AuditFinding[]; fixReply: string }> = [];
+      let finalReport: AuditReport | null = null;
+      let totalFixed = 0;
+
+      for (let round = 1; round <= MAX_ROUNDS; round++) {
+        ctx.broadcast("auditor", {
+          type: "audit_progress",
+          conversationId,
+          stage: "audit",
+          detail: `Auto Fix (${round}/${MAX_ROUNDS}) · Claude가 설계 범위 내 실제 결함 검토 중...`,
+        });
+        const report = await auditService.runAudit({
+          workspaceRoot: root,
+          ...opts,
+          strictScopeForAutoFix: true,
+        });
+        finalReport = report;
+
+        const actionable = report.parsed.findings.filter(
+          (f) => f.severity === "CRITICAL" || f.severity === "WARN"
+        );
+        if (actionable.length === 0) {
+          rounds.push({ round, findings: [], fixReply: "" });
+          break;
+        }
+
+        ctx.broadcast("auditor", {
+          type: "audit_progress",
+          conversationId,
+          stage: "fix",
+          detail: `Auto Fix (${round}/${MAX_ROUNDS}) · Gemini가 지적 ${actionable.length}건 최소 범위 수정 중...`,
+        });
+        const docs = readPidevDocs(root);
+        const fixPrompt = buildAutoFixEditPrompt(actionable, docs.task);
+        const fixRes = await fallback.run({
+          systemPrompt:
+            "You are Gemini performing a strictly scoped bug-fix pass. Keep the existing architecture intact and fix ONLY the listed Claude findings.",
+          prompt: fixPrompt,
+          workspaceCwd: root,
+          family: "gemini-4-neon",
+          effort: "medium",
+          gear: "agent",
+          purpose: "autofix",
+        });
+        totalFixed += actionable.length;
+        rounds.push({
+          round,
+          findings: actionable,
+          fixReply: fixRes.ok ? fixRes.text.trim() : `수정 오류: ${fixRes.error || "알 수 없는 오류"}`,
+        });
+      }
+
+      if (!finalReport) throw new Error("Auto Fix 분석 결과를 생성하지 못했습니다.");
+
+      // Final concise plain-Korean summary from Gemini (no code dumps)
+      ctx.broadcast("auditor", {
+        type: "audit_progress",
+        conversationId,
+        stage: "summary",
+        detail: "Auto Fix 완료 · Gemini가 검토 및 수정 내역을 요약 정리 중...",
+      });
+      const sumRes = await fallback.run({
+        systemPrompt: "간결하고 담백한 한국어 불릿 3~5줄로만 요약하라. 코드 블록을 절대 쓰지 마라.",
+        prompt: buildAutoFixSummaryPrompt({ rounds, finalReport }),
+        workspaceCwd: root,
+        family: "gemini-4-neon",
+        effort: "low",
+        gear: "eco",
+        purpose: "summary",
+      });
+      const summaryText =
+        sumRes.ok && sumRes.text.trim()
+          ? sumRes.text.trim()
+          : totalFixed > 0
+            ? `- **검토 결과:** 설계 범위 내 결함 ${totalFixed}건 발견\n- **수정 내역:** Claude 지적 항목만 최소 범위로 수정 완료 (${rounds.length}라운드)\n- **최종 상태:** 완료 (필요 시 메시지 × 버튼으로 파일 포함 롤백 가능)`
+            : `- **검토 결과:** 현재 설계 범위 내 실제 결함 없음\n- **수정 내역:** 변경 없음\n- **최종 상태:** 통과`;
+
+      ctx.appendTimelineMessage(
+        conversationId,
+        "assistant",
+        buildSpeakerMarker("gemini", finalReport.id) + `**[Auto Fix 완료]**\n\n${summaryText}`
+      );
+      ctx.broadcast("auditor", {
+        type: "autofix_done",
+        conversationId,
+        report: finalReport,
+        summaryText,
+        rounds: rounds.length,
+        totalFixed,
+        checkpointId,
+        checkpointFiles,
+      });
+      return {
+        ok: true,
+        report: finalReport,
+        summaryText,
+        rounds: rounds.length,
+        totalFixed,
+        checkpointId,
+        checkpointFiles,
+      };
     } finally {
       runningAudits.delete(root);
     }
@@ -493,16 +645,18 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
             ? body.selectedFiles.map((x) => String(x || "").trim()).filter(Boolean)
             : undefined;
           const focusNote = typeof body.focusNote === "string" ? body.focusNote.trim() : undefined;
+          const autoFix = Boolean(body.autoFix);
+          const auditOpts = {
+            engine: (body.engine as "auto" | "claude" | "gemini") || "auto",
+            model: (body.model as ClaudeModelChoice) || "auto",
+            thinking: (body.thinking as ThinkingChoice) || "auto",
+            selectedFiles,
+            focusNote,
+          };
           const jobId = startJob("audit", convId, () =>
-            runAuditJob(convId!, {
-              engine: (body.engine as "auto" | "claude" | "gemini") || "auto",
-              model: (body.model as ClaudeModelChoice) || "auto",
-              thinking: (body.thinking as ThinkingChoice) || "auto",
-              selectedFiles,
-              focusNote,
-            })
+            autoFix ? runAutoFixLoop(convId!, auditOpts) : runAuditJob(convId!, auditOpts)
           );
-          ctx.broadcast("auditor", { type: "audit_started", conversationId: convId, jobId });
+          ctx.broadcast("auditor", { type: "audit_started", conversationId: convId, jobId, autoFix });
           ctx.sendJson(res, 200, { ok: true, jobId });
           return true;
         }
