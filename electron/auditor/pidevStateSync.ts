@@ -126,6 +126,24 @@ export function readPidevDocs(workspaceRoot: string): { decisions: string; task:
   };
 }
 
+/** Returns true when `task.md` still has only the default empty template (no agreed content yet). */
+export function isTaskBlueprintEmpty(taskMd: string): boolean {
+  const norm = String(taskMd || "").replace(/\r\n?/g, "\n").trim();
+  if (!norm || norm === TASK_TEMPLATE.trim()) return true;
+  const meaningful = norm
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l.length > 0 &&
+        !l.startsWith("#") &&
+        l !== "-" &&
+        l !== "- [ ]" &&
+        l !== "- 입력 -> 처리 단계 A -> 분기 B -> 출력"
+    );
+  return meaningful.length === 0;
+}
+
 function atomicWrite(filePath: string, content: string): void {
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, content, "utf8");

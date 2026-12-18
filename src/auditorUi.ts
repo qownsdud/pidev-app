@@ -221,6 +221,9 @@ const CSS = `
 .aud-find-meta{font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.55}
 .aud-find-tools{display:flex;gap:6px;align-items:center;margin-top:5px;flex-wrap:wrap}
 .aud-decide{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;padding:9px 14px;border-top:1px solid var(--border);background:#fff;flex-shrink:0}
+.aud-quick-chat{display:flex;gap:6px;align-items:center;padding:8px 14px;border-top:1px solid #fed7aa;background:#fffaf5;flex-shrink:0}
+.aud-quick-chat input{flex:1;min-width:0;height:30px;border:1px solid #fdba74;border-radius:8px;padding:0 10px;font-family:var(--sans);font-size:13px;background:#fff;color:var(--text-strong);outline:none}
+.aud-quick-chat input:focus{border-color:#ea580c;box-shadow:0 0 0 2px rgba(251,146,60,.2)}
 .aud-pre{white-space:pre-wrap;font-family:var(--mono);font-size:11px;background:var(--bg-panel);border-radius:8px;padding:8px;max-height:220px;overflow:auto;margin-top:6px}
 .aud-chips{display:flex;gap:6px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--border);flex-shrink:0}
 .aud-chip{height:24px;padding:0 9px;border-radius:999px;border:1px dashed var(--border-strong);background:#fff;color:var(--muted);font-size:11px;font-weight:600;cursor:pointer;font-family:var(--sans)}
@@ -460,14 +463,24 @@ function injectWorkflowPane(): void {
     g.className = "aud-hdr-btns";
     g.id = "audHdrBtns";
     g.innerHTML = `
-      <button type="button" class="aud-btn" data-wf="blueprint" title="도면 (.pidev/task.md · decisions.md)">도면</button>
-      <button type="button" class="aud-btn" data-wf="report" title="감사 리포트">감사</button>
-      <button type="button" class="aud-btn claude" data-wf="chat" title="Claude 1:1 대화">Claude</button>`;
-    g.addEventListener("click", (e) => {
-      const b = (e.target as HTMLElement).closest("[data-wf]");
-      if (b) openWf(b.getAttribute("data-wf") as WfTab);
-    });
+      <button type="button" class="aud-btn" id="btnHdrReport" style="display:none;" title="최근 검토 결과 다시 열기">검토 결과</button>
+      <button type="button" class="aud-btn claude" id="btnHdrAudit" title="제미나이가 설계·작성한 코드를 Claude가 독립 검토합니다 (도면 자동 정리 포함)">클로드 검토</button>`;
     hdr.appendChild(g);
+    $("btnHdrAudit")?.addEventListener("click", () => void startAudit());
+    $("btnHdrReport")?.addEventListener("click", () => openWf("report"));
+  }
+  syncHeaderButtons();
+}
+
+function syncHeaderButtons(): void {
+  const btnAudit = $("btnHdrAudit") as HTMLButtonElement | null;
+  if (btnAudit) {
+    btnAudit.disabled = S.auditRunning || !S.convId;
+    btnAudit.textContent = S.auditRunning ? "검토 중..." : "클로드 검토";
+  }
+  const btnRep = $("btnHdrReport") as HTMLButtonElement | null;
+  if (btnRep) {
+    btnRep.style.display = S.snapshot?.latestAudit ? "inline-flex" : "none";
   }
 }
 
@@ -504,6 +517,7 @@ function openWf(tab: WfTab): void {
 }
 
 function renderPanel(): void {
+  syncHeaderButtons();
   if (S.activeWf === "blueprint") renderBlueprint();
   else if (S.activeWf === "report") renderReport();
   else if (S.activeWf === "chat") renderChat();
@@ -762,11 +776,37 @@ function renderReport(): void {
 
       ${!p.parsedAsJson ? `<div class="aud-card"><div class="aud-card-h">원문 응답 (비정형)</div><div class="aud-card-b msg-body">${S.host ? S.host.renderMarkdown(p.rawMarkdown) : esc(p.rawMarkdown)}</div></div>` : ""}
     </div>
+    <div class="aud-quick-chat">
+      <input type="text" id="audReportChatInput" placeholder="이 검토 결과를 바탕으로 Claude에게 바로 지시하기 (Enter 전송)" />
+      <button type="button" class="aud-btn claude" data-act="quickchat">Claude에 전송</button>
+    </div>
     <div class="aud-decide">
       <button type="button" class="aud-btn ok" data-act="approve">최종 승인</button>
       <button type="button" class="aud-btn danger" data-act="rollback">롤백</button>
       <button type="button" class="aud-btn claude" data-act="claudeedit" ${S.claudeInstalled ? "" : 'disabled title="claude CLI 미설치"'}>비상: Claude 직접 수정</button>
     </div>`;
+
+  const submitQuickChat = (): void => {
+    const inp = $("audReportChatInput") as HTMLInputElement | null;
+    const msg = inp?.value.trim() || "";
+    if (!msg) return;
+    const st = chatState();
+    st.contexts.audit = true;
+    st.contexts.diff = true;
+    openWf("chat");
+    const ta = $("audChatInput") as HTMLTextAreaElement | null;
+    if (ta) {
+      ta.value = msg;
+      void sendChat();
+    }
+  };
+  ($("audReportChatInput") as HTMLInputElement | null)?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      submitQuickChat();
+    }
+  });
+  panel.querySelector('[data-act="quickchat"]')?.addEventListener("click", submitQuickChat);
 
   panel.querySelectorAll<HTMLInputElement>("input[data-fid]").forEach((cb) =>
     cb.addEventListener("change", () => {
@@ -1143,6 +1183,7 @@ async function refreshState(): Promise<void> {
     if (chk) chk.checked = S.autoAudit;
     applyEngine();
     renderClaudeAuthRow();
+    syncHeaderButtons();
     if (S.activeWf !== "file" && $("wfPanel")?.classList.contains("show")) renderPanel();
   } catch {
     // server restarting; next poll retries
@@ -1191,6 +1232,11 @@ function onAuditorEvent(ev: MessageEvent): void {
     S.auditRunning = true;
     showPendingAudit();
     renderPanel();
+  } else if (type === "audit_progress") {
+    const pending = document.querySelector("#chatLog .aud-live .aud-pending");
+    if (pending && typeof d.detail === "string") {
+      pending.textContent = d.detail;
+    }
   } else if (type === "audit_done") {
     S.auditRunning = false;
     clearPendingAudit();

@@ -38,6 +38,7 @@ import {
   archiveAndResetTask,
   collectGitDiff,
   ensurePidevState,
+  isTaskBlueprintEmpty,
   parseAllowedScope,
   readPidevDocs,
   readRuntimeState,
@@ -174,6 +175,30 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
     if (runningAudits.has(root)) throw new Error("이미 이 워크스페이스에서 감사가 실행 중입니다.");
     runningAudits.add(root);
     try {
+      // Auto-sync agreed design from Gemini conversation when `task.md` is still the empty template
+      const currentDocs = readPidevDocs(root);
+      const turns = ctx.readConversationTurns(conversationId);
+      if (isTaskBlueprintEmpty(currentDocs.task) && turns.length > 0) {
+        ctx.broadcast("auditor", {
+          type: "audit_progress",
+          conversationId,
+          stage: "distill",
+          detail: "1/2 제미나이 대화에서 설계 구조(도면) 자동 추출 중...",
+        });
+        try {
+          await runDistill(conversationId);
+        } catch {
+          // Non-fatal: proceed to audit even if blueprint auto-extraction fails
+        }
+      }
+
+      ctx.broadcast("auditor", {
+        type: "audit_progress",
+        conversationId,
+        stage: "audit",
+        detail: "2/2 설계 도면과 작성 코드(git diff) 대조 검토 중...",
+      });
+
       const report = await auditService.runAudit({ workspaceRoot: root, ...opts });
       const speaker = report.engineUsed === "claude" ? "claude" : "auditor";
       const summaryMarkdown = summarizeAuditForTimeline(report);
