@@ -310,7 +310,7 @@ function decorateMessage(div: HTMLElement, info: { speaker: string; auditId: str
     bar.innerHTML = `
       <button type="button" class="aud-btn claude" data-aud="chat">@claude</button>
       <button type="button" class="aud-btn claude" data-aud="to">To: Claude</button>
-      <button type="button" class="aud-btn primary" data-aud="report">감사 리포트 보기</button>`;
+      <button type="button" class="aud-btn primary" data-aud="report">Analysis Report</button>`;
     bar.addEventListener("click", (e) => {
       const btn = (e.target as HTMLElement).closest("button");
       if (!btn) return;
@@ -463,15 +463,22 @@ function injectWorkflowPane(): void {
   tabs.className = "wf-tabs";
   tabs.id = "wfTabs";
   tabs.innerHTML = `
-    <button type="button" class="wf-tab" data-wf="file">파일</button>
-    <button type="button" class="wf-tab" data-wf="blueprint">도면</button>
-    <button type="button" class="wf-tab" data-wf="report">감사 리포트</button>
-    <button type="button" class="wf-tab" data-wf="chat">Claude 대화</button>`;
+    <button type="button" class="wf-tab" data-wf="report">Report</button>
+    <button type="button" class="wf-tab" data-wf="chat">Claude</button>
+    <button type="button" class="icon-btn" id="btnWfClose" title="패널 닫기" style="margin-left:auto; display:none;">×</button>`;
   tabs.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest("[data-wf]");
     if (b) openWf(b.getAttribute("data-wf") as WfTab);
   });
   pane.insertBefore(tabs, pane.firstChild);
+  $("btnWfClose")?.addEventListener("click", () => {
+    const host = S.host;
+    if (host && host.getState().viewerTabs.length > 0) {
+      openWf("file");
+    } else {
+      $("btnVpClose")?.click();
+    }
+  });
   const panel = document.createElement("div");
   panel.className = "wf-panel";
   panel.id = "wfPanel";
@@ -483,7 +490,7 @@ function injectWorkflowPane(): void {
     g.className = "aud-hdr-btns";
     g.id = "audHdrBtns";
     g.innerHTML = `
-      <button type="button" class="aud-btn" id="btnHdrReport" style="display:none;" title="최근 감수 결과 다시 열기">감수 결과</button>
+      <button type="button" class="aud-btn" id="btnHdrReport" style="display:none;" title="최근 Analysis Report 다시 열기">Report</button>
       <button type="button" class="aud-btn claude" id="btnHdrAudit" title="파일 트리에서 대상 파일을 선택해 연결 파일(1-hop)까지 Claude가 정밀 감수합니다">클로드 감수</button>`;
     hdr.appendChild(g);
     $("btnHdrAudit")?.addEventListener("click", () => void openAuditPickerModal());
@@ -521,16 +528,14 @@ function openWf(tab: WfTab): void {
     b.classList.toggle("active", b.getAttribute("data-wf") === tab)
   );
   const panel = $("wfPanel")!;
+  const closeBtn = $("btnWfClose");
   if (tab === "file") {
     panel.classList.remove("show");
+    if (closeBtn) closeBtn.style.display = "none";
     setFileViewVisible(true);
-    const host = S.host;
-    const body = $("vpBody");
-    if (host && body && host.getState().viewerTabs.length === 0 && !body.innerHTML.trim()) {
-      body.innerHTML = `<div class="wf-empty">좌측 탐색기에서 파일을 선택하거나, 감사 리포트의 <b>파일:라인</b> 포인터를 누르면 이곳에 열립니다.</div>`;
-    }
     return;
   }
+  if (closeBtn) closeBtn.style.display = "inline-grid";
   setFileViewVisible(false);
   panel.classList.add("show");
   renderPanel();
@@ -542,7 +547,7 @@ function renderPanel(): void {
   else if (S.activeWf === "report") renderReport();
   else if (S.activeWf === "chat") renderChat();
   const reportTab = document.querySelector('#wfTabs [data-wf="report"]');
-  if (reportTab) reportTab.innerHTML = `감사 리포트${S.snapshot?.latestAudit ? '<span class="dot"></span>' : ""}`;
+  if (reportTab) reportTab.innerHTML = `Report${S.snapshot?.latestAudit ? '<span class="dot"></span>' : ""}`;
 }
 
 function noWorkspaceHtml(): string {
@@ -627,8 +632,7 @@ async function distill(extraText = ""): Promise<void> {
     toast((e as Error).message, true);
   } finally {
     S.busy.delete("distill");
-    if (S.activeWf !== "blueprint") openWf("blueprint");
-    else renderPanel();
+    renderPanel();
   }
 }
 
@@ -908,7 +912,7 @@ function renderReport(): void {
   }
   const rep = S.snapshot.latestAudit as AuditReport | null;
   if (!rep) {
-    panel.innerHTML = `<div class="wf-empty">아직 감사 리포트가 없습니다.<br/>도면을 확정한 뒤 구현이 끝나면 감사를 실행하세요.<br/><br/><button type="button" class="aud-btn primary" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "감사 실행 중..." : "클로드 감사"}</button></div>`;
+    panel.innerHTML = `<div class="wf-empty">아직 Analysis Report가 없습니다.<br/>상단의 <b>클로드 감수</b> 버튼으로 대상 파일을 선택해 감수를 시작하세요.<br/><br/><button type="button" class="aud-btn claude" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "감수 중..." : "클로드 감수"}</button></div>`;
     panel.querySelector('[data-act="audit"]')?.addEventListener("click", () => void openAuditPickerModal());
     return;
   }
@@ -969,7 +973,7 @@ function renderReport(): void {
 
   panel.innerHTML = `
     <div class="wf-head">
-      <div class="wf-title">감사 리포트<span class="wf-sub">${esc(rep.engineUsed === "claude" ? rep.modelUsed : `Gemini 분리 스트림 · ${rep.modelUsed}`)} · ${new Date(rep.createdAt).toLocaleString()}</span></div>
+      <div class="wf-title">Analysis Report<span class="wf-sub">${esc(rep.engineUsed === "claude" ? rep.modelUsed : `Gemini 분리 스트림 · ${rep.modelUsed}`)} · ${new Date(rep.createdAt).toLocaleString()}</span></div>
       <div class="wf-row"><button type="button" class="aud-btn" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "감수 중..." : "다시 감수"}</button></div>
     </div>
     <div class="wf-scroll">
