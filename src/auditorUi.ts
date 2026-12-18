@@ -30,7 +30,7 @@ interface PidevHost {
   scrollChatToBottom(force?: boolean): void;
 }
 
-type WfTab = "file" | "blueprint" | "report" | "chat";
+type WfTab = "file" | "blueprint" | "picker" | "report" | "chat";
 type Engine = "gemini" | "claude";
 
 interface ChatMsg {
@@ -247,15 +247,13 @@ const CSS = `
 .auth-prov-tag{font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:4px;flex-shrink:0;line-height:1.35;letter-spacing:.01em}
 .auth-prov-tag.gem{color:#3730a3;background:#eef2ff;border:1px solid #c7d2fe}
 .auth-prov-tag.cld{color:#9a3412;background:#fff7ed;border:1px solid #fdba74}
-.aud-pick-bg{position:fixed;inset:0;z-index:9950;background:rgba(15,23,42,.38);display:none;align-items:center;justify-content:center;padding:18px}
-.aud-pick-bg.open{display:flex}
-.aud-pick-box{width:min(620px,94vw);max-height:82vh;background:#fff;border:1px solid var(--border-strong);border-radius:14px;box-shadow:0 18px 48px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;font-family:var(--sans)}
-.aud-pick-hdr{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;background:#f8fafd}
-.aud-pick-hdr h3{margin:0;font-size:13.5px;font-weight:700;color:var(--text-strong)}
-.aud-pick-bar{padding:9px 14px;border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.aud-pick-search{flex:1;min-width:160px;height:28px;border:1px solid var(--border-strong);border-radius:8px;padding:0 10px;font-size:12px;outline:none}
+@keyframes audSlideIn{from{opacity:0;transform:translateX(22px)}to{opacity:1;transform:translateX(0)}}
+#viewerPane.aud-slide-in{animation:audSlideIn .2s cubic-bezier(.16,1,.3,1)}
+.aud-pick-pane{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;font-family:var(--sans)}
+.aud-pick-bar{padding:9px 14px;border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex-shrink:0;background:#fff}
+.aud-pick-search{flex:1;min-width:140px;height:28px;border:1px solid var(--border-strong);border-radius:8px;padding:0 10px;font-size:12px;outline:none}
 .aud-pick-search:focus{border-color:var(--accent)}
-.aud-pick-tree{flex:1;min-height:180px;max-height:46vh;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:1px}
+.aud-pick-tree{flex:1;min-height:0;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:1px}
 .aud-pick-dir{font-size:12px;font-weight:600;color:var(--text-strong);padding:4px 8px;display:flex;align-items:center;gap:5px;border-radius:7px;cursor:pointer;user-select:none}
 .aud-pick-dir:hover{background:#eef2ff}
 .aud-pick-chev{width:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:11px;flex-shrink:0}
@@ -265,12 +263,15 @@ const CSS = `
 .aud-pick-file{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:7px;font-size:12px;color:var(--text-strong);cursor:pointer;user-select:none}
 .aud-pick-file:hover{background:#f1f5f9}
 .aud-pick-file .fpath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--sans);font-size:12px}
+.aud-pick-preview{opacity:0;border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:11px;padding:1px 5px;border-radius:5px;flex-shrink:0;transition:opacity .12s,background .12s,color .12s}
+.aud-pick-file:hover .aud-pick-preview{opacity:1}
+.aud-pick-preview:hover{background:#e0e7ff;color:#3730a3}
 .aud-pick-mod{font-size:10px;font-weight:700;padding:0 6px;border-radius:999px;background:#fff7ed;color:#9a3412;border:1px solid #fdba74;flex-shrink:0}
-.aud-pick-focus{padding:8px 14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:5px;background:#fafbff}
+.aud-pick-focus{padding:8px 14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:5px;background:#fafbff;flex-shrink:0}
 .aud-pick-focus input{height:30px;border:1px solid var(--border-strong);border-radius:8px;padding:0 10px;font-size:12px;outline:none}
 .aud-pick-focus input:focus{border-color:#fb923c}
-.aud-pick-hint{font-size:11px;color:var(--muted)}
-.aud-pick-foot{padding:10px 14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff}
+.aud-pick-hint{font-size:11px;color:var(--muted);line-height:1.45}
+.aud-pick-foot{padding:10px 14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff;flex-shrink:0;flex-wrap:wrap}
 `;
 
 // ---------------------------------------------------------------------------
@@ -529,8 +530,14 @@ function openWf(tab: WfTab): void {
   S.activeWf = tab;
   const pane = $("viewerPane");
   if (!pane) return;
+  const wasHidden = pane.classList.contains("hidden");
   pane.classList.remove("hidden");
   $("resizerViewer")?.classList.remove("hidden");
+  if (wasHidden) {
+    pane.classList.remove("aud-slide-in");
+    void pane.offsetWidth;
+    pane.classList.add("aud-slide-in");
+  }
   document.querySelectorAll<HTMLElement>("#wfTabs .wf-tab").forEach((b) =>
     b.classList.toggle("active", b.getAttribute("data-wf") === tab)
   );
@@ -545,7 +552,8 @@ function openWf(tab: WfTab): void {
   if (closeBtn) closeBtn.style.display = "inline-grid";
   setFileViewVisible(false);
   panel.classList.add("show");
-  renderPanel();
+  if (tab !== "picker") renderPanel();
+  else syncHeaderButtons();
 }
 
 function renderPanel(): void {
@@ -643,36 +651,25 @@ async function distill(extraText = ""): Promise<void> {
   }
 }
 
-// ---- File Tree Picker Modal for `[Analyze]` (scoped strictly to current conversation's folder & subfolders)
+// ---- Slide-in Right-Pane File Tree Picker for `[Analyze]` (scoped to current conversation's folder & subfolders)
 async function openAuditPickerModal(): Promise<void> {
   if (!S.convId) {
     toast("먼저 좌측에서 프로젝트 폴더 대화를 선택하세요.", true);
     return;
   }
+  openWf("picker");
+  const panel = $("wfPanel")!;
+  panel.innerHTML = `<div class="aud-pick-pane"><div class="wf-head"><div class="wf-title">Analyze — 대상 파일 선택</div></div><div class="wf-empty">파일 트리 불러오는 중...</div></div>`;
+
   await refreshState();
   const root = S.snapshot?.workspaceRoot;
   const scopeDir = S.scopeDir || root;
   const scopePrefix = S.scopeRelPrefix || "";
   if (!root || !scopeDir) {
-    toast("이 대화는 프로젝트 폴더에 연결되어 있지 않습니다.", true);
+    panel.innerHTML = noWorkspaceHtml();
     return;
   }
   const scopeFolderName = scopeDir.split("/").filter(Boolean).pop() || scopeDir;
-
-  let bg = $("auditPickerModal");
-  if (!bg) {
-    bg = document.createElement("div");
-    bg.id = "auditPickerModal";
-    bg.className = "aud-pick-bg";
-    document.body.appendChild(bg);
-    bg.addEventListener("click", (e) => {
-      if (e.target === bg) bg!.classList.remove("open");
-    });
-  }
-
-  bg.classList.add("open");
-  bg.innerHTML = `<div class="aud-pick-box"><div class="aud-pick-hdr"><h3>Analyze — ${esc(scopeFolderName)}/ 파일 선택</h3><button type="button" class="icon-btn" id="btnClosePick">×</button></div><div class="wf-empty">파일 트리 불러오는 중...</div></div>`;
-  $("btnClosePick")?.addEventListener("click", () => bg!.classList.remove("open"));
 
   const toWsRel = (scopeRel: string): string =>
     scopePrefix ? `${scopePrefix}/${scopeRel}` : scopeRel;
@@ -720,34 +717,36 @@ async function openAuditPickerModal(): Promise<void> {
     }
   }
 
-  bg.innerHTML = `
-    <div class="aud-pick-box">
-      <div class="aud-pick-hdr">
-        <h3>Analyze — ${esc(scopeFolderName)}/ 파일 선택</h3>
-        <button type="button" class="icon-btn" id="btnClosePick">×</button>
+  panel.innerHTML = `
+    <div class="aud-pick-pane">
+      <div class="wf-head">
+        <div class="wf-title">Analyze<span class="wf-sub">${esc(scopeFolderName)}/ 하위 대상 선택</span></div>
       </div>
       <div class="aud-pick-bar">
         <input type="text" class="aud-pick-search" id="audPickSearch" placeholder="현재 폴더 하위 파일 검색..." />
-        <button type="button" class="aud-btn" id="btnPickChanged">변경 파일만 (${changedMap.size})</button>
-        <button type="button" class="aud-btn" id="btnPickClear">선택 해제</button>
+        <button type="button" class="aud-btn" id="btnPickChanged">변경 (${changedMap.size})</button>
+        <button type="button" class="aud-btn" id="btnPickClear">해제</button>
       </div>
       <div class="aud-pick-tree" id="audPickTree"></div>
       <div class="aud-pick-focus">
-        <input type="text" id="audPickFocus" placeholder="분석 초점 (선택) — 예: 이 파일이 맡은 역할이나 연결성에서 특히 볼 부분" />
-        <div class="aud-pick-hint">현재 대화 폴더(${esc(scopeFolderName)}/) 및 하위 파일만 표시됩니다. 선택 파일 원문 + 1-hop 연결 파일 시그니처까지 함께 분석합니다.</div>
+        <input type="text" id="audPickFocus" placeholder="분석 초점 (선택) — 예: 이 파일 역할이나 연결성에서 특히 볼 부분" />
+        <div class="aud-pick-hint">선택 파일 원문 + import·호출 1-hop 연결 파일 시그니처까지 함께 분석합니다.</div>
       </div>
       <div class="aud-pick-foot">
         <span class="wf-status" id="audPickCount"></span>
         <div class="wf-row">
-          <button type="button" class="aud-btn" id="btnPickCancel">취소</button>
+          <button type="button" class="aud-btn" id="btnPickCancel">닫기</button>
           <button type="button" class="aud-btn claude" id="btnPickStart">Analyze 시작</button>
         </div>
       </div>
     </div>`;
 
-  const closeModal = (): void => bg!.classList.remove("open");
-  $("btnClosePick")?.addEventListener("click", closeModal);
-  $("btnPickCancel")?.addEventListener("click", closeModal);
+  const closePicker = (): void => {
+    const host = S.host;
+    if (host && host.getState().viewerTabs.length > 0) openWf("file");
+    else $("btnVpClose")?.click();
+  };
+  $("btnPickCancel")?.addEventListener("click", closePicker);
 
   interface PickerTreeNode {
     name: string;
@@ -864,6 +863,7 @@ async function openAuditPickerModal(): Promise<void> {
             `<span class="aud-pick-ico">${FILE_SVG}</span>` +
             `<span class="fpath" title="${esc(toWsRel(node.relPath))}">${esc(node.name)}</span>` +
             `${st ? `<span class="aud-pick-mod">${esc(st === "untracked" || st === "added" ? "신규" : "수정됨")}</span>` : ""}` +
+            `<button type="button" class="aud-pick-preview" data-prev="${esc(node.relPath)}" title="파일 미리보기">↗</button>` +
           `</label>`
         );
       }
@@ -907,6 +907,16 @@ async function openAuditPickerModal(): Promise<void> {
       })
     );
 
+    treeEl.querySelectorAll<HTMLElement>("[data-prev]").forEach((btn) =>
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const rel = btn.getAttribute("data-prev")!;
+        const wsRel = toWsRel(rel);
+        void S.host?.openFileViewer(root, wsRel, `${root}/${wsRel}`, {});
+      })
+    );
+
     updateCount();
   };
 
@@ -938,7 +948,7 @@ async function openAuditPickerModal(): Promise<void> {
   $("btnPickStart")?.addEventListener("click", () => {
     const selectedFiles = Array.from(chosen).map(toWsRel);
     const focusNote = ($("audPickFocus") as HTMLInputElement | null)?.value.trim() || "";
-    closeModal();
+    openWf("report");
     void startAudit({ selectedFiles, focusNote });
   });
 
