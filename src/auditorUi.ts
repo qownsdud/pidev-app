@@ -365,10 +365,6 @@ const CSS = `
 
 /* Bottom unified Claude composer */
 .aud-composer{border-top:1px solid var(--border);padding:8px 14px 10px;display:flex;flex-direction:column;gap:7px;flex-shrink:0;background:#fff}
-.aud-chips{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
-.aud-chip{height:22px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:#fff;color:var(--muted);font-size:11px;font-weight:500;cursor:pointer;font-family:var(--sans);transition:all .12s}
-.aud-chip:hover{border-color:#94a3b8;color:var(--text-strong)}
-.aud-chip.on{border-color:#94a3b8;background:#f1f5f9;color:#0f172a;font-weight:600}
 .aud-focus{padding:5px 9px;border-radius:7px;background:#f1f5f9;border:1px solid #cbd5e1;font-size:11.5px;color:#334155;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .aud-composer textarea{width:100%;min-height:54px;max-height:28vh;border:1px solid var(--border-strong);border-radius:9px;padding:8px 10px;font-family:var(--sans);font-size:13.5px;line-height:1.55;resize:vertical;outline:none;box-sizing:border-box;color:var(--text-strong)}
 .aud-composer textarea:focus{border-color:#64748b}
@@ -404,10 +400,6 @@ const CSS = `
 .aud-pick-file:hover .aud-pick-preview{opacity:1}
 .aud-pick-preview:hover{background:#e2e8f0;color:#0f172a}
 .aud-pick-mod{font-size:10px;font-weight:600;padding:0 6px;border-radius:4px;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;flex-shrink:0}
-.aud-pick-focus{padding:8px 14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:5px;background:#f8fafc;flex-shrink:0}
-.aud-pick-focus input{height:30px;border:1px solid var(--border-strong);border-radius:7px;padding:0 10px;font-size:12px;outline:none;background:#fff}
-.aud-pick-focus input:focus{border-color:#64748b}
-.aud-pick-hint{font-size:11px;color:var(--muted);line-height:1.45}
 .aud-pick-foot{padding:10px 14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff;flex-shrink:0;flex-wrap:wrap}
 `;
 
@@ -946,34 +938,26 @@ async function openAuditPickerModal(): Promise<void> {
   panel.innerHTML = `
     <div class="aud-pick-pane">
       <div class="wf-head">
-        <div class="wf-title">Analyze<span class="wf-sub">${esc(scopeFolderName)}/ 하위 대상 선택</span></div>
-        <div class="wf-row">
-          <button type="button" class="aud-btn ghost" id="btnPickToClaude">Claude 창</button>
-          <button type="button" class="icon-btn" id="btnPickCloseX" title="닫기">×</button>
-        </div>
+        <div class="wf-title">Analyze<span class="wf-sub">${esc(scopeFolderName)}/</span></div>
+        <button type="button" class="icon-btn" id="btnPickCloseX" title="닫기">×</button>
       </div>
       <div class="aud-pick-bar">
-        <input type="text" class="aud-pick-search" id="audPickSearch" placeholder="현재 폴더 하위 파일 검색..." />
+        <input type="text" class="aud-pick-search" id="audPickSearch" placeholder="파일 검색..." />
         <button type="button" class="aud-btn" id="btnPickChanged">변경 (${changedMap.size})</button>
         <button type="button" class="aud-btn" id="btnPickClear">해제</button>
       </div>
       <div class="aud-pick-tree" id="audPickTree"></div>
-      <div class="aud-pick-focus">
-        <input type="text" id="audPickFocus" placeholder="분석 초점 (선택) — 예: 이 파일 역할이나 연결성에서 특히 볼 부분" />
-        <div class="aud-pick-hint">선택 파일 원문 + import·호출 1-hop 연결 파일 시그니처까지 함께 분석합니다.</div>
-      </div>
       <div class="aud-pick-foot">
         <span class="wf-status" id="audPickCount"></span>
         <div class="wf-row">
           <button type="button" class="aud-btn" id="btnPickCancel">닫기</button>
-          <button type="button" class="aud-btn primary" id="btnPickStart">Analyze 시작</button>
+          <button type="button" class="aud-btn primary" id="btnPickStart">Analyze</button>
         </div>
       </div>
     </div>`;
 
   $("btnPickCancel")?.addEventListener("click", closeWorkflowPane);
   $("btnPickCloseX")?.addEventListener("click", closeWorkflowPane);
-  $("btnPickToClaude")?.addEventListener("click", () => openWf("claude"));
 
   interface PickerTreeNode {
     name: string;
@@ -1147,13 +1131,10 @@ async function openAuditPickerModal(): Promise<void> {
     const cnt = $("audPickCount");
     const btn = $("btnPickStart") as HTMLButtonElement | null;
     if (cnt) {
-      cnt.textContent =
-        chosen.size > 0
-          ? `선택 ${chosen.size}개 (+ 1-hop 연결 파일 포함)`
-          : "미선택 시 전체 git diff 기준으로 분석";
+      cnt.textContent = chosen.size > 0 ? `${chosen.size}개 선택됨` : "";
     }
     if (btn) {
-      btn.textContent = chosen.size > 0 ? `Analyze 시작 (${chosen.size}개)` : "전체 diff Analyze";
+      btn.textContent = chosen.size > 0 ? `Analyze (${chosen.size})` : "Analyze";
     }
   };
 
@@ -1170,9 +1151,8 @@ async function openAuditPickerModal(): Promise<void> {
   });
   $("btnPickStart")?.addEventListener("click", () => {
     const selectedFiles = Array.from(chosen).map(toWsRel);
-    const focusNote = ($("audPickFocus") as HTMLInputElement | null)?.value.trim() || "";
     openWf("claude");
-    void startAudit({ selectedFiles, focusNote });
+    void startAudit({ selectedFiles });
   });
 
   renderTree("");
@@ -1463,9 +1443,6 @@ function renderClaudePane(): void {
     ? `<div class="rep-card"><div class="rep-body"><div class="aud-pending">${esc(S.auditProgressText || "Analyze 실행 중...")}</div></div></div>`
     : "";
 
-  const chip = (key: keyof ClaudeTab["contexts"], label: string): string =>
-    `<button type="button" class="aud-chip ${tab.contexts[key] ? "on" : ""}" data-chip="${key}">${label}</button>`;
-
   panel.innerHTML = `
     <div class="wf-scroll" id="audChatLog">
       ${feedHtml || (!S.auditRunning ? `<div class="wf-empty">상단 <b>Analyze</b>로 파일을 선택해 분석하거나,<br/>아래 입력창에서 Claude에게 바로 질문·지시하세요.</div>` : "")}
@@ -1473,9 +1450,6 @@ function renderClaudePane(): void {
     </div>
     <div class="aud-composer">
       ${focus ? `<div class="aud-focus"><span>선택 지적: [${esc(focus.severity)}] ${esc(focus.title)}</span><button type="button" class="aud-btn ghost" data-act="unfocus" style="height:20px;padding:0 6px">×</button></div>` : ""}
-      <div class="aud-chips">
-        ${chip("decisions", "decisions")}${chip("task", "task")}${chip("audit", "분석결과")}${chip("diff", "diff")}${chip("openFile", "열린파일")}
-      </div>
       <textarea id="audChatInput" placeholder="Claude에게 질문 또는 지시 (Enter 전송 · Shift+Enter 줄바꿈)"></textarea>
       <div class="wf-row">
         <label class="sel-field"><span class="sel-k">model</span><select class="sel" id="audChatModel"><option value="auto">Auto</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku</option></select></label>
@@ -1564,15 +1538,6 @@ function renderClaudePane(): void {
   );
 
   // Bind composer interactions
-  panel.querySelectorAll<HTMLElement>("[data-chip]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const k = b.getAttribute("data-chip") as keyof ClaudeTab["contexts"];
-      tab.contexts[k] = !tab.contexts[k];
-      b.classList.toggle("on", tab.contexts[k]);
-      saveBuckets();
-    })
-  );
-
   panel.querySelector('[data-act="unfocus"]')?.addEventListener("click", () => {
     tab.focusFindingId = null;
     saveBuckets();
