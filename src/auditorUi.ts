@@ -2424,7 +2424,7 @@ function onAuditorEvent(ev: MessageEvent): void {
     S.host?.scrollChatToBottom(false);
     S.selected = new Set(report.parsed.findings.filter((f) => f.severity !== "NIT").map((f) => f.id));
     const tab = activeClaudeTab();
-    tab.items.push({ kind: "user", id: uuid(), text: `Auto Fix (${rounds}라운드)` });
+    tab.items.push({ kind: "user", id: uuid(), text: "Auto Fix" });
     attachReportToActiveTab(report);
     tab.items.push({
       kind: "claude",

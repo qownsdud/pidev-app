@@ -278,7 +278,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           type: "audit_progress",
           conversationId,
           stage: "audit",
-          detail: `Auto Fix (${round}/${MAX_ROUNDS}) · Claude가 설계 범위 내 실제 결함 검토 중...`,
+          detail: "Auto Fix · Claude가 설계 범위 내 실제 결함 검토 중...",
         });
         const report = await auditService.runAudit({
           workspaceRoot: root,
@@ -299,7 +299,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           type: "audit_progress",
           conversationId,
           stage: "fix",
-          detail: `Auto Fix (${round}/${MAX_ROUNDS}) · Gemini가 지적 ${actionable.length}건 최소 범위 수정 중...`,
+          detail: `Auto Fix · Gemini가 지적 ${actionable.length}건 최소 범위 수정 중...`,
         });
         const docs = readPidevDocs(root);
         const fixPrompt = buildAutoFixEditPrompt(actionable, docs.task);
