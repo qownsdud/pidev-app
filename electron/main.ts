@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserWindow, app, clipboard, dialog, ipcMain, shell } from "electron";
+import { BrowserWindow, app, clipboard, dialog, ipcMain, screen, shell } from "electron";
 import { startCompatUiServer } from "./compat/uiCompatServer.ts";
 import { enrichProcessPath } from "./shared/paths.ts";
 
@@ -75,8 +75,11 @@ app.whenReady().then(async () => {
     return true;
   });
 
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const initialWidth = Math.min(Math.round(1240 * 1.2), workArea.width);
+
   mainWindow = new BrowserWindow({
-    width: 1240,
+    width: initialWidth,
     height: 820,
     minWidth: 880,
     minHeight: 600,

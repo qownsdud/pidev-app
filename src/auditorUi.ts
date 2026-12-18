@@ -50,12 +50,23 @@ interface ChatState {
 
 const SPEAKER_RE = /^<!--pidev:speaker=([\w-]+)(?:;audit=([\w.-]+))?-->\s*\n?/;
 
+interface ClaudeAuthInfo {
+  installed: boolean;
+  loggedIn: boolean;
+  email: string | null;
+  orgName: string | null;
+  subscriptionType: string | null;
+  authMethod: string | null;
+  error?: string;
+}
+
 const S = {
   host: null as PidevHost | null,
   convId: null as string | null,
   snapshot: null as PidevStateSnapshot | null,
   claudeInstalled: false,
   claudeVersion: "" as string,
+  claudeAuth: null as ClaudeAuthInfo | null,
   autoAudit: false,
   activeWf: "file" as WfTab,
   docTab: "task" as "task" | "decisions",
@@ -227,6 +238,9 @@ const CSS = `
 .aud-toast.show{opacity:1;transform:none}
 .aud-toast.err{background:#be123c}
 .aud-setting{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);margin:0 0 12px}
+.auth-prov-tag{font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:4px;flex-shrink:0;line-height:1.35;letter-spacing:.01em}
+.auth-prov-tag.gem{color:#3730a3;background:#eef2ff;border:1px solid #c7d2fe}
+.auth-prov-tag.cld{color:#9a3412;background:#fff7ed;border:1px solid #fdba74}
 `;
 
 // ---------------------------------------------------------------------------
@@ -986,6 +1000,111 @@ async function sendChat(): Promise<void> {
 // Settings toggle + state sync
 // ---------------------------------------------------------------------------
 
+function injectAccountRows(): void {
+  const googleBtn = $("btnGoogleLogin");
+  if (!googleBtn) return;
+  const googleRow = googleBtn.closest(".auth-row");
+  if (!googleRow) return;
+
+  // Add compact "Gemini" provider tag to existing Google row
+  if (!googleBtn.querySelector(".auth-prov-tag")) {
+    const tag = document.createElement("span");
+    tag.className = "auth-prov-tag gem";
+    tag.textContent = "Gemini";
+    const lbl = $("authLabel");
+    googleBtn.insertBefore(tag, lbl || null);
+  }
+
+  // Add symmetric "Claude" account row right beneath Gemini
+  if (!$("claudeAuthRow")) {
+    const claudeRow = document.createElement("div");
+    claudeRow.className = "auth-row";
+    claudeRow.id = "claudeAuthRow";
+    claudeRow.innerHTML = `
+      <button class="footer-btn" id="btnClaudeLogin" title="클릭하여 Claude 계정 연동">
+        <span class="dot warn" id="claudeAuthDot"></span>
+        <span class="auth-prov-tag cld">Claude</span>
+        <span class="auth-name" id="claudeAuthLabel">checking...</span>
+      </button>
+      <button class="logout-btn" id="btnClaudeLogout" style="display:none;" title="Claude 계정 로그아웃">logout</button>
+    `;
+    googleRow.after(claudeRow);
+
+    $("btnClaudeLogin")?.addEventListener("click", () => void handleClaudeLoginClick());
+    $("btnClaudeLogout")?.addEventListener("click", () => void handleClaudeLogoutClick());
+  }
+  renderClaudeAuthRow();
+}
+
+function renderClaudeAuthRow(): void {
+  const dot = $("claudeAuthDot");
+  const label = $("claudeAuthLabel");
+  const btn = $("btnClaudeLogin");
+  const logoutBtn = $("btnClaudeLogout");
+  if (!dot || !label || !btn || !logoutBtn) return;
+
+  const auth = S.claudeAuth;
+  if (!S.claudeInstalled) {
+    dot.className = "dot warn";
+    label.textContent = "미설치";
+    btn.title = "Claude Code CLI 미설치 — npm i -g @anthropic-ai/claude-code";
+    logoutBtn.style.display = "none";
+    return;
+  }
+  if (auth?.loggedIn) {
+    dot.className = "dot ok";
+    const display =
+      auth.email ||
+      auth.orgName ||
+      (auth.subscriptionType ? `Claude (${auth.subscriptionType})` : "Claude 연동됨");
+    label.textContent = display;
+    const planText = [auth.subscriptionType, auth.orgName, auth.authMethod].filter(Boolean).join(" · ");
+    btn.title = `Claude 연동됨: ${display}${planText ? ` (${planText})` : ""} — 클릭하여 상태 새로고침`;
+    logoutBtn.style.display = "inline-flex";
+  } else {
+    dot.className = "dot warn";
+    label.textContent = "Claude 로그인";
+    btn.title = "클릭하여 공식 Claude 구독 계정 로그인 실행 (claude auth login)";
+    logoutBtn.style.display = "none";
+  }
+}
+
+async function handleClaudeLoginClick(): Promise<void> {
+  if (!S.claudeInstalled) {
+    toast("Claude CLI가 설치되어 있지 않습니다 (npm i -g @anthropic-ai/claude-code)", true);
+    return;
+  }
+  if (S.claudeAuth?.loggedIn) {
+    try {
+      const r = await api<{ auth: ClaudeAuthInfo }>("/api/auditor/claude-auth/status");
+      S.claudeAuth = r.auth;
+      renderClaudeAuthRow();
+      toast(`Claude 계정 확인됨: ${r.auth.email || r.auth.orgName || "연동됨"}`);
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+    return;
+  }
+  try {
+    await api("/api/auditor/claude-auth/login", {});
+    toast("브라우저에서 Claude 계정 로그인을 완료하면 자동으로 반영됩니다.");
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
+async function handleClaudeLogoutClick(): Promise<void> {
+  if (!confirm("Claude 계정에서 로그아웃할까요?")) return;
+  try {
+    const r = await api<{ auth: ClaudeAuthInfo }>("/api/auditor/claude-auth/logout", {});
+    S.claudeAuth = r.auth;
+    renderClaudeAuthRow();
+    toast("Claude 계정에서 로그아웃되었습니다.");
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
 function injectSettingsToggle(): void {
   const list = $("modalDoctorList");
   if (!list || $("chkAutoAudit")) return;
@@ -1010,14 +1129,20 @@ function injectSettingsToggle(): void {
 async function refreshState(): Promise<void> {
   try {
     const url = `/api/auditor/state${S.convId ? `?conversationId=${encodeURIComponent(S.convId)}` : ""}`;
-    const r = await api<{ claude: { installed: boolean; version: string | null }; autoAudit: boolean; snapshot: PidevStateSnapshot | null }>(url);
+    const r = await api<{
+      claude: { installed: boolean; version: string | null; auth?: ClaudeAuthInfo };
+      autoAudit: boolean;
+      snapshot: PidevStateSnapshot | null;
+    }>(url);
     S.claudeInstalled = r.claude.installed;
     S.claudeVersion = r.claude.version || "";
+    S.claudeAuth = r.claude.auth || null;
     S.autoAudit = r.autoAudit;
     S.snapshot = r.snapshot;
     const chk = $("chkAutoAudit") as HTMLInputElement | null;
     if (chk) chk.checked = S.autoAudit;
     applyEngine();
+    renderClaudeAuthRow();
     if (S.activeWf !== "file" && $("wfPanel")?.classList.contains("show")) renderPanel();
   } catch {
     // server restarting; next poll retries
@@ -1032,6 +1157,14 @@ function onAuditorEvent(ev: MessageEvent): void {
     return;
   }
   const type = d.type as string;
+  if (type === "claude_auth_done") {
+    if (d.auth) S.claudeAuth = d.auth as ClaudeAuthInfo;
+    renderClaudeAuthRow();
+    if (S.claudeAuth?.loggedIn) {
+      toast(`Claude 로그인 완료: ${S.claudeAuth.email || S.claudeAuth.orgName || "연동됨"}`);
+    }
+    return;
+  }
   if (type === "job_done") {
     const jobId = d.jobId as string;
     const result = (d.result as Record<string, unknown>) || { ok: false, error: "결과 없음" };
@@ -1080,6 +1213,7 @@ function attachHost(host: PidevHost): void {
   document.head.appendChild(style);
   injectComposer();
   injectWorkflowPane();
+  injectAccountRows();
   injectSettingsToggle();
   host.es.addEventListener("auditor", onAuditorEvent as EventListener);
   S.convId = host.getState().activeConversationId;

@@ -26,7 +26,13 @@ import {
   summarizeAuditForTimeline,
   verifyReportToSummary,
 } from "./auditService.ts";
-import { ClaudeCliRunner, probeClaudeCli } from "./claudeCliRunner.ts";
+import {
+  ClaudeCliRunner,
+  getClaudeAuthStatus,
+  probeClaudeCli,
+  runClaudeAuthLogout,
+  startClaudeAuthLogin,
+} from "./claudeCliRunner.ts";
 import { parseSerenaSymbolNames } from "./localFacts.ts";
 import {
   archiveAndResetTask,
@@ -351,13 +357,25 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         const convId = url.searchParams.get("conversationId");
         const root = ctx.resolveWorkspaceRoot(convId);
         const probe = claudeRunner.probe();
+        const claudeAuth = getClaudeAuthStatus(ctx.claudeBinPath);
         const settings = ctx.getSettings(root);
         ctx.sendJson(res, 200, {
           ok: true,
-          claude: { installed: probe.installed, version: probe.version, binPath: probe.binPath },
+          claude: {
+            installed: probe.installed,
+            version: probe.version,
+            binPath: probe.binPath,
+            auth: claudeAuth,
+          },
           autoAudit: Boolean(settings.autoAuditAfterImplement),
           snapshot: root && fs.existsSync(root) ? getSnapshot(fs.realpathSync(root)) : null,
         });
+        return true;
+      }
+
+      if (req.method === "GET" && pathname === "/api/auditor/claude-auth/status") {
+        const auth = getClaudeAuthStatus(ctx.claudeBinPath);
+        ctx.sendJson(res, 200, { ok: true, auth });
         return true;
       }
 
@@ -369,6 +387,25 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       const convId = (body.conversationId as string) || null;
 
       switch (pathname) {
+        case "/api/auditor/claude-auth/login": {
+          const started = startClaudeAuthLogin(ctx.claudeBinPath, () => {
+            const auth = getClaudeAuthStatus(ctx.claudeBinPath);
+            ctx.broadcast("auditor", { type: "claude_auth_done", auth });
+          });
+          if (!started.ok) {
+            ctx.sendJson(res, 400, { ok: false, error: started.error });
+            return true;
+          }
+          ctx.sendJson(res, 200, { ok: true });
+          return true;
+        }
+        case "/api/auditor/claude-auth/logout": {
+          const out = runClaudeAuthLogout(ctx.claudeBinPath);
+          const auth = getClaudeAuthStatus(ctx.claudeBinPath);
+          ctx.broadcast("auditor", { type: "claude_auth_done", auth });
+          ctx.sendJson(res, 200, { ...out, auth });
+          return true;
+        }
         case "/api/auditor/doc": {
           const root = requireRoot(convId);
           const kind = body.kind === "decisions" ? "decisions" : "task";

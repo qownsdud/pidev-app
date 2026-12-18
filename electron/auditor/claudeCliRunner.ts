@@ -77,6 +77,131 @@ export function clearClaudeProbeCache(): void {
   probeCache.clear();
 }
 
+export interface ClaudeAuthStatus {
+  installed: boolean;
+  loggedIn: boolean;
+  email: string | null;
+  orgName: string | null;
+  subscriptionType: string | null;
+  authMethod: string | null;
+  error?: string;
+}
+
+/**
+ * Checks Claude Code CLI authentication status at 0 tokens via `claude auth status --json`.
+ */
+export function getClaudeAuthStatus(binOverride?: string | null): ClaudeAuthStatus {
+  const probe = probeClaudeCli(binOverride, false);
+  if (!probe.installed || !probe.binPath) {
+    return {
+      installed: false,
+      loggedIn: false,
+      email: null,
+      orgName: null,
+      subscriptionType: null,
+      authMethod: null,
+      error: probe.error || "claude CLI 미설치",
+    };
+  }
+  const res = spawnSync(probe.binPath, ["auth", "status", "--json"], {
+    encoding: "utf8",
+    timeout: 6_000,
+    windowsHide: true,
+    shell: process.platform === "win32" && /\.(?:cmd|bat)$/i.test(probe.binPath),
+  });
+  const raw = `${res.stdout || ""}`.trim();
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    try {
+      const parsed = JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>;
+      const email =
+        typeof parsed.email === "string" && parsed.email.trim()
+          ? parsed.email.trim()
+          : typeof parsed.accountEmail === "string" && parsed.accountEmail.trim()
+            ? parsed.accountEmail.trim()
+            : null;
+      const orgName =
+        typeof parsed.orgName === "string" && parsed.orgName.trim()
+          ? parsed.orgName.trim()
+          : typeof parsed.organizationName === "string" && parsed.organizationName.trim()
+            ? parsed.organizationName.trim()
+            : null;
+      const subscriptionType =
+        typeof parsed.subscriptionType === "string" && parsed.subscriptionType.trim()
+          ? parsed.subscriptionType.trim()
+          : typeof parsed.plan === "string" && parsed.plan.trim()
+            ? parsed.plan.trim()
+            : null;
+      const authMethod =
+        typeof parsed.authMethod === "string" && parsed.authMethod.trim()
+          ? parsed.authMethod.trim()
+          : null;
+      return {
+        installed: true,
+        loggedIn: Boolean(parsed.loggedIn),
+        email,
+        orgName,
+        subscriptionType,
+        authMethod,
+      };
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    installed: true,
+    loggedIn: false,
+    email: null,
+    orgName: null,
+    subscriptionType: null,
+    authMethod: null,
+    error: (res.stderr || raw || "Claude 인증 상태 확인 실패").trim().slice(0, 200),
+  };
+}
+
+/**
+ * Triggers official `claude auth login --claudeai` interactive browser login.
+ */
+export function startClaudeAuthLogin(
+  binOverride?: string | null,
+  onComplete?: () => void
+): { ok: boolean; error?: string } {
+  const probe = probeClaudeCli(binOverride, false);
+  if (!probe.installed || !probe.binPath) {
+    return { ok: false, error: "claude CLI가 설치되어 있지 않습니다." };
+  }
+  const child = spawn(probe.binPath, ["auth", "login", "--claudeai"], {
+    stdio: "ignore",
+    env: process.env,
+    windowsHide: true,
+    shell: process.platform === "win32" && /\.(?:cmd|bat)$/i.test(probe.binPath),
+  });
+  child.on("close", () => onComplete?.());
+  child.on("error", () => onComplete?.());
+  return { ok: true };
+}
+
+/**
+ * Signs out of the official Claude Code CLI session via `claude auth logout`.
+ */
+export function runClaudeAuthLogout(binOverride?: string | null): { ok: boolean; output: string } {
+  const probe = probeClaudeCli(binOverride, false);
+  if (!probe.installed || !probe.binPath) {
+    return { ok: false, output: "claude CLI 미설치" };
+  }
+  const res = spawnSync(probe.binPath, ["auth", "logout"], {
+    encoding: "utf8",
+    timeout: 8_000,
+    windowsHide: true,
+    shell: process.platform === "win32" && /\.(?:cmd|bat)$/i.test(probe.binPath),
+  });
+  return {
+    ok: res.status === 0,
+    output: `${res.stdout || ""}\n${res.stderr || ""}`.trim(),
+  };
+}
+
 export interface ClaudeRunRequest {
   mode: ClaudeRunMode;
   cwd: string;
