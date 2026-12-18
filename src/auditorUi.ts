@@ -366,6 +366,8 @@ const CSS = `
 .aud-chat-msg{max-width:100%;border-radius:10px;padding:10px 13px;font-family:var(--sans);font-size:13.5px;line-height:1.65}
 .aud-chat-msg.user{align-self:flex-end;background:#eef2ff;border:1px solid #e0e7ff;color:var(--text-strong);white-space:pre-wrap;max-width:88%}
 .aud-chat-msg.claude{background:#fff;border:1px solid var(--border);color:var(--text)}
+.aud-chat-msg .aud-actions{opacity:0;pointer-events:none;transition:opacity .15s}
+.aud-chat-msg:hover .aud-actions,.aud-chat-msg:focus-within .aud-actions{opacity:1;pointer-events:auto}
 .aud-chat-meta{font-size:11px;color:var(--muted);margin-top:6px}
 
 /* Bottom unified Claude composer */
