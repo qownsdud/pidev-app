@@ -347,6 +347,25 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
             ? `**수정 완료 (${totalFixed}건)**\n- Claude 지적 항목을 설계 범위 내에서 최소 수정했습니다.\n\n**상태:** 수정 완료`
             : `**검토 결과:** 설계 범위 내 실제 결함 없음\n**상태:** 변경 없음`;
 
+      const detailParts: string[] = [`### Auto Fix 상세 내역`, "", summaryText];
+      const activeRounds = rounds.filter((r) => r.findings.length > 0);
+      if (activeRounds.length > 0) {
+        detailParts.push("", "---", "");
+        for (const r of activeRounds) {
+          detailParts.push(`#### Round ${r.round} — Claude 지적 (${r.findings.length}건)`);
+          for (const f of r.findings) {
+            const ptr = f.file ? `\`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
+            detailParts.push(
+              `- **[${f.severity}] ${f.title}** ${ptr}\n  - 원인: ${f.condition || "-"}\n  - 방향: ${f.fix || "-"}`
+            );
+          }
+          detailParts.push("", `#### Round ${r.round} — Gemini 수정 결과`, r.fixReply || "(응답 없음)", "");
+        }
+      } else if (finalReport.parsed.verdict) {
+        detailParts.push("", "---", "", `**Claude 총평:** ${finalReport.parsed.verdict}`);
+      }
+      const detailMarkdown = detailParts.join("\n");
+
       ctx.appendTimelineMessage(
         conversationId,
         "assistant",
@@ -357,6 +376,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         conversationId,
         report: finalReport,
         summaryText,
+        detailMarkdown,
         rounds: rounds.length,
         totalFixed,
         checkpointId,
@@ -366,6 +386,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         ok: true,
         report: finalReport,
         summaryText,
+        detailMarkdown,
         rounds: rounds.length,
         totalFixed,
         checkpointId,

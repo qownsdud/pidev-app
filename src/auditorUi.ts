@@ -45,6 +45,7 @@ type ClaudeFeedItem =
       text: string;
       meta?: string;
       pending?: boolean;
+      hideForward?: boolean;
       checkpointId?: string | null;
       checkpointFiles?: string[];
     };
@@ -128,7 +129,10 @@ const S = {
   earlyJobResults: new Map<string, Record<string, unknown>>(),
   busy: new Set<string>(),
   auditRunning: false,
+  auditAutoFix: false,
+  auditStartedAt: 0,
   auditProgressText: "",
+  auditSteps: [] as string[],
 };
 
 const $ = (id: string): HTMLElement | null => document.getElementById(id);
@@ -286,6 +290,17 @@ const CSS = `
 .aud-btn.danger-ghost{border-color:var(--border-strong);background:#fff;color:#64748b}
 .aud-btn.danger-ghost:hover:not(:disabled){border-color:#fca5a5;color:#b91c1c;background:#fef2f2}
 .aud-pending{font-size:12.5px;color:var(--muted);padding:4px 2px}
+@keyframes audSpin{to{transform:rotate(360deg)}}
+.aud-prog{border:1px solid var(--border);border-radius:11px;background:#fff;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-family:var(--sans)}
+.aud-prog-top{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;color:var(--text-strong)}
+.aud-prog-spin{width:13px;height:13px;border:2px solid #e2e8f0;border-top-color:#0f172a;border-radius:50%;animation:audSpin .75s linear infinite;flex-shrink:0}
+.aud-prog-tag{font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:#f1f5f9;color:#334155;letter-spacing:.03em}
+.aud-prog-el{margin-left:auto;font-family:var(--mono);font-size:11px;font-weight:500;color:var(--muted)}
+.aud-prog-steps{display:flex;flex-direction:column;gap:4px;padding-left:2px}
+.aud-prog-step{display:flex;align-items:baseline;gap:7px;font-size:12px;line-height:1.5;color:var(--muted)}
+.aud-prog-step.cur{color:var(--text-strong);font-weight:500}
+.aud-prog-step.done{color:var(--subtle)}
+.aud-prog-ico{width:12px;text-align:center;flex-shrink:0;font-size:11px}
 
 /* Right pane Claude tab bar (mirrors #scopeTabs) */
 .wf-tabs{display:none;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--border);background:#fff;flex-shrink:0;overflow-x:auto}
@@ -1420,7 +1435,10 @@ async function startAudit(opts: { selectedFiles?: string[]; focusNote?: string; 
   if (!host || !S.convId) return;
   try {
     S.auditRunning = true;
+    S.auditAutoFix = Boolean(opts.autoFix);
+    S.auditStartedAt = Date.now();
     S.auditProgressText = opts.autoFix ? "Auto Fix 준비 중..." : "분석 준비 중...";
+    S.auditSteps = [S.auditProgressText];
     renderPanel();
     const slots = S.engine === "claude" ? claudeSlots() : { model: "auto", thinking: "auto" };
     await api("/api/auditor/audit", {
@@ -1435,9 +1453,31 @@ async function startAudit(opts: { selectedFiles?: string[]; focusNote?: string; 
   } catch (e) {
     S.auditRunning = false;
     S.auditProgressText = "";
+    S.auditSteps = [];
     renderPanel();
     toast(`Analyze 시작 실패: ${(e as Error).message}`, true);
   }
+}
+
+function renderAuditProgressCardHtml(): string {
+  const elapsedSec = S.auditStartedAt ? Math.max(0, Math.floor((Date.now() - S.auditStartedAt) / 1000)) : 0;
+  const steps = S.auditSteps.length ? S.auditSteps : [S.auditProgressText || "진행 중..."];
+  return `<div class="aud-prog" id="audLiveProg">
+    <div class="aud-prog-top">
+      <span class="aud-prog-spin"></span>
+      <span class="aud-prog-tag">${S.auditAutoFix ? "AUTO FIX" : "ANALYZE"}</span>
+      <span>진행 중</span>
+      <span class="aud-prog-el" id="audLiveElapsed">${elapsedSec}s</span>
+    </div>
+    <div class="aud-prog-steps">
+      ${steps
+        .map((st, i) => {
+          const isCur = i === steps.length - 1;
+          return `<div class="aud-prog-step ${isCur ? "cur" : "done"}"><span class="aud-prog-ico">${isCur ? "⋯" : "✓"}</span><span>${esc(st)}</span></div>`;
+        })
+        .join("")}
+    </div>
+  </div>`;
 }
 
 function showPendingAudit(): void {
@@ -1694,14 +1734,12 @@ function renderClaudePane(): void {
               item.checkpointId
                 ? `<button type="button" class="msg-act-btn danger" data-crb="${idx}" title="이 수정 이전으로 파일 롤백">rollback</button>`
                 : ""
-            }<button type="button" class="msg-act-btn" data-fwd="${idx}">Gemini에 수정 전달</button><button type="button" class="msg-copy-btn" data-ccopy="${idx}" title="복사">copy</button></div>`
+            }${item.hideForward ? "" : `<button type="button" class="msg-act-btn" data-fwd="${idx}">Gemini에 수정 전달</button>`}<button type="button" class="msg-copy-btn" data-ccopy="${idx}" title="복사">copy</button></div>`
       }</div>`;
     })
     .join("");
 
-  const runningHtml = S.auditRunning
-    ? `<div class="rep-card"><div class="rep-body"><div class="aud-pending">${esc(S.auditProgressText || "Analyze 실행 중...")}</div></div></div>`
-    : "";
+  const runningHtml = S.auditRunning ? renderAuditProgressCardHtml() : "";
 
   panel.innerHTML = `
     <div class="wf-scroll" id="audChatLog">
@@ -2409,22 +2447,29 @@ function onAuditorEvent(ev: MessageEvent): void {
   if (d.conversationId !== S.convId) return;
   if (type === "audit_started") {
     S.auditRunning = true;
-    S.auditProgressText = "로컬 팩트 수집 및 분석 실행 중...";
+    S.auditAutoFix = Boolean(d.autoFix);
+    if (!S.auditStartedAt) S.auditStartedAt = Date.now();
+    S.auditProgressText = S.auditAutoFix ? "Auto Fix 시작..." : "로컬 팩트 수집 및 분석 실행 중...";
+    if (!S.auditSteps.length) S.auditSteps = [S.auditProgressText];
     showPendingAudit();
     renderPanel();
   } else if (type === "audit_progress") {
     if (typeof d.detail === "string") {
       S.auditProgressText = d.detail;
+      if (S.auditSteps[S.auditSteps.length - 1] !== d.detail) {
+        S.auditSteps.push(d.detail);
+      }
       const pending = document.querySelector("#chatLog .aud-live .aud-pending");
       if (pending) pending.textContent = d.detail;
       if (S.activeWf === "claude") {
-        const inlinePending = document.querySelector("#audChatLog .rep-card .aud-pending");
-        if (inlinePending) inlinePending.textContent = d.detail;
+        renderClaudePane();
       }
     }
   } else if (type === "audit_done") {
     S.auditRunning = false;
     S.auditProgressText = "";
+    S.auditSteps = [];
+    S.auditStartedAt = 0;
     clearPendingAudit();
     const report = d.report as AuditReport;
     const speaker = (d.speaker as string) || "claude";
@@ -2440,9 +2485,12 @@ function onAuditorEvent(ev: MessageEvent): void {
   } else if (type === "autofix_done") {
     S.auditRunning = false;
     S.auditProgressText = "";
+    S.auditSteps = [];
+    S.auditStartedAt = 0;
     clearPendingAudit();
     const report = d.report as AuditReport;
     const summaryText = String(d.summaryText || "");
+    const detailMarkdown = String(d.detailMarkdown || `### Auto Fix\n\n${summaryText}`);
     const cpId = typeof d.checkpointId === "string" ? d.checkpointId : null;
     const cpFiles = Array.isArray(d.checkpointFiles) ? (d.checkpointFiles as string[]) : [];
     S.host?.appendMsg(
@@ -2455,8 +2503,9 @@ function onAuditorEvent(ev: MessageEvent): void {
     tab.items.push({
       kind: "claude",
       id: uuid(),
-      text: `### Auto Fix\n\n${summaryText}`,
-      meta: `Auto Fix · Gemini${cpId ? " · 백업 저장됨" : ""}`,
+      text: detailMarkdown,
+      meta: `Auto Fix · 상세 수정 내역${cpId ? " · 백업 저장됨" : ""}`,
+      hideForward: true,
       checkpointId: cpId,
       checkpointFiles: cpFiles,
     });
@@ -2485,12 +2534,18 @@ function attachHost(host: PidevHost): void {
   S.convId = host.getState().activeConversationId;
   void refreshState();
   window.setInterval(() => {
+    if (S.auditRunning && S.auditStartedAt) {
+      const el = $("audLiveElapsed");
+      if (el) el.textContent = `${Math.max(0, Math.floor((Date.now() - S.auditStartedAt) / 1000))}s`;
+    }
     const cur = host.getState().activeConversationId;
     if (cur !== S.convId) {
       S.convId = cur;
       S.selected.clear();
       S.auditRunning = false;
       S.auditProgressText = "";
+      S.auditSteps = [];
+      S.auditStartedAt = 0;
       S.renamingTabId = null;
       void refreshState();
     }
