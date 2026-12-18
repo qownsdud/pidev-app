@@ -724,6 +724,72 @@ function openClaudeContextMenu(tab: ClaudeTab, clientX: number, clientY: number)
   menu.classList.add("open");
 }
 
+function openNewClaudeTabModal(): void {
+  let modal = $("claudeNewTabModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.className = "modal-backdrop";
+    modal.id = "claudeNewTabModal";
+    modal.innerHTML = `
+      <div class="modal" style="width:440px;">
+        <div class="modal-hdr">
+          <h3>NEW CLAUDE CONVERSATION</h3>
+          <button type="button" class="icon-btn" id="btnCloseClaudeNewModal">×</button>
+        </div>
+        <div id="claudeNewScopeBadge" class="modal-scope-pill"></div>
+        <input type="text" class="modal-input" id="claudeNewTitleInput" placeholder="대화 이름을 입력하세요 (비워두면 기본 이름 사용)" autocomplete="off" />
+        <div class="modal-footer">
+          <button type="button" class="cli-btn" id="btnCancelClaudeNew">취소</button>
+          <button type="button" class="cli-btn primary" id="btnConfirmClaudeNew">시작하기</button>
+        </div>
+      </div>`;
+    document.body.appendChild(modal);
+
+    const close = (): void => modal!.classList.remove("open");
+    const confirmCreate = (): void => {
+      const inp = $("claudeNewTitleInput") as HTMLInputElement | null;
+      const custom = inp?.value.trim() || "";
+      close();
+      const bucket = getBucket();
+      const nt = makeClaudeTab(bucket.tabs.length + 1);
+      if (custom) {
+        nt.title = custom;
+        nt.customTitle = true;
+      }
+      bucket.tabs.push(nt);
+      bucket.activeTabId = nt.id;
+      saveBuckets();
+      openWf("claude");
+      ($("audChatInput") as HTMLTextAreaElement | null)?.focus();
+    };
+
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) close();
+    });
+    $("btnCloseClaudeNewModal")?.addEventListener("click", close);
+    $("btnCancelClaudeNew")?.addEventListener("click", close);
+    $("btnConfirmClaudeNew")?.addEventListener("click", confirmCreate);
+    $("claudeNewTitleInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        confirmCreate();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+    });
+  }
+
+  const scopeDir = S.scopeDir || S.snapshot?.workspaceRoot || "";
+  const scopeLabel = scopeDir ? (scopeDir.split("/").filter(Boolean).pop() || scopeDir) : "Claude";
+  const badge = $("claudeNewScopeBadge");
+  if (badge) badge.textContent = `folder: ${scopeLabel}`;
+  const inp = $("claudeNewTitleInput") as HTMLInputElement | null;
+  if (inp) inp.value = "";
+  modal.classList.add("open");
+  setTimeout(() => inp?.focus(), 20);
+}
+
 function renderAnalyzeHub(): void {
   const panel = $("wfPanel")!;
   if (!S.convId) {
@@ -820,14 +886,7 @@ function renderAnalyzeHub(): void {
   }
 
   $("btnHubCloseX")?.addEventListener("click", closeWorkflowPane);
-  $("btnHubNewChat")?.addEventListener("click", () => {
-    const nt = makeClaudeTab(bucket.tabs.length + 1);
-    bucket.tabs.push(nt);
-    bucket.activeTabId = nt.id;
-    saveBuckets();
-    openWf("claude");
-    ($("audChatInput") as HTMLTextAreaElement | null)?.focus();
-  });
+  $("btnHubNewChat")?.addEventListener("click", openNewClaudeTabModal);
   $("btnHubPickFiles")?.addEventListener("click", () => void openAuditPickerModal());
 }
 
@@ -961,16 +1020,7 @@ function renderClaudeTabBar(): void {
   addBtn.className = "ctab-new";
   addBtn.textContent = "+ new";
   addBtn.title = "새 Claude 대화 탭";
-  addBtn.addEventListener("click", () => {
-    const nextNum = bucket.tabs.length + 1;
-    const nt = makeClaudeTab(nextNum);
-    bucket.tabs.push(nt);
-    bucket.activeTabId = nt.id;
-    saveBuckets();
-    renderClaudeTabBar();
-    renderClaudePane();
-    ($("audChatInput") as HTMLTextAreaElement | null)?.focus();
-  });
+  addBtn.addEventListener("click", openNewClaudeTabModal);
   bar.appendChild(addBtn);
 
   const spacer = document.createElement("div");
