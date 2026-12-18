@@ -4177,6 +4177,7 @@
         closeTabContextMenu();
         state.editingConvId = conv.id;
         renderScopeTabs();
+        refreshScopePickerIfVisible();
       };
       menu.querySelector("[data-act='mv']").onclick = () => {
         closeTabContextMenu();
@@ -4494,6 +4495,36 @@
         const listEl = document.createElement("div");
         listEl.className = "scope-hub-list";
         for (const c of existing) {
+          if (state.editingConvId === c.id) {
+            const row = document.createElement("div");
+            row.className = "scope-hub-item";
+            row.innerHTML = `<span class="tree-ico">${SVG_CHAT}</span>`;
+            const inp = document.createElement("input");
+            inp.type = "text";
+            inp.value = c.title;
+            inp.style.cssText = "flex:1;min-width:0;height:24px;border:1px solid var(--accent);border-radius:6px;padding:0 8px;font-family:var(--sans);font-size:13px;font-weight:500;background:#fff;color:var(--text-strong);outline:none;";
+            let done = false;
+            const commit = async (save) => {
+              if (done) return;
+              done = true;
+              const nextTitle = inp.value.trim();
+              state.editingConvId = null;
+              if (save && nextTitle && nextTitle !== c.title) {
+                await renameConvById(c.id, nextTitle);
+              } else {
+                refreshScopePickerIfVisible();
+              }
+            };
+            inp.onkeydown = (e) => {
+              if (e.key === "Enter") { e.preventDefault(); commit(true); }
+              else if (e.key === "Escape") { e.preventDefault(); commit(false); }
+            };
+            inp.onblur = () => commit(true);
+            row.appendChild(inp);
+            listEl.appendChild(row);
+            setTimeout(() => { inp.focus(); inp.select(); }, 0);
+            continue;
+          }
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "scope-hub-item";
@@ -4504,6 +4535,11 @@
             <span class="scope-hub-item-arrow">→</span>
           `;
           btn.onclick = () => openConversation(c.id);
+          btn.oncontextmenu = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openTabContextMenu(c, e.clientX, e.clientY);
+          };
           listEl.appendChild(btn);
         }
         box.appendChild(listEl);
@@ -4640,6 +4676,7 @@
       state.conversations = data.conversations;
       renderSidebar();
       renderScopeTabs();
+      refreshScopePickerIfVisible();
     }
 
     async function moveConvTo(convId, projectId, scopePath) {

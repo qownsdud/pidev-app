@@ -167,12 +167,11 @@ function makeClaudeTab(index: number): ClaudeTab {
 function getBucket(convId?: string | null): ClaudeTabBucket {
   const key = convId ?? S.convId ?? "_";
   let bucket = S.tabBuckets.get(key);
-  if (!bucket || !bucket.tabs.length) {
-    const first = makeClaudeTab(1);
-    bucket = { activeTabId: first.id, tabs: [first] };
+  if (!bucket) {
+    bucket = { activeTabId: "", tabs: [] };
     S.tabBuckets.set(key, bucket);
   }
-  if (!bucket.tabs.some((t) => t.id === bucket!.activeTabId)) {
+  if (bucket.tabs.length > 0 && !bucket.tabs.some((t) => t.id === bucket!.activeTabId)) {
     bucket.activeTabId = bucket.tabs[0].id;
   }
   return bucket;
@@ -180,6 +179,12 @@ function getBucket(convId?: string | null): ClaudeTabBucket {
 
 function activeClaudeTab(): ClaudeTab {
   const bucket = getBucket();
+  if (bucket.tabs.length === 0) {
+    const first = makeClaudeTab(1);
+    bucket.tabs.push(first);
+    bucket.activeTabId = first.id;
+    saveBuckets();
+  }
   return bucket.tabs.find((t) => t.id === bucket.activeTabId) || bucket.tabs[0];
 }
 
@@ -697,6 +702,35 @@ function renderPanel(): void {
   }
 }
 
+function openClaudeContextMenu(tab: ClaudeTab, clientX: number, clientY: number): void {
+  const menu = $("tabContextMenu");
+  if (!menu) return;
+  menu.innerHTML = `
+    <button type="button" class="ctx-item" data-act="ren">이름 바꾸기</button>
+    <div class="ctx-sep"></div>
+    <button type="button" class="ctx-item danger" data-act="del">삭제</button>
+  `;
+  const close = (): void => {
+    menu.classList.remove("open");
+    menu.innerHTML = "";
+  };
+  menu.querySelector<HTMLElement>("[data-act='ren']")?.addEventListener("click", () => {
+    close();
+    S.renamingTabId = tab.id;
+    if (S.activeWf === "hub") renderAnalyzeHub();
+    else renderClaudeTabBar();
+  });
+  menu.querySelector<HTMLElement>("[data-act='del']")?.addEventListener("click", () => {
+    close();
+    deleteClaudeTab(tab.id);
+  });
+  const left = Math.min(window.innerWidth - 170, Math.max(8, clientX));
+  const top = Math.min(window.innerHeight - 110, Math.max(8, clientY));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.classList.add("open");
+}
+
 function renderAnalyzeHub(): void {
   const panel = $("wfPanel")!;
   if (!S.convId) {
@@ -706,13 +740,7 @@ function renderAnalyzeHub(): void {
   const scopeDir = S.scopeDir || S.snapshot?.workspaceRoot || "";
   const scopeLabel = scopeDir ? (scopeDir.split("/").filter(Boolean).pop() || scopeDir) : "Analyze";
   const bucket = getBucket();
-  if (S.snapshot?.latestAudit) {
-    const anyHasLatest = bucket.tabs.some((t) =>
-      t.items.some((it) => it.kind === "report" && it.report.id === S.snapshot!.latestAudit!.id)
-    );
-    if (!anyHasLatest) attachReportToActiveTab(S.snapshot.latestAudit);
-  }
-  const existing = bucket.tabs.filter((t) => t.items.length > 0 || t.customTitle || bucket.tabs.length > 1);
+  const existing = bucket.tabs;
   const chatSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 3.5a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H6.5L3.5 13.5V11H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
 
   const desc =
@@ -729,19 +757,7 @@ function renderAnalyzeHub(): void {
         <h2>${esc(scopeLabel)}</h2>
         ${scopeDir ? `<div class="scope-hub-path" title="${esc(scopeDir)}">${esc(scopeDir)}</div>` : ""}
         <div>${esc(desc)}</div>
-        ${
-          existing.length > 0
-            ? `<div class="scope-hub-list">${existing
-                .map(
-                  (t) => `<button type="button" class="scope-hub-item" data-hub-tab="${esc(t.id)}">
-                    <span class="tree-ico">${chatSvg}</span>
-                    <span class="scope-hub-item-title">${esc(t.title)}</span>
-                    <span class="scope-hub-item-arrow">→</span>
-                  </button>`
-                )
-                .join("")}</div>`
-            : ""
-        }
+        <div id="audHubListWrap"></div>
         <div class="empty-actions">
           <button type="button" class="cli-btn primary" id="btnHubNewChat">+ 새 대화 생성</button>
           <button type="button" class="cli-btn" id="btnHubPickFiles">검토할 파일 선택</button>
@@ -749,23 +765,72 @@ function renderAnalyzeHub(): void {
       </div>
     </div>`;
 
-  $("btnHubCloseX")?.addEventListener("click", closeWorkflowPane);
-  panel.querySelectorAll<HTMLElement>("[data-hub-tab]").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      const id = btn.getAttribute("data-hub-tab")!;
-      bucket.activeTabId = id;
-      saveBuckets();
-      openWf("claude");
-    })
-  );
-  $("btnHubNewChat")?.addEventListener("click", () => {
-    if (bucket.tabs.length === 1 && bucket.tabs[0].items.length === 0 && !bucket.tabs[0].customTitle) {
-      bucket.activeTabId = bucket.tabs[0].id;
-    } else {
-      const nt = makeClaudeTab(bucket.tabs.length + 1);
-      bucket.tabs.push(nt);
-      bucket.activeTabId = nt.id;
+  const wrap = $("audHubListWrap");
+  if (wrap && existing.length > 0) {
+    const listEl = document.createElement("div");
+    listEl.className = "scope-hub-list";
+    for (const t of existing) {
+      if (S.renamingTabId === t.id) {
+        const row = document.createElement("div");
+        row.className = "scope-hub-item";
+        row.innerHTML = `<span class="tree-ico">${chatSvg}</span>`;
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.value = t.title;
+        inp.style.cssText =
+          "flex:1;min-width:0;height:24px;border:1px solid var(--accent);border-radius:6px;padding:0 8px;font-family:var(--sans);font-size:13px;font-weight:500;background:#fff;color:var(--text-strong);outline:none;";
+        let done = false;
+        const commit = (save: boolean): void => {
+          if (done) return;
+          done = true;
+          if (save) {
+            const next = inp.value.trim();
+            if (next) {
+              t.title = next;
+              t.customTitle = true;
+              saveBuckets();
+            }
+          }
+          S.renamingTabId = null;
+          renderAnalyzeHub();
+        };
+        inp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); commit(true); }
+          else if (e.key === "Escape") { e.preventDefault(); commit(false); }
+        });
+        inp.addEventListener("blur", () => commit(true));
+        row.appendChild(inp);
+        listEl.appendChild(row);
+        setTimeout(() => { inp.focus(); inp.select(); }, 0);
+        continue;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "scope-hub-item";
+      btn.innerHTML = `
+        <span class="tree-ico">${chatSvg}</span>
+        <span class="scope-hub-item-title">${esc(t.title)}</span>
+        <span class="scope-hub-item-arrow">→</span>`;
+      btn.addEventListener("click", () => {
+        bucket.activeTabId = t.id;
+        saveBuckets();
+        openWf("claude");
+      });
+      btn.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openClaudeContextMenu(t, e.clientX, e.clientY);
+      });
+      listEl.appendChild(btn);
     }
+    wrap.appendChild(listEl);
+  }
+
+  $("btnHubCloseX")?.addEventListener("click", closeWorkflowPane);
+  $("btnHubNewChat")?.addEventListener("click", () => {
+    const nt = makeClaudeTab(bucket.tabs.length + 1);
+    bucket.tabs.push(nt);
+    bucket.activeTabId = nt.id;
     saveBuckets();
     openWf("claude");
     ($("audChatInput") as HTMLTextAreaElement | null)?.focus();
@@ -863,6 +928,12 @@ function renderClaudeTabBar(): void {
         }
       });
 
+      el.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openClaudeContextMenu(tab, e.clientX, e.clientY);
+      });
+
       // Drag-and-drop reorder
       el.addEventListener("dragstart", () => {
         S.draggingTabId = tab.id;
@@ -930,15 +1001,21 @@ function deleteClaudeTab(tabId: string): void {
   if (tab.items.length > 0 && !confirm(`"${tab.title}" 탭을 삭제할까요?`)) return;
   bucket.tabs.splice(idx, 1);
   if (bucket.tabs.length === 0) {
-    const fresh = makeClaudeTab(1);
-    bucket.tabs.push(fresh);
-    bucket.activeTabId = fresh.id;
-  } else if (bucket.activeTabId === tabId) {
+    bucket.activeTabId = "";
+    saveBuckets();
+    openWf("hub");
+    return;
+  }
+  if (bucket.activeTabId === tabId) {
     bucket.activeTabId = bucket.tabs[Math.max(0, idx - 1)].id;
   }
   saveBuckets();
-  renderClaudeTabBar();
-  renderClaudePane();
+  if (S.activeWf === "hub") {
+    renderAnalyzeHub();
+  } else {
+    renderClaudeTabBar();
+    renderClaudePane();
+  }
 }
 
 // ---------------------------------------------------------------------------
