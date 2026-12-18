@@ -735,7 +735,10 @@ function openClaudeContextMenu(tab: ClaudeTab, clientX: number, clientY: number)
   menu.classList.add("open");
 }
 
-function openNewClaudeTabModal(): void {
+let pendingNewClaudeModalOpts: { selectedFiles?: string[] } | null = null;
+
+function openNewClaudeTabModal(opts: { selectedFiles?: string[] } = {}): void {
+  pendingNewClaudeModalOpts = opts;
   let modal = $("claudeNewTabModal");
   if (!modal) {
     modal = document.createElement("div");
@@ -744,7 +747,7 @@ function openNewClaudeTabModal(): void {
     modal.innerHTML = `
       <div class="modal" style="width:440px;">
         <div class="modal-hdr">
-          <h3>NEW CLAUDE CONVERSATION</h3>
+          <h3 id="claudeNewModalTitle">NEW CLAUDE CONVERSATION</h3>
           <button type="button" class="icon-btn" id="btnCloseClaudeNewModal">×</button>
         </div>
         <div id="claudeNewScopeBadge" class="modal-scope-pill"></div>
@@ -756,22 +759,33 @@ function openNewClaudeTabModal(): void {
       </div>`;
     document.body.appendChild(modal);
 
-    const close = (): void => modal!.classList.remove("open");
+    const close = (): void => {
+      pendingNewClaudeModalOpts = null;
+      modal!.classList.remove("open");
+    };
     const confirmCreate = (): void => {
       const inp = $("claudeNewTitleInput") as HTMLInputElement | null;
       const custom = inp?.value.trim() || "";
+      const curOpts = pendingNewClaudeModalOpts || {};
       close();
       const bucket = getBucket();
       const nt = makeClaudeTab(bucket.tabs.length + 1);
       if (custom) {
         nt.title = custom;
         nt.customTitle = true;
+      } else if (curOpts.selectedFiles && curOpts.selectedFiles.length > 0) {
+        const base = curOpts.selectedFiles[0].split("/").pop() || curOpts.selectedFiles[0];
+        nt.title = curOpts.selectedFiles.length > 1 ? `${base} +${curOpts.selectedFiles.length - 1}` : base;
       }
       bucket.tabs.push(nt);
       bucket.activeTabId = nt.id;
       saveBuckets();
       openWf("claude");
-      ($("audChatInput") as HTMLTextAreaElement | null)?.focus();
+      if (curOpts.selectedFiles !== undefined) {
+        void startAudit({ selectedFiles: curOpts.selectedFiles });
+      } else {
+        ($("audChatInput") as HTMLTextAreaElement | null)?.focus();
+      }
     };
 
     modal.addEventListener("click", (e) => {
@@ -793,8 +807,18 @@ function openNewClaudeTabModal(): void {
 
   const scopeDir = S.scopeDir || S.snapshot?.workspaceRoot || "";
   const scopeLabel = scopeDir ? (scopeDir.split("/").filter(Boolean).pop() || scopeDir) : "Claude";
+  const isAnalyze = opts.selectedFiles !== undefined;
+  const hdr = $("claudeNewModalTitle");
+  if (hdr) hdr.textContent = isAnalyze ? "NEW ANALYZE CONVERSATION" : "NEW CLAUDE CONVERSATION";
   const badge = $("claudeNewScopeBadge");
-  if (badge) badge.textContent = `folder: ${scopeLabel}`;
+  if (badge) {
+    badge.textContent =
+      isAnalyze && opts.selectedFiles!.length > 0
+        ? `folder: ${scopeLabel} · ${opts.selectedFiles!.length}개 파일`
+        : `folder: ${scopeLabel}`;
+  }
+  const confirmBtn = $("btnConfirmClaudeNew");
+  if (confirmBtn) confirmBtn.textContent = isAnalyze ? "Analyze 시작" : "시작하기";
   const inp = $("claudeNewTitleInput") as HTMLInputElement | null;
   if (inp) inp.value = "";
   modal.classList.add("open");
@@ -897,7 +921,7 @@ function renderAnalyzeHub(): void {
   }
 
   $("btnHubCloseX")?.addEventListener("click", closeWorkflowPane);
-  $("btnHubNewChat")?.addEventListener("click", openNewClaudeTabModal);
+  $("btnHubNewChat")?.addEventListener("click", () => openNewClaudeTabModal());
   $("btnHubPickFiles")?.addEventListener("click", () => void openAuditPickerModal());
 }
 
@@ -1031,7 +1055,7 @@ function renderClaudeTabBar(): void {
   addBtn.className = "ctab-new";
   addBtn.textContent = "+ new";
   addBtn.title = "새 Claude 대화 탭";
-  addBtn.addEventListener("click", openNewClaudeTabModal);
+  addBtn.addEventListener("click", () => openNewClaudeTabModal());
   bar.appendChild(addBtn);
 
   const spacer = document.createElement("div");
@@ -1356,8 +1380,7 @@ async function openAuditPickerModal(): Promise<void> {
   });
   $("btnPickStart")?.addEventListener("click", () => {
     const selectedFiles = Array.from(chosen).map(toWsRel);
-    openWf("claude");
-    void startAudit({ selectedFiles });
+    openNewClaudeTabModal({ selectedFiles });
   });
 
   renderTree("");
