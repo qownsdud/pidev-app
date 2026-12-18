@@ -394,6 +394,19 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         const convId = url.searchParams.get("conversationId");
         const root = ctx.resolveWorkspaceRoot(convId);
         const realRoot = root && fs.existsSync(root) ? fs.realpathSync(root) : null;
+        const convCwd = ctx.getConversationCwd(convId);
+        let scopeDir = realRoot;
+        let scopeRelPrefix = "";
+        if (realRoot && convCwd && fs.existsSync(convCwd)) {
+          const realCwd = fs.realpathSync(convCwd);
+          if (realCwd === realRoot || realCwd.startsWith(realRoot + path.sep)) {
+            scopeDir = realCwd;
+            scopeRelPrefix =
+              realCwd === realRoot
+                ? ""
+                : path.relative(realRoot, realCwd).replace(/\\/g, "/");
+          }
+        }
         const probe = claudeRunner.probe();
         const claudeAuth = getClaudeAuthStatus(ctx.claudeBinPath);
         const settings = ctx.getSettings(root);
@@ -408,6 +421,8 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           },
           autoAudit: Boolean(settings.autoAuditAfterImplement),
           changedFiles,
+          scopeDir,
+          scopeRelPrefix,
           snapshot: realRoot ? getSnapshot(realRoot) : null,
         });
         return true;

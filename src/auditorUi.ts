@@ -68,6 +68,8 @@ const S = {
   claudeVersion: "" as string,
   claudeAuth: null as ClaudeAuthInfo | null,
   changedFiles: [] as Array<{ path: string; status: string }>,
+  scopeDir: null as string | null,
+  scopeRelPrefix: "" as string,
   autoAudit: false,
   activeWf: "file" as WfTab,
   docTab: "task" as "task" | "decisions",
@@ -491,7 +493,7 @@ function injectWorkflowPane(): void {
     g.id = "audHdrBtns";
     g.innerHTML = `
       <button type="button" class="aud-btn" id="btnHdrReport" style="display:none;" title="최근 Analysis Report 다시 열기">Report</button>
-      <button type="button" class="aud-btn claude" id="btnHdrAudit" title="파일 트리에서 대상 파일을 선택해 연결 파일(1-hop)까지 Claude가 정밀 감수합니다">클로드 감수</button>`;
+      <button type="button" class="aud-btn claude" id="btnHdrAudit" title="현재 대화 폴더의 파일을 선택해 연결 파일(1-hop)까지 Claude가 정밀 분석합니다">Analyze</button>`;
     hdr.appendChild(g);
     $("btnHdrAudit")?.addEventListener("click", () => void openAuditPickerModal());
     $("btnHdrReport")?.addEventListener("click", () => openWf("report"));
@@ -503,7 +505,7 @@ function syncHeaderButtons(): void {
   const btnAudit = $("btnHdrAudit") as HTMLButtonElement | null;
   if (btnAudit) {
     btnAudit.disabled = S.auditRunning || !S.convId;
-    btnAudit.textContent = S.auditRunning ? "감수 중..." : "클로드 감수";
+    btnAudit.textContent = S.auditRunning ? "Analyzing..." : "Analyze";
   }
   const btnRep = $("btnHdrReport") as HTMLButtonElement | null;
   if (btnRep) {
@@ -636,7 +638,7 @@ async function distill(extraText = ""): Promise<void> {
   }
 }
 
-// ---- File Tree Picker Modal for `[클로드 감수]`
+// ---- File Tree Picker Modal for `[Analyze]` (scoped strictly to current conversation's folder & subfolders)
 async function openAuditPickerModal(): Promise<void> {
   if (!S.convId) {
     toast("먼저 좌측에서 프로젝트 폴더 대화를 선택하세요.", true);
@@ -644,10 +646,13 @@ async function openAuditPickerModal(): Promise<void> {
   }
   await refreshState();
   const root = S.snapshot?.workspaceRoot;
-  if (!root) {
+  const scopeDir = S.scopeDir || root;
+  const scopePrefix = S.scopeRelPrefix || "";
+  if (!root || !scopeDir) {
     toast("이 대화는 프로젝트 폴더에 연결되어 있지 않습니다.", true);
     return;
   }
+  const scopeFolderName = scopeDir.split("/").filter(Boolean).pop() || scopeDir;
 
   let bg = $("auditPickerModal");
   if (!bg) {
@@ -661,66 +666,76 @@ async function openAuditPickerModal(): Promise<void> {
   }
 
   bg.classList.add("open");
-  bg.innerHTML = `<div class="aud-pick-box"><div class="aud-pick-hdr"><h3>클로드 감수 — 대상 파일 선택</h3><button type="button" class="icon-btn" id="btnClosePick">×</button></div><div class="wf-empty">파일 트리 불러오는 중...</div></div>`;
+  bg.innerHTML = `<div class="aud-pick-box"><div class="aud-pick-hdr"><h3>Analyze — ${esc(scopeFolderName)}/ 파일 선택</h3><button type="button" class="icon-btn" id="btnClosePick">×</button></div><div class="wf-empty">파일 트리 불러오는 중...</div></div>`;
   $("btnClosePick")?.addEventListener("click", () => bg!.classList.remove("open"));
 
-  let allFiles: string[] = [];
+  const toWsRel = (scopeRel: string): string =>
+    scopePrefix ? `${scopePrefix}/${scopeRel}` : scopeRel;
+  const fromWsRel = (wsRel: string): string | null => {
+    if (!scopePrefix) return wsRel;
+    if (wsRel === scopePrefix) return null;
+    if (wsRel.startsWith(scopePrefix + "/")) return wsRel.slice(scopePrefix.length + 1);
+    return null;
+  };
+
+  let allScopeFiles: string[] = [];
   try {
     const idx = await api<{ files?: Array<{ relPath: string; isTextCandidate?: boolean }> }>(
-      `/api/files/index?root=${encodeURIComponent(root)}`
+      `/api/files/index?root=${encodeURIComponent(scopeDir)}`
     );
-    allFiles = (idx.files || [])
+    allScopeFiles = (idx.files || [])
       .filter((f) => f.relPath && !f.relPath.startsWith(".pidev/") && f.isTextCandidate !== false)
       .map((f) => f.relPath);
   } catch {
-    allFiles = S.changedFiles.map((c) => c.path);
+    allScopeFiles = [];
   }
 
   const changedMap = new Map<string, string>();
   for (const c of S.changedFiles) {
-    if (c.status !== "deleted") {
-      changedMap.set(c.path, c.status);
-      if (!allFiles.includes(c.path)) allFiles.unshift(c.path);
-    }
+    if (c.status === "deleted") continue;
+    const localRel = fromWsRel(c.path);
+    if (!localRel || localRel.startsWith(".pidev/")) continue;
+    changedMap.set(localRel, c.status);
+    if (!allScopeFiles.includes(localRel)) allScopeFiles.unshift(localRel);
   }
-  allFiles.sort((a, b) => {
+  allScopeFiles.sort((a, b) => {
     const am = changedMap.has(a) ? 0 : 1;
     const bm = changedMap.has(b) ? 0 : 1;
     return am !== bm ? am - bm : a.localeCompare(b);
   });
 
-  // Pre-check git-modified files (or currently open file in viewer if no git changes)
+  // Pre-check git-modified files inside this conversation's folder (or open file if inside this folder)
   const chosen = new Set<string>();
   for (const c of changedMap.keys()) chosen.add(c);
   if (chosen.size === 0) {
     const openFull = S.host?.getState().viewerState?.fullPath || "";
-    if (openFull && openFull.startsWith(root + "/")) {
-      const rel = openFull.slice(root.length + 1);
-      if (allFiles.includes(rel)) chosen.add(rel);
+    if (openFull && openFull.startsWith(scopeDir + "/")) {
+      const rel = openFull.slice(scopeDir.length + 1);
+      if (allScopeFiles.includes(rel)) chosen.add(rel);
     }
   }
 
   bg.innerHTML = `
     <div class="aud-pick-box">
       <div class="aud-pick-hdr">
-        <h3>클로드 감수 — 대상 파일 선택</h3>
+        <h3>Analyze — ${esc(scopeFolderName)}/ 파일 선택</h3>
         <button type="button" class="icon-btn" id="btnClosePick">×</button>
       </div>
       <div class="aud-pick-bar">
-        <input type="text" class="aud-pick-search" id="audPickSearch" placeholder="파일명 또는 경로 검색..." />
+        <input type="text" class="aud-pick-search" id="audPickSearch" placeholder="현재 폴더 하위 파일 검색..." />
         <button type="button" class="aud-btn" id="btnPickChanged">변경 파일만 (${changedMap.size})</button>
         <button type="button" class="aud-btn" id="btnPickClear">선택 해제</button>
       </div>
       <div class="aud-pick-tree" id="audPickTree"></div>
       <div class="aud-pick-focus">
-        <input type="text" id="audPickFocus" placeholder="감수 초점 (선택) — 예: 이 파일이 맡은 역할이나 연결성에서 특히 볼 부분" />
-        <div class="aud-pick-hint">선택한 파일의 원문(역할 파악용)과 import·호출 관계로 연결된 1-hop 파일 시그니처까지 함께 교차 감수합니다.</div>
+        <input type="text" id="audPickFocus" placeholder="분석 초점 (선택) — 예: 이 파일이 맡은 역할이나 연결성에서 특히 볼 부분" />
+        <div class="aud-pick-hint">현재 대화 폴더(${esc(scopeFolderName)}/) 및 하위 파일만 표시됩니다. 선택 파일 원문 + 1-hop 연결 파일 시그니처까지 함께 분석합니다.</div>
       </div>
       <div class="aud-pick-foot">
         <span class="wf-status" id="audPickCount"></span>
         <div class="wf-row">
           <button type="button" class="aud-btn" id="btnPickCancel">취소</button>
-          <button type="button" class="aud-btn claude" id="btnPickStart">감수 시작</button>
+          <button type="button" class="aud-btn claude" id="btnPickStart">Analyze 시작</button>
         </div>
       </div>
     </div>`;
@@ -731,11 +746,11 @@ async function openAuditPickerModal(): Promise<void> {
 
   const renderTree = (query = ""): void => {
     const q = query.trim().toLowerCase();
-    const filtered = q ? allFiles.filter((f) => f.toLowerCase().includes(q)) : allFiles;
+    const filtered = q ? allScopeFiles.filter((f) => f.toLowerCase().includes(q)) : allScopeFiles;
     const groups = new Map<string, string[]>();
     for (const rel of filtered) {
       const slash = rel.lastIndexOf("/");
-      const dir = slash === -1 ? "(루트)" : rel.slice(0, slash);
+      const dir = slash === -1 ? `${scopeFolderName}/` : `${scopeFolderName}/${rel.slice(0, slash)}/`;
       const arr = groups.get(dir) || [];
       arr.push(rel);
       groups.set(dir, arr);
@@ -743,7 +758,7 @@ async function openAuditPickerModal(): Promise<void> {
 
     const treeEl = $("audPickTree")!;
     if (filtered.length === 0) {
-      treeEl.innerHTML = `<div class="wf-empty">일치하는 파일이 없습니다.</div>`;
+      treeEl.innerHTML = `<div class="wf-empty">현재 폴더 하위에 일치하는 파일이 없습니다.</div>`;
     } else {
       const parts: string[] = [];
       for (const [dir, list] of groups.entries()) {
@@ -755,7 +770,7 @@ async function openAuditPickerModal(): Promise<void> {
           const base = rel.includes("/") ? rel.slice(rel.lastIndexOf("/") + 1) : rel;
           const st = changedMap.get(rel);
           parts.push(
-            `<label class="aud-pick-file"><input type="checkbox" data-file="${esc(rel)}" ${chosen.has(rel) ? "checked" : ""}/><span class="fpath" title="${esc(rel)}">${esc(base)}</span>${st ? `<span class="aud-pick-mod">${esc(st === "untracked" || st === "added" ? "신규" : "수정됨")}</span>` : ""}</label>`
+            `<label class="aud-pick-file"><input type="checkbox" data-file="${esc(rel)}" ${chosen.has(rel) ? "checked" : ""}/><span class="fpath" title="${esc(toWsRel(rel))}">${esc(base)}</span>${st ? `<span class="aud-pick-mod">${esc(st === "untracked" || st === "added" ? "신규" : "수정됨")}</span>` : ""}</label>`
           );
         }
       }
@@ -791,10 +806,10 @@ async function openAuditPickerModal(): Promise<void> {
       cnt.textContent =
         chosen.size > 0
           ? `선택된 파일 ${chosen.size}개 (+ 1-hop 연결 파일 자동 포함)`
-          : "파일 미선택 시 전체 git 변경분(diff) 기준으로 감수합니다";
+          : "파일 미선택 시 전체 git 변경분(diff) 기준으로 분석합니다";
     }
     if (btn) {
-      btn.textContent = chosen.size > 0 ? `선택 파일 감수 시작 (${chosen.size}개)` : "전체 diff 감수 시작";
+      btn.textContent = chosen.size > 0 ? `Analyze 시작 (${chosen.size}개)` : "전체 diff Analyze";
     }
   };
 
@@ -810,7 +825,7 @@ async function openAuditPickerModal(): Promise<void> {
     renderTree(searchInp.value);
   });
   $("btnPickStart")?.addEventListener("click", () => {
-    const selectedFiles = Array.from(chosen);
+    const selectedFiles = Array.from(chosen).map(toWsRel);
     const focusNote = ($("audPickFocus") as HTMLInputElement | null)?.value.trim() || "";
     closeModal();
     void startAudit({ selectedFiles, focusNote });
@@ -912,7 +927,7 @@ function renderReport(): void {
   }
   const rep = S.snapshot.latestAudit as AuditReport | null;
   if (!rep) {
-    panel.innerHTML = `<div class="wf-empty">아직 Analysis Report가 없습니다.<br/>상단의 <b>클로드 감수</b> 버튼으로 대상 파일을 선택해 감수를 시작하세요.<br/><br/><button type="button" class="aud-btn claude" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "감수 중..." : "클로드 감수"}</button></div>`;
+    panel.innerHTML = `<div class="wf-empty">아직 Analysis Report가 없습니다.<br/>상단의 <b>Analyze</b> 버튼으로 대상 파일을 선택해 분석을 시작하세요.<br/><br/><button type="button" class="aud-btn claude" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "Analyzing..." : "Analyze"}</button></div>`;
     panel.querySelector('[data-act="audit"]')?.addEventListener("click", () => void openAuditPickerModal());
     return;
   }
@@ -974,7 +989,7 @@ function renderReport(): void {
   panel.innerHTML = `
     <div class="wf-head">
       <div class="wf-title">Analysis Report<span class="wf-sub">${esc(rep.engineUsed === "claude" ? rep.modelUsed : `Gemini 분리 스트림 · ${rep.modelUsed}`)} · ${new Date(rep.createdAt).toLocaleString()}</span></div>
-      <div class="wf-row"><button type="button" class="aud-btn" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "감수 중..." : "다시 감수"}</button></div>
+      <div class="wf-row"><button type="button" class="aud-btn" data-act="audit" ${S.auditRunning ? "disabled" : ""}>${S.auditRunning ? "Analyzing..." : "Re-analyze"}</button></div>
     </div>
     <div class="wf-scroll">
       <div class="aud-card"><div class="aud-card-b">
@@ -1401,12 +1416,16 @@ async function refreshState(): Promise<void> {
       claude: { installed: boolean; version: string | null; auth?: ClaudeAuthInfo };
       autoAudit: boolean;
       changedFiles?: Array<{ path: string; status: string }>;
+      scopeDir?: string | null;
+      scopeRelPrefix?: string;
       snapshot: PidevStateSnapshot | null;
     }>(url);
     S.claudeInstalled = r.claude.installed;
     S.claudeVersion = r.claude.version || "";
     S.claudeAuth = r.claude.auth || null;
     S.changedFiles = Array.isArray(r.changedFiles) ? r.changedFiles : [];
+    S.scopeDir = r.scopeDir || r.snapshot?.workspaceRoot || null;
+    S.scopeRelPrefix = r.scopeRelPrefix || "";
     S.autoAudit = r.autoAudit;
     S.snapshot = r.snapshot;
     const chk = $("chkAutoAudit") as HTMLInputElement | null;
