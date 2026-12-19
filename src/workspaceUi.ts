@@ -1236,6 +1236,8 @@ function openSplitEmbeddedChatForPane(
 
 interface SbRemoteFolderNode {
   name: string;
+  projectId?: string | null;
+  scopePath?: string | null;
   children: Map<string, SbRemoteFolderNode>;
   convs: HostConversationRef[];
 }
@@ -1247,16 +1249,23 @@ function buildRemoteFolderTree(ws: PickerWorkspaceCache): SbRemoteFolderNode {
   // Ensure registered projects appear even if they have 0 conversations
   for (const p of ws.projects) {
     if (!root.children.has(p.name)) {
-      root.children.set(p.name, { name: p.name, children: new Map(), convs: [] });
+      root.children.set(p.name, {
+        name: p.name,
+        projectId: p.id,
+        scopePath: p.path,
+        children: new Map(),
+        convs: [],
+      });
     }
   }
 
   for (const c of ws.conversations) {
     const proj = c.projectId ? projById.get(c.projectId) || null : null;
     const segs: string[] = [];
+    const base = proj ? (proj.path || "").replace(/[\\/]+$/, "") : "";
+    const sep = base.includes("\\") ? "\\" : "/";
     if (proj) {
       segs.push(proj.name);
-      const base = (proj.path || "").replace(/[\\/]+$/, "");
       const scope = (c.scopePath || c.cwd || "").replace(/[\\/]+$/, "");
       if (base && scope && scope !== base && (scope.startsWith(base + "/") || scope.startsWith(base + "\\"))) {
         const rel = scope.slice(base.length + 1).replace(/\\/g, "/");
@@ -1266,10 +1275,22 @@ function buildRemoteFolderTree(ws: PickerWorkspaceCache): SbRemoteFolderNode {
       segs.push("Standalone");
     }
     let cur = root;
-    for (const seg of segs) {
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
       let next = cur.children.get(seg);
       if (!next) {
-        next = { name: seg, children: new Map(), convs: [] };
+        const subScope = proj
+          ? i === 0
+            ? proj.path
+            : `${base}${sep}${segs.slice(1, i + 1).join(sep)}`
+          : null;
+        next = {
+          name: seg,
+          projectId: proj ? proj.id : null,
+          scopePath: subScope,
+          children: new Map(),
+          convs: [],
+        };
         cur.children.set(seg, next);
       }
       cur = next;
@@ -1306,6 +1327,7 @@ function renderRemoteTreeBranch(
         <button type="button" class="ws-tree-toggle" data-sbr-toggle="${escHtml(key)}" aria-label="Toggle ${escHtml(folderName)}">${collapsed ? SVG_CHEV_RIGHT : SVG_CHEV_DOWN}</button>
         <span class="ws-sp-ico">${isStandalone ? SVG_STANDALONE : SVG_FOLDER}</span>
         <span class="ws-sbr-folder-name" data-sbr-toggle="${escHtml(key)}">${escHtml(folderName)}</span>
+        <button type="button" class="mini-btn ws-sbr-add-btn" data-sbr-new="1" data-sbr-host="${escHtml(hostId)}" data-sbr-label="${escHtml(hostLabel)}" data-sbr-proj="${escHtml(child.projectId || "")}" data-sbr-scope="${escHtml(child.scopePath || "")}" data-sbr-fkey="${escHtml(key)}" title="New conversation in ${escHtml(folderName)}">+</button>
       </div>`;
 
     if (!collapsed) {
@@ -1347,6 +1369,7 @@ function renderSidebarRemotePcs(): void {
           <span class="ws-dot ${h.online ? "remote" : "off"}"></span>
           <span class="ws-sbr-pc-name" data-sbr-toggle="${escHtml(pcKey)}" title="${escHtml(h.address)}">${escHtml(h.label)}</span>
           <span class="ws-sbr-pc-meta">${escHtml(meta)}</span>
+          ${h.online ? `<button type="button" class="mini-btn ws-sbr-pc-add" data-sbr-new="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" data-sbr-proj="" data-sbr-scope="" data-sbr-fkey="" title="New standalone conversation on ${escHtml(h.label)}">+</button>` : ""}
         </div>`;
 
     if (h.online && !isCollapsed) {
@@ -1373,6 +1396,19 @@ function renderSidebarRemotePcs(): void {
       if (W.sbRemoteCollapsed.has(key)) W.sbRemoteCollapsed.delete(key);
       else W.sbRemoteCollapsed.add(key);
       renderSidebarRemotePcs();
+    });
+  });
+
+  treeEl.querySelectorAll<HTMLButtonElement>("[data-sbr-new]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const hid = btn.dataset.sbrHost || "";
+      const hlbl = btn.dataset.sbrLabel || hid;
+      const projId = btn.dataset.sbrProj || null;
+      const scopePath = btn.dataset.sbrScope || null;
+      const fKey = btn.dataset.sbrFkey || "";
+      if (!hid) return;
+      void createRemoteConversation(hid, hlbl, projId, scopePath, fKey);
     });
   });
 
@@ -1575,6 +1611,41 @@ function openRemoteMoveModal(
       }
     });
   });
+}
+
+async function createRemoteConversation(
+  hostId: string,
+  hostLabel: string,
+  projectId: string | null,
+  scopePath: string | null,
+  folderKey: string
+): Promise<void> {
+  try {
+    const res = await localJson<{
+      conversation?: HostConversationRef;
+      projects?: Array<{ id: string; name: string; path: string }>;
+      conversations?: HostConversationRef[];
+    }>(`/api/remote/${encodeURIComponent(hostId)}/api/conversations`, {
+      method: "POST",
+      body: { projectId, scopePath },
+    });
+    const prev = W.pickerWorkspaces.get(hostId);
+    W.pickerWorkspaces.set(hostId, {
+      projects: res.projects || prev?.projects || [],
+      conversations: res.conversations || prev?.conversations || [],
+      loading: false,
+      error: null,
+    });
+    W.sbRemoteCollapsed.delete(`pc::${hostId}`);
+    if (folderKey) W.sbRemoteCollapsed.delete(folderKey);
+    if (res.conversation?.id) {
+      openRemoteConvInMainPane(hostId, hostLabel, res.conversation.id);
+    } else {
+      renderSidebarRemotePcs();
+    }
+  } catch (err) {
+    showNotice((err as Error).message, true);
+  }
 }
 
 async function deleteRemoteConversation(hostId: string, convId: string): Promise<void> {
@@ -2457,6 +2528,9 @@ const WORKSPACE_UI_CSS = `
 .ws-sbr-conv:hover { background:var(--bg-hover, #e9effc); color:var(--text-strong); }
 .ws-sbr-conv.active { background:var(--bg-active, #e0e7ff); color:var(--accent-hover, #4338ca); font-weight:600; }
 .ws-sbr-conv-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ws-sbr-add-btn { opacity:0; transition:opacity 0.12s; margin-left:auto; flex-shrink:0; }
+.ws-sbr-folder:hover .ws-sbr-add-btn, .ws-sbr-add-btn:focus-visible { opacity:1; }
+.ws-sbr-pc-add { margin-left:4px; flex-shrink:0; }
 .ws-sbr-ren-in { flex:1; min-width:0; font-size:12px; font-family:var(--sans); color:var(--text-strong); background:var(--bg-elev, #ffffff); border:1px solid var(--accent); border-radius:4px; padding:1px 5px; outline:none; }
 .ws-rmv-opt { width:100%; cursor:pointer; text-align:left; font-family:var(--sans); color:var(--text-strong); }
 .ws-rmv-opt:hover { border-color:var(--accent); background:var(--bg-hover, #e9effc); }
