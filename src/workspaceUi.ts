@@ -1378,13 +1378,233 @@ function renderSidebarRemotePcs(): void {
 
   treeEl.querySelectorAll<HTMLButtonElement>("[data-sbr-conv]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (btn.querySelector("input.ws-sbr-ren-in")) return;
       const hid = btn.dataset.sbrHost || "";
       const hlbl = btn.dataset.sbrLabel || hid;
       const cid = btn.dataset.sbrConv || "";
       if (!hid || !cid) return;
       openRemoteConvInMainPane(hid, hlbl, cid);
     });
+    btn.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const hid = btn.dataset.sbrHost || "";
+      const hlbl = btn.dataset.sbrLabel || hid;
+      const cid = btn.dataset.sbrConv || "";
+      const curTitle = btn.querySelector(".ws-sbr-conv-title")?.textContent || "Untitled";
+      if (!hid || !cid) return;
+      openRemoteConvContextMenu(hid, hlbl, cid, curTitle, btn, ev.clientX, ev.clientY);
+    });
   });
+}
+
+function closeRemoteContextMenu(): void {
+  const menu = elById("tabContextMenu");
+  if (!menu) return;
+  menu.classList.remove("open");
+  menu.innerHTML = "";
+}
+
+function openRemoteConvContextMenu(
+  hostId: string,
+  hostLabel: string,
+  convId: string,
+  currentTitle: string,
+  rowBtn: HTMLButtonElement,
+  clientX: number,
+  clientY: number
+): void {
+  const menu = elById("tabContextMenu");
+  if (!menu) return;
+  menu.innerHTML = `
+    <button type="button" class="ctx-item" data-act="ren">Rename</button>
+    <button type="button" class="ctx-item" data-act="mv">Move to Folder</button>
+    <div class="ctx-sep"></div>
+    <button type="button" class="ctx-item danger" data-act="del">Delete</button>
+  `;
+  menu.querySelector<HTMLButtonElement>("[data-act='ren']")?.addEventListener("click", () => {
+    closeRemoteContextMenu();
+    startInlineRemoteRename(hostId, convId, currentTitle, rowBtn);
+  });
+  menu.querySelector<HTMLButtonElement>("[data-act='mv']")?.addEventListener("click", () => {
+    closeRemoteContextMenu();
+    openRemoteMoveModal(hostId, hostLabel, convId, currentTitle);
+  });
+  menu.querySelector<HTMLButtonElement>("[data-act='del']")?.addEventListener("click", () => {
+    closeRemoteContextMenu();
+    void deleteRemoteConversation(hostId, convId);
+  });
+  const left = Math.min(window.innerWidth - 170, Math.max(8, clientX));
+  const top = Math.min(window.innerHeight - 135, Math.max(8, clientY));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.classList.add("open");
+}
+
+function startInlineRemoteRename(
+  hostId: string,
+  convId: string,
+  currentTitle: string,
+  rowBtn: HTMLButtonElement
+): void {
+  const titleEl = rowBtn.querySelector<HTMLElement>(".ws-sbr-conv-title");
+  if (!titleEl) return;
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.className = "ws-sbr-ren-in";
+  inp.value = currentTitle;
+  titleEl.replaceWith(inp);
+  inp.focus();
+  inp.select();
+
+  let done = false;
+  const commit = async (save: boolean) => {
+    if (done) return;
+    done = true;
+    const next = inp.value.trim();
+    if (save && next && next !== currentTitle) {
+      try {
+        const res = await localJson<{
+          projects?: Array<{ id: string; name: string; path: string }>;
+          conversations?: HostConversationRef[];
+        }>(
+          `/api/remote/${encodeURIComponent(hostId)}/api/conversations/${encodeURIComponent(convId)}/rename`,
+          { method: "POST", body: { title: next } }
+        );
+        const prev = W.pickerWorkspaces.get(hostId);
+        W.pickerWorkspaces.set(hostId, {
+          projects: res.projects || prev?.projects || [],
+          conversations: res.conversations || prev?.conversations || [],
+          loading: false,
+          error: null,
+        });
+      } catch (err) {
+        showNotice((err as Error).message, true);
+      }
+    }
+    renderSidebarRemotePcs();
+  };
+
+  inp.addEventListener("click", (ev) => ev.stopPropagation());
+  inp.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      void commit(true);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      void commit(false);
+    }
+  });
+  inp.addEventListener("blur", () => void commit(true));
+}
+
+function openRemoteMoveModal(
+  hostId: string,
+  hostLabel: string,
+  convId: string,
+  convTitle: string
+): void {
+  const ws = W.pickerWorkspaces.get(hostId);
+  const projects = ws?.projects || [];
+  let modal = elById("wsRemoteMoveModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "wsRemoteMoveModal";
+    modal.className = "modal-backdrop";
+    document.body.appendChild(modal);
+  }
+
+  const optsHtml = [
+    `<button type="button" class="ws-list-card ws-rmv-opt" data-rmv-proj="" data-rmv-path="">
+      <span style="display:inline-flex; align-items:center; gap:7px;">${SVG_STANDALONE} <strong>Standalone</strong></span>
+      <span style="font-size:11px; color:var(--muted);">No workspace</span>
+    </button>`,
+    ...projects.map(
+      (p) => `
+      <button type="button" class="ws-list-card ws-rmv-opt" data-rmv-proj="${escHtml(p.id)}" data-rmv-path="${escHtml(p.path)}">
+        <span style="display:inline-flex; align-items:center; gap:7px;">${SVG_FOLDER} <strong>${escHtml(p.name)}</strong></span>
+        <span style="font-size:11px; color:var(--muted); font-family:var(--mono); overflow:hidden; text-overflow:ellipsis; max-width:220px;">${escHtml(p.path)}</span>
+      </button>`
+    ),
+  ].join("");
+
+  modal.innerHTML = `
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-hdr">
+        <h3>Move Conversation · ${escHtml(hostLabel)}</h3>
+        <button type="button" class="icon-btn" id="btnCloseRemoteMove">×</button>
+      </div>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">
+        Choose destination folder for <strong>${escHtml(convTitle)}</strong>:
+      </div>
+      <div style="display:flex; flex-direction:column; gap:6px; max-height:280px; overflow-y:auto;">
+        ${optsHtml}
+      </div>
+    </div>
+  `;
+  modal.classList.add("open");
+
+  const close = () => modal?.classList.remove("open");
+  modal.querySelector("#btnCloseRemoteMove")?.addEventListener("click", close);
+  modal.onclick = (ev) => {
+    if (ev.target === modal) close();
+  };
+  modal.querySelectorAll<HTMLButtonElement>("[data-rmv-proj]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const projectId = btn.dataset.rmvProj || null;
+      const scopePath = btn.dataset.rmvPath || null;
+      close();
+      try {
+        const res = await localJson<{
+          projects?: Array<{ id: string; name: string; path: string }>;
+          conversations?: HostConversationRef[];
+        }>(
+          `/api/remote/${encodeURIComponent(hostId)}/api/conversations/${encodeURIComponent(convId)}/move`,
+          { method: "POST", body: { projectId, scopePath } }
+        );
+        const prev = W.pickerWorkspaces.get(hostId);
+        W.pickerWorkspaces.set(hostId, {
+          projects: res.projects || prev?.projects || [],
+          conversations: res.conversations || prev?.conversations || [],
+          loading: false,
+          error: null,
+        });
+        renderSidebarRemotePcs();
+      } catch (err) {
+        showNotice((err as Error).message, true);
+      }
+    });
+  });
+}
+
+async function deleteRemoteConversation(hostId: string, convId: string): Promise<void> {
+  try {
+    const res = await localJson<{
+      projects?: Array<{ id: string; name: string; path: string }>;
+      conversations?: HostConversationRef[];
+    }>(
+      `/api/remote/${encodeURIComponent(hostId)}/api/conversations/${encodeURIComponent(convId)}`,
+      { method: "DELETE" }
+    );
+    const prev = W.pickerWorkspaces.get(hostId);
+    W.pickerWorkspaces.set(hostId, {
+      projects: res.projects || prev?.projects || [],
+      conversations: res.conversations || prev?.conversations || [],
+      loading: false,
+      error: null,
+    });
+    if (W.mainRemote && W.mainRemote.hostId === hostId && W.mainRemote.convId === convId) {
+      closeMainRemotePane();
+    }
+    for (const p of [...W.splitPanes]) {
+      if (p.mode === "chat" && p.hostId === hostId && p.convId === convId) {
+        closeSplitPaneById(p.id);
+      }
+    }
+    renderSidebarRemotePcs();
+  } catch (err) {
+    showNotice((err as Error).message, true);
+  }
 }
 
 async function refreshSidebarRemotePcs(silent = true): Promise<void> {
@@ -2237,6 +2457,9 @@ const WORKSPACE_UI_CSS = `
 .ws-sbr-conv:hover { background:var(--bg-hover, #e9effc); color:var(--text-strong); }
 .ws-sbr-conv.active { background:var(--bg-active, #e0e7ff); color:var(--accent-hover, #4338ca); font-weight:600; }
 .ws-sbr-conv-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ws-sbr-ren-in { flex:1; min-width:0; font-size:12px; font-family:var(--sans); color:var(--text-strong); background:var(--bg-elev, #ffffff); border:1px solid var(--accent); border-radius:4px; padding:1px 5px; outline:none; }
+.ws-rmv-opt { width:100%; cursor:pointer; text-align:left; font-family:var(--sans); color:var(--text-strong); }
+.ws-rmv-opt:hover { border-color:var(--accent); background:var(--bg-hover, #e9effc); }
 .ws-sbr-empty { font-size:11px; color:var(--muted); padding:4px 8px; }
 .ws-sbr-empty.err { color:#dc2626; }
 
