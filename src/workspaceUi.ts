@@ -1409,7 +1409,7 @@ function renderSidebarRemotePcs(): void {
 
     html += `
       <div class="ws-sbr-pc">
-        <div class="ws-sbr-pc-hdr ${!h.online ? "offline" : ""}">
+        <div class="ws-sbr-pc-hdr ${!h.online ? "offline" : ""}" data-sbr-pc-id="${escHtml(h.id)}" data-sbr-pc-label="${escHtml(h.label)}">
           <button type="button" class="ws-tree-toggle" data-sbr-toggle="${escHtml(pcKey)}" ${!h.online ? "disabled" : ""}>${isCollapsed ? SVG_CHEV_RIGHT : SVG_CHEV_DOWN}</button>
           <span class="ws-dot ${h.online ? "remote" : "off"}"></span>
           <span class="ws-sbr-pc-name" data-sbr-toggle="${escHtml(pcKey)}" title="${escHtml(h.address)}">${escHtml(h.label)}</span>
@@ -1464,6 +1464,17 @@ function renderSidebarRemotePcs(): void {
   }
 
   treeEl.innerHTML = html;
+
+  treeEl.querySelectorAll<HTMLElement>("[data-sbr-pc-id]").forEach((hdr) => {
+    hdr.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const hid = hdr.dataset.sbrPcId || "";
+      const curLabel = hdr.dataset.sbrPcLabel || hid;
+      if (!hid) return;
+      openRemotePcContextMenu(hid, curLabel, hdr, ev.clientX, ev.clientY);
+    });
+  });
 
   treeEl.querySelectorAll<HTMLElement>("[data-sbr-toggle]").forEach((el) => {
     el.addEventListener("click", (ev) => {
@@ -1722,6 +1733,83 @@ function openRemoteMoveModal(
   });
 }
 
+function openRemotePcContextMenu(
+  hostId: string,
+  currentLabel: string,
+  hdrEl: HTMLElement,
+  clientX: number,
+  clientY: number
+): void {
+  const menu = elById("tabContextMenu");
+  if (!menu) return;
+  menu.innerHTML = `<button type="button" class="ctx-item" data-act="ren-pc">Rename PC</button>`;
+  menu.querySelector<HTMLButtonElement>("[data-act='ren-pc']")?.addEventListener("click", () => {
+    closeRemoteContextMenu();
+    startInlineRemotePcRename(hostId, currentLabel, hdrEl);
+  });
+  const left = Math.min(window.innerWidth - 170, Math.max(8, clientX));
+  const top = Math.min(window.innerHeight - 80, Math.max(8, clientY));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.classList.add("open");
+}
+
+function startInlineRemotePcRename(
+  hostId: string,
+  currentLabel: string,
+  hdrEl: HTMLElement
+): void {
+  const nameEl = hdrEl.querySelector<HTMLElement>(".ws-sbr-pc-name");
+  if (!nameEl) return;
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.className = "ws-sbr-ren-in";
+  inp.value = currentLabel;
+  nameEl.replaceWith(inp);
+  inp.focus();
+  inp.select();
+
+  let done = false;
+  const commit = async (save: boolean) => {
+    if (done) return;
+    done = true;
+    const next = inp.value.trim();
+    if (save && next && next !== currentLabel) {
+      try {
+        await localJson(`/api/hosts/${encodeURIComponent(hostId)}/rename`, {
+          method: "POST",
+          body: { label: next },
+        });
+        for (const h of W.remoteHosts) {
+          if (h.id === hostId) h.label = next;
+        }
+        if (W.mainRemote && W.mainRemote.hostId === hostId) {
+          W.mainRemote.hostLabel = next;
+        }
+        for (const p of W.splitPanes) {
+          if (p.hostId === hostId) p.hostLabel = next;
+          if (p.mode === "picker") renderSplitPickerHostTabsForPane(p);
+        }
+      } catch (err) {
+        showNotice((err as Error).message, true);
+      }
+    }
+    renderSidebarRemotePcs();
+  };
+
+  inp.addEventListener("click", (ev) => ev.stopPropagation());
+  inp.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      void commit(true);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      void commit(false);
+    }
+  });
+  inp.addEventListener("blur", () => void commit(true));
+}
+
 function openRemoteAddProjectModal(hostId: string, hostLabel: string): void {
   let modal = elById("wsRemoteAddProjModal");
   if (!modal) {
@@ -1730,25 +1818,45 @@ function openRemoteAddProjectModal(hostId: string, hostLabel: string): void {
     modal.className = "modal-backdrop";
     document.body.appendChild(modal);
   }
+
+  let currentPath = "";
+  let parentPath: string | null = null;
+  let homePath = "";
+  let selectedPath = "";
+  let showHidden = false;
+
   modal.innerHTML = `
-    <div class="modal" style="max-width:460px;">
+    <div class="modal" style="width:540px; max-width:94vw;">
       <div class="modal-hdr">
-        <h3>Add Project · ${escHtml(hostLabel)}</h3>
+        <h3>Browse Folders · ${escHtml(hostLabel)}</h3>
         <button type="button" class="icon-btn" id="btnCloseRemoteProj">×</button>
       </div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">
-        Enter an absolute folder path on <strong>${escHtml(hostLabel)}</strong>:
+      <div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+        <button type="button" class="ws-mini-btn" id="btnRpHome" title="Home folder">Home</button>
+        <button type="button" class="ws-mini-btn" id="btnRpUp" title="Parent folder">↑ Up</button>
+        <input type="text" id="wsRemoteProjPathIn" class="sel" style="flex:1; padding:6px 9px; font-family:var(--mono); font-size:12px;" placeholder="/home/user/project" />
+        <button type="button" class="ws-mini-btn" id="btnRpGo">Go</button>
       </div>
-      <input type="text" id="wsRemoteProjPathIn" class="sel" style="width:100%; padding:8px 10px; font-family:var(--mono); margin-bottom:12px;" placeholder="/home/user/project" />
-      <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
-        <button type="button" class="cli-btn" id="btnCancelRemoteProj" style="min-width:86px;">Cancel</button>
-        <button type="button" class="cli-btn primary" id="btnConfirmRemoteProj" style="min-width:86px;">Add</button>
+      <div class="ws-rfb-list" id="wsRfbList">
+        <div class="ws-rfb-empty">Loading folders...</div>
+      </div>
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-top:10px; gap:8px;">
+        <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--muted); cursor:pointer;">
+          <input type="checkbox" id="chkRpHidden" /> Show hidden
+        </label>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="cli-btn" id="btnCancelRemoteProj" style="min-width:86px;">Cancel</button>
+          <button type="button" class="cli-btn primary" id="btnConfirmRemoteProj" style="min-width:86px;">Add</button>
+        </div>
       </div>
     </div>
   `;
   modal.classList.add("open");
+
   const inp = modal.querySelector<HTMLInputElement>("#wsRemoteProjPathIn");
-  setTimeout(() => inp?.focus(), 40);
+  const listEl = modal.querySelector<HTMLElement>("#wsRfbList");
+  const upBtn = modal.querySelector<HTMLButtonElement>("#btnRpUp");
+  const hiddenChk = modal.querySelector<HTMLInputElement>("#chkRpHidden");
 
   const close = () => modal?.classList.remove("open");
   modal.querySelector("#btnCloseRemoteProj")?.addEventListener("click", close);
@@ -1756,48 +1864,137 @@ function openRemoteAddProjectModal(hostId: string, hostLabel: string): void {
   modal.onclick = (ev) => {
     if (ev.target === modal) close();
   };
+
+  const loadDir = async (dirPath: string) => {
+    if (!listEl) return;
+    listEl.innerHTML = `<div class="ws-rfb-empty">Loading...</div>`;
+    try {
+      const qs = new URLSearchParams();
+      if (dirPath) qs.set("path", dirPath);
+      if (showHidden) qs.set("showHidden", "1");
+      const base =
+        hostId === "local" || IS_EMBED_MODE
+          ? "/api/fs/browse"
+          : `/api/remote/${encodeURIComponent(hostId)}/api/fs/browse`;
+      const data = await localJson<{
+        currentPath: string;
+        parentPath: string | null;
+        homePath: string;
+        entries: Array<{ name: string; path: string; isDir: boolean }>;
+      }>(`${base}?${qs.toString()}`);
+
+      currentPath = data.currentPath;
+      parentPath = data.parentPath;
+      homePath = data.homePath || homePath;
+      selectedPath = "";
+      if (inp) inp.value = currentPath;
+      if (upBtn) upBtn.disabled = !parentPath;
+
+      if (!data.entries || data.entries.length === 0) {
+        listEl.innerHTML = `<div class="ws-rfb-empty">No subfolders here — click Add to add this folder</div>`;
+        return;
+      }
+
+      listEl.innerHTML = data.entries
+        .map(
+          (e) => `
+          <div class="ws-rfb-row" data-rfb-path="${escHtml(e.path)}">
+            <span class="ws-sp-ico">${SVG_FOLDER}</span>
+            <span class="ws-rfb-name">${escHtml(e.name)}</span>
+            <button type="button" class="ws-tree-toggle ws-rfb-enter" data-rfb-enter="${escHtml(e.path)}" title="Open folder">${SVG_CHEV_RIGHT}</button>
+          </div>`
+        )
+        .join("");
+
+      listEl.querySelectorAll<HTMLElement>(".ws-rfb-row").forEach((row) => {
+        const p = row.dataset.rfbPath || "";
+        row.addEventListener("click", () => {
+          listEl.querySelectorAll(".ws-rfb-row.selected").forEach((r) => r.classList.remove("selected"));
+          row.classList.add("selected");
+          selectedPath = p;
+          if (inp) inp.value = p;
+        });
+        row.addEventListener("dblclick", () => {
+          if (p) void loadDir(p);
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("[data-rfb-enter]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const p = btn.dataset.rfbEnter || "";
+          if (p) void loadDir(p);
+        });
+      });
+    } catch (err) {
+      listEl.innerHTML = `<div class="ws-rfb-empty err">${escHtml((err as Error).message)}<br/><span style="color:var(--muted);">You can still enter a folder path above and click Add.</span></div>`;
+    }
+  };
+
+  modal.querySelector("#btnRpHome")?.addEventListener("click", () => void loadDir(homePath || ""));
+  upBtn?.addEventListener("click", () => {
+    if (parentPath) void loadDir(parentPath);
+  });
+  modal.querySelector("#btnRpGo")?.addEventListener("click", () => {
+    void loadDir((inp?.value || "").trim());
+  });
+  hiddenChk?.addEventListener("change", () => {
+    showHidden = Boolean(hiddenChk.checked);
+    void loadDir(currentPath);
+  });
+
   const submit = async () => {
-    const dirPath = (inp?.value || "").trim();
+    const dirPath = (selectedPath || inp?.value || currentPath || "").trim();
     if (!dirPath) return;
     close();
     try {
+      const url =
+        hostId === "local" || IS_EMBED_MODE
+          ? "/api/projects"
+          : `/api/remote/${encodeURIComponent(hostId)}/api/projects`;
       const res = await localJson<{
         project?: { id: string; name: string; path: string };
         projects?: Array<{ id: string; name: string; path: string }>;
         conversations?: HostConversationRef[];
-      }>(`/api/remote/${encodeURIComponent(hostId)}/api/projects`, {
+      }>(url, {
         method: "POST",
         body: { path: dirPath },
       });
-      const prev = W.pickerWorkspaces.get(hostId);
-      W.pickerWorkspaces.set(hostId, {
-        projects: res.projects || prev?.projects || [],
-        conversations: res.conversations || prev?.conversations || [],
-        loading: false,
-        error: null,
-      });
-      W.sbRemoteCollapsed.delete(`pc::${hostId}`);
-      if (res.project?.id && res.project?.path) {
-        openRemoteHomeInMainPane(hostId, hostLabel, {
-          projectId: res.project.id,
-          scopePath: res.project.path,
+      if (!IS_EMBED_MODE && hostId !== "local") {
+        const prev = W.pickerWorkspaces.get(hostId);
+        W.pickerWorkspaces.set(hostId, {
+          projects: res.projects || prev?.projects || [],
+          conversations: res.conversations || prev?.conversations || [],
+          loading: false,
+          error: null,
         });
-      } else {
-        renderSidebarRemotePcs();
+        W.sbRemoteCollapsed.delete(`pc::${hostId}`);
+        if (res.project?.id && res.project?.path) {
+          openRemoteHomeInMainPane(hostId, hostLabel, {
+            projectId: res.project.id,
+            scopePath: res.project.path,
+          });
+        } else {
+          renderSidebarRemotePcs();
+        }
+      } else if (W.host?.loadWorkspace) {
+        await W.host.loadWorkspace();
       }
     } catch (err) {
       showNotice((err as Error).message, true);
     }
   };
+
   modal.querySelector("#btnConfirmRemoteProj")?.addEventListener("click", () => void submit());
   inp?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
       ev.preventDefault();
-      void submit();
+      void loadDir(inp.value.trim());
     } else if (ev.key === "Escape") {
       close();
     }
   });
+
+  void loadDir("");
 }
 
 async function createRemoteConversation(
@@ -2725,6 +2922,13 @@ const WORKSPACE_UI_CSS = `
 .ws-sbr-ren-in { flex:1; min-width:0; font-size:12px; font-family:var(--sans); color:var(--text-strong); background:var(--bg-elev, #ffffff); border:1px solid var(--accent); border-radius:4px; padding:1px 5px; outline:none; }
 .ws-rmv-opt { width:100%; cursor:pointer; text-align:left; font-family:var(--sans); color:var(--text-strong); }
 .ws-rmv-opt:hover { border-color:var(--accent); background:var(--bg-hover, #e9effc); }
+.ws-rfb-list { border:1px solid var(--border); border-radius:10px; background:var(--bg); height:270px; overflow-y:auto; padding:5px; display:flex; flex-direction:column; gap:2px; }
+.ws-rfb-row { display:flex; align-items:center; gap:7px; padding:6px 8px; border-radius:7px; cursor:pointer; font-size:12.5px; color:var(--text-strong); user-select:none; }
+.ws-rfb-row:hover { background:var(--bg-hover, #e9effc); }
+.ws-rfb-row.selected { background:rgba(99,102,241,0.14); color:var(--accent-hover, #4338ca); font-weight:600; }
+.ws-rfb-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ws-rfb-empty { padding:24px 12px; text-align:center; font-size:12px; color:var(--muted); }
+.ws-rfb-empty.err { color:#dc2626; }
 .ws-sbr-empty { font-size:11px; color:var(--muted); padding:4px 8px; }
 .ws-sbr-empty.err { color:#dc2626; }
 
@@ -2881,5 +3085,6 @@ export function attachWorkspaceHost(host: PidevHostApi): void {
   shouldHandleBridgeComposer,
   sendBridgeFromComposer,
   openQuotaPopover: () => void toggleQuotaPopover(),
+  openRemoteFolderBrowser: () => openRemoteAddProjectModal(W.activeHostId, W.activeHostLabel),
   isRemoteActive: () => W.activeHostId !== "local",
 };

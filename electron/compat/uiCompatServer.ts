@@ -2110,6 +2110,48 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       return;
     }
 
+    if (req.method === "GET" && pathname === "/api/fs/browse") {
+      try {
+        const homePath = os.homedir();
+        const rawPath = (url.searchParams.get("path") || "").trim();
+        const showHidden = url.searchParams.get("showHidden") === "1";
+        const targetDir = path.resolve(rawPath || homePath);
+        if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+          sendJson(res, 400, { error: `Directory not found: ${targetDir}` });
+          return;
+        }
+        const dirents = fs.readdirSync(targetDir, { withFileTypes: true });
+        const entries: Array<{ name: string; path: string; isDir: boolean }> = [];
+        for (const d of dirents) {
+          if (!showHidden && d.name.startsWith(".")) continue;
+          let isDir = d.isDirectory();
+          const full = path.join(targetDir, d.name);
+          if (!isDir && d.isSymbolicLink()) {
+            try {
+              isDir = fs.statSync(full).isDirectory();
+            } catch {
+              isDir = false;
+            }
+          }
+          if (!isDir) continue;
+          entries.push({ name: d.name, path: full, isDir: true });
+        }
+        entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+        const parentCand = path.dirname(targetDir);
+        const parentPath = parentCand && parentCand !== targetDir ? parentCand : null;
+        sendJson(res, 200, {
+          ok: true,
+          currentPath: targetDir,
+          parentPath,
+          homePath,
+          entries,
+        });
+      } catch (err) {
+        sendJson(res, 400, { error: (err as Error).message });
+      }
+      return;
+    }
+
     if (req.method === "POST" && pathname === "/api/projects") {
       try {
         const body = await readJsonBody(req);

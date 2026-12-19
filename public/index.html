@@ -4539,6 +4539,10 @@
     async function addProjectFlow() {
       let picked = null;
       const isRemote = Boolean(window.pidevWorkspace?.isRemoteActive?.());
+      if (isRemote && window.pidevWorkspace?.openRemoteFolderBrowser) {
+        window.pidevWorkspace.openRemoteFolderBrowser();
+        return;
+      }
       if (!isRemote && window.pidevDesktop?.pickFolder) {
         picked = await window.pidevDesktop.pickFolder();
       } else {

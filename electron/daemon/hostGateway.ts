@@ -28,6 +28,7 @@ export interface DaemonHealthInfo {
 export interface PairedRemoteHostRecord {
   id: string;
   label: string;
+  customLabel?: boolean;
   /** Base HTTP(S) URL for LAN/Tailscale (e.g. `http://100.64.1.10:3742`) or `ssh://user@host:22` */
   address: string;
   transport: RemoteTransportKind;
@@ -202,17 +203,20 @@ export class HostGatewayManager {
           ? records[existingIdx].encryptedToken
           : "";
 
+    const existing = existingIdx >= 0 ? records[existingIdx] : null;
+    const preserveCustom = Boolean(existing?.customLabel);
     const next: PairedRemoteHostRecord = {
       id,
-      label,
+      label: preserveCustom ? existing!.label : label,
+      customLabel: preserveCustom || undefined,
       address: normalizedAddr,
       transport,
       remotePort: isSsh ? Number(input.remotePort) || 3742 : undefined,
       encryptedToken,
       enabled: input.enabled !== false,
-      addedAt: existingIdx >= 0 ? records[existingIdx].addedAt : Date.now(),
-      lastSeenAt: existingIdx >= 0 ? records[existingIdx].lastSeenAt : undefined,
-      lastMachineId: existingIdx >= 0 ? records[existingIdx].lastMachineId : undefined,
+      addedAt: existing ? existing.addedAt : Date.now(),
+      lastSeenAt: existing ? existing.lastSeenAt : undefined,
+      lastMachineId: existing ? existing.lastMachineId : undefined,
     };
 
     if (existingIdx >= 0) {
@@ -234,6 +238,33 @@ export class HostGatewayManager {
       addedAt: next.addedAt,
       lastSeenAt: next.lastSeenAt,
       lastMachineId: next.lastMachineId,
+    };
+  }
+
+  renameHost(hostId: string, newLabel: string): RemoteHostStatusView {
+    const trimmed = String(newLabel || "").trim();
+    if (!trimmed) throw new Error("PC 이름을 입력하세요.");
+    const records = this.loadRecords();
+    const idx = records.findIndex((r) => r.id === hostId);
+    if (idx < 0) throw new Error(`등록된 원격 호스트를 찾을 수 없습니다: ${hostId}`);
+    records[idx] = {
+      ...records[idx],
+      label: trimmed,
+      customLabel: true,
+    };
+    this.saveRecords(records);
+    const h = records[idx];
+    return {
+      id: h.id,
+      label: h.label,
+      address: h.address,
+      transport: h.transport,
+      remotePort: h.remotePort,
+      enabled: h.enabled !== false,
+      hasToken: Boolean(h.encryptedToken),
+      addedAt: h.addedAt,
+      lastSeenAt: h.lastSeenAt,
+      lastMachineId: h.lastMachineId,
     };
   }
 

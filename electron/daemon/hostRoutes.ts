@@ -134,6 +134,20 @@ export function createHostRouter(ctx: HostRoutesContext) {
         return true;
       }
 
+      const renameMatch =
+        req.method === "POST" && pathname.match(/^\/api\/hosts\/([^/]+)\/rename$/);
+      if (renameMatch) {
+        const hostId = decodeURIComponent(renameMatch[1]);
+        const body = await ctx.readJsonBody(req);
+        const updated = ctx.hostGateway.renameHost(hostId, String(body.label || ""));
+        ctx.sendJson(res, 200, {
+          ok: true,
+          host: updated,
+          hosts: ctx.hostGateway.listHosts(),
+        });
+        return true;
+      }
+
       const delMatch =
         req.method === "DELETE" && pathname.match(/^\/api\/hosts\/([^/]+)$/);
       if (delMatch) {
