@@ -332,6 +332,8 @@ export interface StartCompatServerOptions {
   port?: number;
   bindHost?: string;
   authToken?: string | null;
+  /** When true, requests from this machine's loopback interface skip the bearer-token check (desktop window). */
+  loopbackBypassAuth?: boolean;
   checkpointsDir?: string;
   fallbackCheckpointsDirs?: string[];
   mockAgyTurnHandler?: MockAgyTurnHandler;
@@ -1989,7 +1991,14 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     const pathname = url.pathname;
 
     // Daemon Bearer-Token Authentication Guard (when bound for remote LAN/Tailscale/SSH control)
-    if (requiredAuthToken && pathname.startsWith("/api/")) {
+    const remoteAddr = String(req.socket.remoteAddress || "");
+    const isLoopbackPeer =
+      remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
+    if (
+      requiredAuthToken &&
+      pathname.startsWith("/api/") &&
+      !(opts.loopbackBypassAuth && isLoopbackPeer)
+    ) {
       const authHdr = String(req.headers.authorization || "");
       const bearer = authHdr.toLowerCase().startsWith("bearer ")
         ? authHdr.slice(7).trim()
@@ -3245,7 +3254,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       const actualPort = typeof addr === "object" && addr ? addr.port : opts.port ?? 3742;
       boundPort = actualPort;
       const endpoint = detectBestNetworkEndpoint(actualPort);
-      if (endpoint && bindHost !== "127.0.0.1") {
+      if (endpoint && bindHost !== "127.0.0.1" && requiredAuthToken) {
         syncEngine.setLocalDaemonEndpoint({
           address: endpoint.address,
           transport: endpoint.transport,

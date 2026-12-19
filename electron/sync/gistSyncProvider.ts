@@ -223,7 +223,11 @@ export class GistSyncProvider implements SyncProvider {
     for (const [key, meta] of Object.entries(data.files || {})) {
       if (!meta) continue;
       const filename = meta.filename || key;
-      if (!filename.startsWith("usage__") && !filename.startsWith("blueprint__")) {
+      if (
+        !filename.startsWith("usage__") &&
+        !filename.startsWith("blueprint__") &&
+        !filename.startsWith("pc__")
+      ) {
         continue;
       }
       if (meta.truncated && meta.raw_url) {

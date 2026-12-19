@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, app, clipboard, dialog, ipcMain, safeStorage, screen, shell } from "electron";
 import { startCompatUiServer } from "./compat/uiCompatServer.ts";
+import { getOrCreateDaemonPairingToken } from "./daemon/pidevdServer.ts";
 import { configureSecretCipher } from "./daemon/secretStore.ts";
 import { enrichProcessPath, getPaths } from "./shared/paths.ts";
 
@@ -39,8 +40,13 @@ app.whenReady().then(async () => {
     decrypt: (encrypted: Buffer) => safeStorage.decryptString(encrypted),
   });
 
+  // Listen on LAN/Tailscale too so other PCs signed in with the same GitHub account can attach.
+  // Remote requests must present the pairing token; this machine's own window is exempt.
   const started = await startCompatUiServer({
     port: 0,
+    bindHost: "0.0.0.0",
+    authToken: getOrCreateDaemonPairingToken(),
+    loopbackBypassAuth: true,
     checkpointsDir: path.join(getPaths().pidevDataDir, "checkpoints"),
     fallbackCheckpointsDirs: [path.join(app.getPath("userData"), "checkpoints")],
   });

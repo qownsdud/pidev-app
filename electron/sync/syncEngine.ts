@@ -137,6 +137,7 @@ export class AsyncSyncEngine {
     pairingToken?: string;
     owner?: string;
   } | null = null;
+  private pcPublished = false;
   private onPeersDiscovered: ((peers: PeerMachineRegistryDocument[]) => void) | null = null;
 
   setLocalDaemonEndpoint(info: {
@@ -592,7 +593,8 @@ export class AsyncSyncEngine {
 
       try {
         // 1. Write-Own: push ONLY `usage__<this.machineId>.json` and `blueprint__<repo>__<this.machineId>.json`
-        if (this.localState.dirty) {
+        const needPcPublish = Boolean(this.localEndpoint?.address) && !this.pcPublished;
+        if (this.localState.dirty || needPcPublish) {
           const outgoing: Record<string, string> = {};
           const ownUsageName = `usage__${this.config.machineId}.json`;
           outgoing[ownUsageName] = JSON.stringify(this.localState.usage, null, 2) + "\n";
@@ -620,6 +622,7 @@ export class AsyncSyncEngine {
           }
 
           await provider.pushFiles(outgoing, opts.signal);
+          if (outgoing[`pc__${this.config.machineId}.json`]) this.pcPublished = true;
           this.localState.dirty = false;
           this.localState.dirtyUsage = false;
           this.localState.dirtyBlueprints = {};
