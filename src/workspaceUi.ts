@@ -197,6 +197,7 @@ const W = {
   // Multi-pane right-split manager (+ button bisects the clicked pane)
   splitPanes: [] as SplitPaneInstance[],
   splitPaneSeq: 0,
+  mainRemote: null as { hostId: string; hostLabel: string; convId: string } | null,
   pickerWorkspaces: new Map<string, PickerWorkspaceCache>(),
   pickerSyncTimer: null as number | null,
 
@@ -548,19 +549,49 @@ function triggerRefreshSpin(btn: HTMLElement | null): void {
   target.classList.add("ws-spin-once");
 }
 
+function openRemoteConvInMainPane(hostId: string, hostLabel: string, convId: string): void {
+  const mainEl = document.querySelector<HTMLElement>(".main");
+  if (!mainEl) return;
+  if (getComputedStyle(mainEl).position === "static") {
+    mainEl.style.position = "relative";
+  }
+
+  W.mainRemote = { hostId, hostLabel, convId };
+  let wrap = elById("wsMainRemoteWrap");
+  if (!wrap) {
+    wrap = document.createElement("div");
+    wrap.id = "wsMainRemoteWrap";
+    wrap.className = "ws-main-remote-wrap";
+    mainEl.appendChild(wrap);
+  }
+  const params = new URLSearchParams({
+    embed: "1",
+    paneId: "__main_remote__",
+    host: hostId,
+    hostLabel,
+    conv: convId,
+  });
+  wrap.innerHTML = `<iframe class="ws-split-iframe" src="/?${params.toString()}" title="Remote Chat"></iframe>`;
+  wrap.classList.remove("hidden");
+  renderSidebarRemotePcs();
+}
+
+function closeMainRemotePane(): void {
+  if (!W.mainRemote) return;
+  W.mainRemote = null;
+  const wrap = elById("wsMainRemoteWrap");
+  if (wrap) {
+    wrap.innerHTML = "";
+    wrap.classList.add("hidden");
+  }
+  renderSidebarRemotePcs();
+}
+
 function injectHeaderAndSplitChatPane(): void {
-  // 1. Sidebar top Host pill (Local / Remote) — main window only
+  // Clicking any local item in the top sidebar immediately closes the main-pane remote view
   if (!IS_EMBED_MODE) {
-    const sbTop = document.querySelector(".sb-top");
-    if (sbTop && !elById("wsHostPill")) {
-      const hostBtn = document.createElement("button");
-      hostBtn.type = "button";
-      hostBtn.id = "wsHostPill";
-      hostBtn.className = "ws-host-pill";
-      hostBtn.title = "Switch or pair local / remote pidevd hosts";
-      sbTop.insertBefore(hostBtn, elById("btnHideSidebar"));
-      hostBtn.addEventListener("click", () => void openHostManagerModal());
-      renderHostSwitcherPill();
+    for (const id of ["projectTree", "standaloneList", "btnNewStandalone", "btnAddProject"]) {
+      elById(id)?.addEventListener("click", () => closeMainRemotePane(), true);
     }
   }
 
@@ -660,9 +691,14 @@ function injectHeaderAndSplitChatPane(): void {
     const msg = ev.data as { type?: string; paneId?: string; afterPaneId?: string } | null;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "pidev:split-add") {
-      void addSplitPaneRightOf(msg.afterPaneId || null);
+      const after = msg.afterPaneId === "__main_remote__" ? null : msg.afterPaneId || null;
+      void addSplitPaneRightOf(after);
     } else if (msg.type === "pidev:split-close" && msg.paneId) {
-      closeSplitPaneById(msg.paneId);
+      if (msg.paneId === "__main_remote__") {
+        void closeMainChatOrPromoteNextPane();
+      } else {
+        closeSplitPaneById(msg.paneId);
+      }
     }
   });
 }
@@ -824,16 +860,24 @@ async function closeMainChatOrPromoteNextPane(): Promise<void> {
     closeSplitPaneById(first.id);
 
     if (targetConvId) {
-      if (W.activeHostId !== targetHostId) {
-        await switchActiveHost(targetHostId, targetHostLabel);
-      }
-      if (W.host?.openConversation) {
-        await W.host.openConversation(targetConvId);
+      if (targetHostId !== "local") {
+        openRemoteConvInMainPane(targetHostId, targetHostLabel, targetConvId);
+      } else {
+        closeMainRemotePane();
+        if (W.host?.openConversation) {
+          await W.host.openConversation(targetConvId);
+        }
       }
     } else {
+      closeMainRemotePane();
       W.host?.closeActiveConversation?.();
     }
     updateRefWorkspacesButton();
+    return;
+  }
+
+  if (W.mainRemote) {
+    closeMainRemotePane();
     return;
   }
 
@@ -1286,17 +1330,18 @@ function renderRemoteTreeBranch(
     const collapsed = W.sbRemoteCollapsed.has(key);
     const pad = 10 + depth * 12;
 
+    const isStandalone = depth === 0 && folderName === "Standalone";
     html += `
       <div class="ws-sbr-folder" style="padding-left:${pad}px;">
-        <button type="button" class="ws-tree-toggle" data-sbr-toggle="${escHtml(key)}" aria-label="Toggle ${escHtml(folderName)}">${collapsed ? "▸" : "▾"}</button>
-        <span class="ws-sp-ico">${SVG_FOLDER}</span>
+        <button type="button" class="ws-tree-toggle" data-sbr-toggle="${escHtml(key)}" aria-label="Toggle ${escHtml(folderName)}">${collapsed ? SVG_CHEV_RIGHT : SVG_CHEV_DOWN}</button>
+        <span class="ws-sp-ico">${isStandalone ? SVG_STANDALONE : SVG_FOLDER}</span>
         <span class="ws-sbr-folder-name" data-sbr-toggle="${escHtml(key)}">${escHtml(folderName)}</span>
       </div>`;
 
     if (!collapsed) {
       for (const c of child.convs) {
-        const isActive = W.activeHostId === hostId && activeConvId === c.id;
-        const cPad = 26 + depth * 12;
+        const isActive = W.mainRemote?.hostId === hostId && W.mainRemote?.convId === c.id;
+        const cPad = 28 + depth * 12;
         html += `
           <button type="button" class="ws-sbr-conv ${isActive ? "active" : ""}" data-sbr-host="${escHtml(hostId)}" data-sbr-label="${escHtml(hostLabel)}" data-sbr-conv="${escHtml(c.id)}" style="padding-left:${cPad}px;">
             <span class="ws-sp-ico">${SVG_CHAT}</span>
@@ -1328,7 +1373,7 @@ function renderSidebarRemotePcs(): void {
     html += `
       <div class="ws-sbr-pc">
         <div class="ws-sbr-pc-hdr ${!h.online ? "offline" : ""}">
-          <button type="button" class="ws-tree-toggle" data-sbr-toggle="${escHtml(pcKey)}" ${!h.online ? "disabled" : ""}>${isCollapsed ? "▸" : "▾"}</button>
+          <button type="button" class="ws-tree-toggle" data-sbr-toggle="${escHtml(pcKey)}" ${!h.online ? "disabled" : ""}>${isCollapsed ? SVG_CHEV_RIGHT : SVG_CHEV_DOWN}</button>
           <span class="ws-dot ${h.online ? "remote" : "off"}"></span>
           <span class="ws-sbr-pc-name" data-sbr-toggle="${escHtml(pcKey)}" title="${escHtml(h.address)}">${escHtml(h.label)}</span>
           <span class="ws-sbr-pc-meta">${escHtml(meta)}</span>
@@ -1362,18 +1407,12 @@ function renderSidebarRemotePcs(): void {
   });
 
   treeEl.querySelectorAll<HTMLButtonElement>("[data-sbr-conv]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", () => {
       const hid = btn.dataset.sbrHost || "";
       const hlbl = btn.dataset.sbrLabel || hid;
       const cid = btn.dataset.sbrConv || "";
       if (!hid || !cid) return;
-      if (W.activeHostId !== hid) {
-        await switchActiveHost(hid, hlbl);
-      }
-      if (W.host?.openConversation) {
-        await W.host.openConversation(cid);
-      }
-      renderSidebarRemotePcs();
+      openRemoteConvInMainPane(hid, hlbl, cid);
     });
   });
 }
@@ -2291,6 +2330,8 @@ const WORKSPACE_UI_CSS = `
 .ws-sp-frame-wrap { flex:1; min-height:0; display:flex; }
 .ws-sp-frame-wrap.hidden { display:none !important; }
 .ws-split-iframe { width:100%; height:100%; border:none; display:block; background:var(--bg); }
+.ws-main-remote-wrap { position:absolute; inset:0; z-index:20; background:var(--bg); display:flex; }
+.ws-main-remote-wrap.hidden { display:none !important; }
 .ws-embed-host-tag { display:inline-flex; align-items:center; padding:2px 7px; border-radius:999px; background:rgba(99,102,241,0.14); color:#4f46e5; font-size:10.5px; font-weight:700; margin-right:6px; flex-shrink:0; }
 
 .ws-sp-hdr { display:flex; align-items:center; gap:8px; height:42px; padding:0 12px; border-bottom:1px solid var(--border); background:var(--bg-elev, #ffffff); flex-shrink:0; }
