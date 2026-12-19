@@ -335,36 +335,6 @@ function connectRemoteHostEventStream(hostId: string): void {
   W.remoteEs = remoteEs;
 }
 
-export async function switchActiveHost(hostId: string, label = "Local"): Promise<void> {
-  W.activeHostId = hostId || "local";
-  W.activeHostLabel = W.activeHostId === "local" ? "Local" : label;
-  connectRemoteHostEventStream(W.activeHostId);
-  renderHostSwitcherPill();
-  if (W.host?.loadWorkspace) {
-    await W.host.loadWorkspace();
-  }
-  updateRefWorkspacesButton();
-  if (W.splitPanes.some((p) => p.mode === "picker")) {
-    void refreshAllOpenPickers(true);
-  }
-  renderSidebarRemotePcs();
-  showNotice(
-    W.activeHostId === "local"
-      ? "로컬 pidevd 런타임으로 전환되었습니다."
-      : `원격 호스트 [${W.activeHostLabel}] pidevd에 연결되었습니다.`
-  );
-}
-
-function renderHostSwitcherPill(): void {
-  const pill = elById("wsHostPill");
-  if (!pill) return;
-  const isRemote = W.activeHostId !== "local";
-  pill.className = `ws-host-pill${isRemote ? " remote" : ""}`;
-  pill.innerHTML = `<span class="ws-dot ${isRemote ? "remote" : "ok"}"></span><span>${escHtml(
-    isRemote ? `Remote: ${W.activeHostLabel}` : "Local"
-  )}</span>`;
-}
-
 // ---------------------------------------------------------------------------
 // 2. Reference Workspaces (`📎 참고 워크스페이스`)
 // ---------------------------------------------------------------------------
@@ -1987,119 +1957,8 @@ function attachMentionPicker(): void {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Remote Host Pairing Modal & Bottom-Left Quota/Sync Popover
+// 5. Bottom-Left Quota/Sync Popover
 // ---------------------------------------------------------------------------
-
-async function openHostManagerModal(): Promise<void> {
-  let modal = elById("wsHostModal");
-  if (!modal) {
-    modal = document.createElement("div");
-    modal.id = "wsHostModal";
-    modal.className = "modal-backdrop";
-    document.body.appendChild(modal);
-  }
-
-  let localMachineId = "local";
-  try {
-    const r = await localJson<{ localMachineId: string; hosts: RemoteHostItem[] }>(
-      "/api/hosts?probe=1&timeoutMs=1500"
-    );
-    localMachineId = r.localMachineId || "local";
-    W.remoteHosts = r.hosts || [];
-  } catch {
-    // keep cached hosts
-  }
-
-  const rows = [
-    `<div class="ws-list-card">
-      <div>
-        <strong>● Local pidevd</strong> <span class="ws-tag">${escHtml(localMachineId)}</span>
-        <div style="font-size:11px; color:var(--muted);">현재 PC 로컬 실행 엔진</div>
-      </div>
-      <button type="button" class="ws-mini-btn ${W.activeHostId === "local" ? "primary" : ""}" data-host-switch="local" data-host-lbl="Local">
-        ${W.activeHostId === "local" ? "연결됨" : "로컬 전환"}
-      </button>
-    </div>`,
-    ...W.remoteHosts.map(
-      (h) => `
-      <div class="ws-list-card">
-        <div>
-          <strong>${h.online ? "●" : "○"} ${escHtml(h.label)}</strong>
-          <span class="ws-tag">${escHtml(h.transport.toUpperCase())}</span>
-          ${h.online ? `<span class="ws-tag ok">${h.latencyMs ?? 0}ms 온라인</span>` : `<span class="ws-tag warn">오프라인</span>`}
-          <div style="font-size:11px; color:var(--muted); font-family:var(--mono);">${escHtml(h.address)} ${h.error ? `· ${escHtml(h.error)}` : ""}</div>
-        </div>
-        <div style="display:flex; gap:5px;">
-          ${
-            h.online
-              ? `<button type="button" class="ws-mini-btn ${W.activeHostId === h.id ? "primary" : ""}" data-host-switch="${escHtml(h.id)}" data-host-lbl="${escHtml(h.label)}">${W.activeHostId === h.id ? "연결됨" : "원격 조종"}</button>`
-              : ""
-          }
-          <button type="button" class="ws-mini-btn danger" data-host-del="${escHtml(h.id)}">해제</button>
-        </div>
-      </div>`
-    ),
-  ].join("");
-
-  modal.innerHTML = `
-    <div class="modal" style="max-width:620px;">
-      <div class="modal-hdr">
-        <h3>원격 pidevd 호스트 페어링 (LAN · Tailscale · SSH)</h3>
-        <button type="button" class="icon-btn" id="btnCloseHostModal">×</button>
-      </div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">
-        원격 PC에서 <code>pidevd</code>(또는 <code>pidev-app serve</code>)를 실행하고 표시된 주소와 페어링 토큰을 입력하세요.
-      </div>
-      <div style="display:grid; grid-template-columns:1fr 1.4fr 1.2fr auto; gap:6px; margin-bottom:12px;">
-        <input type="text" id="wsHostLabelIn" class="sel" style="padding:6px 8px;" placeholder="별칭 (예: 집 데스크톱)" />
-        <input type="text" id="wsHostAddrIn" class="sel" style="padding:6px 8px;" placeholder="http://100.x.y.z:3742 또는 ssh://user@host" />
-        <input type="password" id="wsHostTokenIn" class="sel" style="padding:6px 8px;" placeholder="pidev_... 페어링 토큰" />
-        <button type="button" class="cli-btn primary" id="btnPairHostAdd">페어링</button>
-      </div>
-      <div style="max-height:280px; overflow-y:auto; display:flex; flex-direction:column; gap:6px;">
-        ${rows}
-      </div>
-    </div>
-  `;
-  modal.classList.add("open");
-
-  modal.querySelector("#btnCloseHostModal")?.addEventListener("click", () => modal?.classList.remove("open"));
-  modal.onclick = (ev) => {
-    if (ev.target === modal) modal?.classList.remove("open");
-  };
-  modal.querySelector("#btnPairHostAdd")?.addEventListener("click", async () => {
-    const label = (modal?.querySelector("#wsHostLabelIn") as HTMLInputElement).value.trim();
-    const address = (modal?.querySelector("#wsHostAddrIn") as HTMLInputElement).value.trim();
-    const token = (modal?.querySelector("#wsHostTokenIn") as HTMLInputElement).value.trim();
-    if (!address) return showNotice("원격 호스트 주소를 입력하세요.", true);
-    try {
-      await localJson("/api/hosts", {
-        method: "POST",
-        body: { label: label || address, address, token },
-      });
-      await openHostManagerModal();
-      void refreshSidebarRemotePcs(true);
-      showNotice("원격 호스트 페어링 완료");
-    } catch (err) {
-      showNotice((err as Error).message, true);
-    }
-  });
-  modal.querySelectorAll<HTMLButtonElement>("[data-host-switch]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      modal?.classList.remove("open");
-      await switchActiveHost(b.dataset.hostSwitch || "local", b.dataset.hostLbl || "Local");
-    });
-  });
-  modal.querySelectorAll<HTMLButtonElement>("[data-host-del]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const id = b.dataset.hostDel || "";
-      if (W.activeHostId === id) await switchActiveHost("local", "Local");
-      await localJson(`/api/hosts/${encodeURIComponent(id)}`, { method: "DELETE" });
-      void refreshSidebarRemotePcs(true);
-      await openHostManagerModal();
-    });
-  });
-}
 
 function injectQuotaPopoverHooks(): void {
   const pop = document.createElement("div");
@@ -2221,8 +2080,7 @@ function renderQuotaPopoverContent(pop: HTMLElement, data: SyncStatusPayload): v
     </div>
     <div class="ws-qp-sec">
       <div class="ws-qp-title" style="display:flex; justify-content:space-between;">
-        <span>온라인 원격 호스트 (pidevd)</span>
-        <button type="button" class="ws-link-btn" id="btnQpManageHosts">페어링 관리 ↗</button>
+        <span>ONLINE REMOTE PCS</span>
       </div>
       ${hostRows}
     </div>
@@ -2265,11 +2123,6 @@ function renderQuotaPopoverContent(pop: HTMLElement, data: SyncStatusPayload): v
   pop.querySelector("#btnQpRefreshQuota")?.addEventListener("click", () => {
     if (W.host?.triggerGoogleLogin) void W.host.triggerGoogleLogin(false);
   });
-  pop.querySelector("#btnQpManageHosts")?.addEventListener("click", () => {
-    W.quotaPopOpen = false;
-    pop.classList.add("hidden");
-    void openHostManagerModal();
-  });
   pop.querySelector("#btnQpApplyPeerBp")?.addEventListener("click", async () => {
     const st = W.host?.getState();
     try {
@@ -2305,8 +2158,6 @@ function renderQuotaPopoverContent(pop: HTMLElement, data: SyncStatusPayload): v
 // ---------------------------------------------------------------------------
 
 const WORKSPACE_UI_CSS = `
-.ws-host-pill { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:999px; border:1px solid var(--border); background:var(--bg); color:var(--text-strong); font-size:11px; font-weight:600; cursor:pointer; margin-left:auto; margin-right:6px; }
-.ws-host-pill.remote { border-color:#6366f1; background:rgba(99,102,241,0.12); color:#4f46e5; }
 .ws-dot { width:7px; height:7px; border-radius:50%; background:#22c55e; display:inline-block; }
 .ws-dot.remote { background:#6366f1; }
 
@@ -2538,7 +2389,6 @@ export function attachWorkspaceHost(host: PidevHostApi): void {
   decorateBridgeMessageElement,
   shouldHandleBridgeComposer,
   sendBridgeFromComposer,
-  switchActiveHost,
   openQuotaPopover: () => void toggleQuotaPopover(),
   isRemoteActive: () => W.activeHostId !== "local",
 };
