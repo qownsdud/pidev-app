@@ -110,24 +110,61 @@ function runGit(
   };
 }
 
+const gitDirCache = new Map<string, { val: string | null; expiresAt: number }>();
+const gitCommonDirCache = new Map<string, { val: string | null; expiresAt: number }>();
+
+function hasAncestorDotGit(startDir: string): { dotGitPath: string; isDir: boolean } | null {
+  let cur = path.resolve(startDir);
+  while (true) {
+    const candidate = path.join(cur, ".git");
+    try {
+      if (fs.existsSync(candidate)) {
+        const st = fs.statSync(candidate);
+        return { dotGitPath: candidate, isDir: st.isDirectory() };
+      }
+    } catch {
+      // ignore
+    }
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) return null;
+    cur = parent;
+  }
+}
+
 /** Returns the absolute git dir (handles worktrees / `.git` files) or `null` when not a repo. */
 export function resolveGitDir(workspaceRoot: string): string | null {
-  const res = runGit(workspaceRoot, ["rev-parse", "--absolute-git-dir"]);
-  if (res.ok && res.stdout.trim()) return res.stdout.trim();
-  const dotGit = path.join(workspaceRoot, ".git");
-  try {
-    if (fs.existsSync(dotGit)) {
-      const st = fs.statSync(dotGit);
-      if (st.isDirectory()) return dotGit;
-      if (st.isFile()) {
-        const raw = fs.readFileSync(dotGit, "utf8").trim();
-        const m = raw.match(/^gitdir:\s*(.+)$/i);
-        if (m) return path.resolve(workspaceRoot, m[1].trim());
-      }
-    }
-  } catch {
+  const now = Date.now();
+  const hit = gitDirCache.get(workspaceRoot);
+  if (hit && hit.expiresAt > now) return hit.val;
+
+  const anc = hasAncestorDotGit(workspaceRoot);
+  if (!anc) {
+    gitDirCache.set(workspaceRoot, { val: null, expiresAt: now + 30_000 });
     return null;
   }
+  if (anc.isDir) {
+    gitDirCache.set(workspaceRoot, { val: anc.dotGitPath, expiresAt: now + 60_000 });
+    return anc.dotGitPath;
+  }
+
+  const res = runGit(workspaceRoot, ["rev-parse", "--absolute-git-dir"]);
+  if (res.ok && res.stdout.trim()) {
+    const val = res.stdout.trim();
+    gitDirCache.set(workspaceRoot, { val, expiresAt: now + 60_000 });
+    return val;
+  }
+  try {
+    const raw = fs.readFileSync(anc.dotGitPath, "utf8").trim();
+    const m = raw.match(/^gitdir:\s*(.+)$/i);
+    if (m) {
+      const val = path.resolve(path.dirname(anc.dotGitPath), m[1].trim());
+      gitDirCache.set(workspaceRoot, { val, expiresAt: now + 60_000 });
+      return val;
+    }
+  } catch {
+    // fall through
+  }
+  gitDirCache.set(workspaceRoot, { val: null, expiresAt: now + 15_000 });
   return null;
 }
 
@@ -136,17 +173,42 @@ export function resolveGitDir(workspaceRoot: string): string | null {
  * Git reads `info/exclude` exclusively from `$GIT_COMMON_DIR/info/exclude`.
  */
 export function resolveGitCommonDir(workspaceRoot: string): string | null {
+  const now = Date.now();
+  const hit = gitCommonDirCache.get(workspaceRoot);
+  if (hit && hit.expiresAt > now) return hit.val;
+
+  const anc = hasAncestorDotGit(workspaceRoot);
+  if (!anc) {
+    gitCommonDirCache.set(workspaceRoot, { val: null, expiresAt: now + 30_000 });
+    return null;
+  }
+  if (anc.isDir) {
+    let realDotGit = anc.dotGitPath;
+    try {
+      realDotGit = fs.realpathSync(anc.dotGitPath);
+    } catch {
+      // keep path
+    }
+    gitCommonDirCache.set(workspaceRoot, { val: realDotGit, expiresAt: now + 60_000 });
+    return realDotGit;
+  }
+
   const res = runGit(workspaceRoot, ["rev-parse", "--git-common-dir"]);
   if (res.ok && res.stdout.trim()) {
     const raw = res.stdout.trim();
     const abs = path.isAbsolute(raw) ? raw : path.resolve(workspaceRoot, raw);
+    let val = abs;
     try {
-      return fs.existsSync(abs) ? fs.realpathSync(abs) : abs;
+      val = fs.existsSync(abs) ? fs.realpathSync(abs) : abs;
     } catch {
-      return abs;
+      // keep abs
     }
+    gitCommonDirCache.set(workspaceRoot, { val, expiresAt: now + 60_000 });
+    return val;
   }
-  return resolveGitDir(workspaceRoot);
+  const fallback = resolveGitDir(workspaceRoot);
+  gitCommonDirCache.set(workspaceRoot, { val: fallback, expiresAt: now + 30_000 });
+  return fallback;
 }
 
 /** Registers `.pidev/` in `.git/info/exclude` (uses common git dir for worktrees; never touches `.gitignore`). */

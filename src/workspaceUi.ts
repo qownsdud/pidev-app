@@ -191,7 +191,6 @@ const W = {
   origFetch: window.fetch.bind(window),
   activeHostId: "local" as string,
   activeHostLabel: "Local" as string,
-  remoteEs: null as EventSource | null,
   remoteHosts: [] as RemoteHostItem[],
 
   // Multi-pane right-split manager (+ button bisects the clicked pane)
@@ -200,10 +199,18 @@ const W = {
   mainRemote: null as {
     hostId: string;
     hostLabel: string;
-    convId?: string;
-    projectId?: string;
-    scopePath?: string;
+    convId?: string | null;
+    projectId?: string | null;
+    scopePath?: string | null;
+    viewerFullPath?: string | null;
   } | null,
+  remoteEmbedReady: new Set<string>(),
+  remoteExpandedDirs: new Set<string>(),
+  remoteDirCache: new Map<
+    string,
+    Array<{ name: string; relPath: string; fullPath: string; isDir: boolean }>
+  >(),
+  remoteEditingConvKey: null as string | null,
   pickerWorkspaces: new Map<string, PickerWorkspaceCache>(),
   pickerSyncTimer: null as number | null,
 
@@ -309,37 +316,6 @@ function installMultiHostFetchInterceptor(): void {
     }
     return orig(input, init);
   }) as typeof window.fetch;
-}
-
-function connectRemoteHostEventStream(hostId: string): void {
-  if (W.remoteEs) {
-    W.remoteEs.close();
-    W.remoteEs = null;
-  }
-  if (hostId === "local" || !W.host) return;
-
-  const remoteEs = new EventSource(`/api/remote/${encodeURIComponent(hostId)}/api/events`);
-  const forwardedEvents = [
-    "status",
-    "activity",
-    "rpc",
-    "file_touched",
-    "workspace",
-    "queue",
-    "queue_dispatched",
-    "pty_data",
-    "pty_exit",
-    "auditor",
-    "bridge",
-  ];
-  for (const evName of forwardedEvents) {
-    remoteEs.addEventListener(evName, (ev: Event) => {
-      if (W.activeHostId !== hostId || !W.host) return;
-      const msgEv = ev as MessageEvent;
-      W.host.es.dispatchEvent(new MessageEvent(evName, { data: msgEv.data }));
-    });
-  }
-  W.remoteEs = remoteEs;
 }
 
 // ---------------------------------------------------------------------------
@@ -526,10 +502,20 @@ function triggerRefreshSpin(btn: HTMLElement | null): void {
   target.classList.add("ws-spin-once");
 }
 
-function mountRemoteMainIframe(
+interface RemoteEmbedAction {
+  cmd: "open-conv" | "select-scope" | "new-conv-modal" | "open-file" | "show-home";
+  convId?: string;
+  projectId?: string | null;
+  scopePath?: string | null;
+  projectRoot?: string;
+  relPath?: string;
+  fullPath?: string;
+}
+
+function dispatchRemoteMainAction(
   hostId: string,
   hostLabel: string,
-  extra: { convId?: string; projectId?: string; scopePath?: string } = {}
+  action: RemoteEmbedAction
 ): void {
   const mainEl = document.querySelector<HTMLElement>(".main");
   if (!mainEl) return;
@@ -537,7 +523,32 @@ function mountRemoteMainIframe(
     mainEl.style.position = "relative";
   }
 
-  W.mainRemote = { hostId, hostLabel, ...extra };
+  const prevState = W.mainRemote?.hostId === hostId ? W.mainRemote : null;
+  W.mainRemote = {
+    hostId,
+    hostLabel,
+    convId:
+      action.cmd === "open-conv"
+        ? action.convId || null
+        : action.cmd === "select-scope" || action.cmd === "show-home"
+          ? null
+          : prevState?.convId || null,
+    projectId:
+      action.cmd === "select-scope" || action.cmd === "new-conv-modal"
+        ? action.projectId || null
+        : action.cmd === "show-home" || action.cmd === "open-conv"
+          ? null
+          : prevState?.projectId || null,
+    scopePath:
+      action.cmd === "select-scope" || action.cmd === "new-conv-modal"
+        ? action.scopePath || null
+        : action.cmd === "show-home" || action.cmd === "open-conv"
+          ? null
+          : prevState?.scopePath || null,
+    viewerFullPath:
+      action.cmd === "open-file" ? action.fullPath || null : prevState?.viewerFullPath || null,
+  };
+
   let wrap = elById("wsMainRemoteWrap");
   if (!wrap) {
     wrap = document.createElement("div");
@@ -545,22 +556,74 @@ function mountRemoteMainIframe(
     wrap.className = "ws-main-remote-wrap";
     mainEl.appendChild(wrap);
   }
+  wrap.classList.remove("hidden");
+
+  // Reuse warm live iframe per hostId to avoid 2-second cold iframe reloads!
+  let targetFrame: HTMLIFrameElement | null = null;
+  wrap.querySelectorAll<HTMLIFrameElement>("iframe[data-remote-host]").forEach((f) => {
+    if (f.dataset.remoteHost === hostId) {
+      targetFrame = f;
+      f.style.display = "block";
+    } else {
+      f.style.display = "none";
+    }
+  });
+
+  if (targetFrame && W.remoteEmbedReady.has(hostId) && (targetFrame as HTMLIFrameElement).contentWindow) {
+    (targetFrame as HTMLIFrameElement).contentWindow!.postMessage(
+      { type: "pidev:embed-cmd", ...action },
+      window.location.origin
+    );
+    renderSidebarRemotePcs();
+    return;
+  }
+
+  if (targetFrame) {
+    (targetFrame as HTMLIFrameElement).remove();
+    W.remoteEmbedReady.delete(hostId);
+  }
+
   const params = new URLSearchParams({
     embed: "1",
     paneId: "__main_remote__",
     host: hostId,
     hostLabel,
   });
-  if (extra.convId) params.set("conv", extra.convId);
-  if (extra.projectId) params.set("projectId", extra.projectId);
-  if (extra.scopePath) params.set("scopePath", extra.scopePath);
-  wrap.innerHTML = `<iframe class="ws-split-iframe" src="/?${params.toString()}" title="Remote Chat"></iframe>`;
-  wrap.classList.remove("hidden");
+  if (action.cmd === "open-conv" && action.convId) {
+    params.set("conv", action.convId);
+  } else if (action.cmd === "select-scope" && action.projectId && action.scopePath) {
+    params.set("projectId", action.projectId);
+    params.set("scopePath", action.scopePath);
+  } else if (action.cmd === "new-conv-modal") {
+    params.set("action", "new-conv");
+    if (action.projectId) params.set("projectId", action.projectId);
+    if (action.scopePath) params.set("scopePath", action.scopePath);
+  } else if (
+    action.cmd === "open-file" &&
+    action.projectRoot &&
+    action.relPath &&
+    action.fullPath
+  ) {
+    params.set("action", "open-file");
+    params.set("fileRoot", action.projectRoot);
+    params.set("fileRel", action.relPath);
+    params.set("fileFull", action.fullPath);
+  }
+
+  const iframe = document.createElement("iframe");
+  iframe.className = "ws-split-iframe";
+  iframe.dataset.remoteHost = hostId;
+  iframe.title = `Remote Chat · ${hostLabel}`;
+  iframe.src = `/?${params.toString()}`;
+  iframe.addEventListener("load", () => {
+    W.remoteEmbedReady.add(hostId);
+  });
+  wrap.appendChild(iframe);
   renderSidebarRemotePcs();
 }
 
 function openRemoteConvInMainPane(hostId: string, hostLabel: string, convId: string): void {
-  mountRemoteMainIframe(hostId, hostLabel, { convId });
+  dispatchRemoteMainAction(hostId, hostLabel, { cmd: "open-conv", convId });
 }
 
 function openRemoteHomeInMainPane(
@@ -568,19 +631,32 @@ function openRemoteHomeInMainPane(
   hostLabel: string,
   scope?: { projectId: string; scopePath: string }
 ): void {
-  mountRemoteMainIframe(
-    hostId,
-    hostLabel,
-    scope ? { projectId: scope.projectId, scopePath: scope.scopePath } : {}
-  );
+  if (scope) {
+    dispatchRemoteMainAction(hostId, hostLabel, {
+      cmd: "select-scope",
+      projectId: scope.projectId,
+      scopePath: scope.scopePath,
+    });
+  } else {
+    dispatchRemoteMainAction(hostId, hostLabel, { cmd: "show-home" });
+  }
 }
 
-function closeMainRemotePane(): void {
+function closeMainRemotePane(resetEmbedHome = false): void {
   if (!W.mainRemote) return;
+  const prevHostId = W.mainRemote.hostId;
   W.mainRemote = null;
   const wrap = elById("wsMainRemoteWrap");
   if (wrap) {
-    wrap.innerHTML = "";
+    if (resetEmbedHome) {
+      const f = wrap.querySelector<HTMLIFrameElement>(
+        `iframe[data-remote-host="${CSS.escape(prevHostId)}"]`
+      );
+      f?.contentWindow?.postMessage(
+        { type: "pidev:embed-cmd", cmd: "show-home" },
+        window.location.origin
+      );
+    }
     wrap.classList.add("hidden");
   }
   renderSidebarRemotePcs();
@@ -589,8 +665,8 @@ function closeMainRemotePane(): void {
 function injectHeaderAndSplitChatPane(): void {
   // Clicking any local item in the top sidebar immediately closes the main-pane remote view
   if (!IS_EMBED_MODE) {
-    for (const id of ["projectTree", "standaloneList", "btnNewStandalone", "btnAddProject"]) {
-      elById(id)?.addEventListener("click", () => closeMainRemotePane(), true);
+    for (const id of ["projectsTree", "standaloneList", "btnNewStandalone", "btnAddProject"]) {
+      elById(id)?.addEventListener("click", () => closeMainRemotePane(false), true);
     }
   }
 
@@ -692,6 +768,10 @@ function injectHeaderAndSplitChatPane(): void {
       paneId?: string;
       afterPaneId?: string;
       hostId?: string;
+      activeConversationId?: string | null;
+      activeProjectId?: string | null;
+      activeScopePath?: string | null;
+      viewerFullPath?: string | null;
     } | null;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "pidev:split-add") {
@@ -705,6 +785,25 @@ function injectHeaderAndSplitChatPane(): void {
       }
     } else if (msg.type === "pidev:remote-workspace-changed") {
       void refreshSidebarRemotePcs(true);
+    } else if (msg.type === "pidev:embed-ready" && msg.paneId === "__main_remote__") {
+      if (W.mainRemote?.hostId) {
+        W.remoteEmbedReady.add(W.mainRemote.hostId);
+      }
+    } else if (msg.type === "pidev:remote-active-state" && msg.hostId) {
+      if (W.mainRemote && W.mainRemote.hostId === msg.hostId) {
+        const changed =
+          (W.mainRemote.convId || null) !== (msg.activeConversationId || null) ||
+          (W.mainRemote.projectId || null) !== (msg.activeProjectId || null) ||
+          (W.mainRemote.scopePath || null) !== (msg.activeScopePath || null) ||
+          (W.mainRemote.viewerFullPath || null) !== (msg.viewerFullPath || null);
+        if (changed) {
+          W.mainRemote.convId = msg.activeConversationId || null;
+          W.mainRemote.projectId = msg.activeProjectId || null;
+          W.mainRemote.scopePath = msg.activeScopePath || null;
+          W.mainRemote.viewerFullPath = msg.viewerFullPath || null;
+          renderSidebarRemotePcs();
+        }
+      }
     }
   });
 }
@@ -883,7 +982,7 @@ async function closeMainChatOrPromoteNextPane(): Promise<void> {
   }
 
   if (W.mainRemote) {
-    closeMainRemotePane();
+    closeMainRemotePane(true);
     return;
   }
 
@@ -1274,126 +1373,176 @@ function openSplitEmbeddedChatForPane(
 }
 
 // ---------------------------------------------------------------------------
-// 3.5 Sidebar Remote PCs Live Conversation Tree (under Conversations divider)
+// 3.5 Sidebar Remote PCs Live Explorer & Conversations (1:1 parity with Local)
 // ---------------------------------------------------------------------------
 
-interface SbRemoteFolderNode {
-  name: string;
-  projectId?: string | null;
-  scopePath?: string | null;
-  children: Map<string, SbRemoteFolderNode>;
-  convs: HostConversationRef[];
+const LOCAL_SVG_DIR = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M1.5 3.5h4.5l1.5 1.5h7v7.5h-13z"/></svg>`;
+const LOCAL_SVG_FILE = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/></svg>`;
+const LOCAL_SVG_IMG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2.5" width="12" height="11"/><circle cx="6" cy="6" r="1"/><path d="M2.5 11.5l3-3 2.5 2.5 2-2 3.5 3"/></svg>`;
+const LOCAL_SVG_PDF = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 1.5h7l3 3v10H3z"/><path d="M5.5 9h5M5.5 11.5h3.5"/></svg>`;
+const LOCAL_SVG_CHAT = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 3h12v8.5H6.5L3 14v-2.5H2z"/></svg>`;
+const LOCAL_IMG_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]);
+
+function remoteFileIconSvg(name: string, isDir: boolean): string {
+  if (isDir) return LOCAL_SVG_DIR;
+  const ext = (name.includes(".") ? "." + name.split(".").pop() : "").toLowerCase();
+  if (LOCAL_IMG_EXTS.has(ext)) return LOCAL_SVG_IMG;
+  if (ext === ".pdf") return LOCAL_SVG_PDF;
+  return LOCAL_SVG_FILE;
 }
 
-function buildRemoteFolderTree(ws: PickerWorkspaceCache): SbRemoteFolderNode {
-  const root: SbRemoteFolderNode = { name: "", children: new Map(), convs: [] };
-  const projById = new Map(ws.projects.map((p) => [p.id, p]));
-
-  // Ensure registered projects appear even if they have 0 conversations
-  for (const p of ws.projects) {
-    if (!root.children.has(p.name)) {
-      root.children.set(p.name, {
-        name: p.name,
-        projectId: p.id,
-        scopePath: p.path,
-        children: new Map(),
-        convs: [],
-      });
-    }
+function countRemoteConvsForScope(
+  convs: HostConversationRef[],
+  projectId: string,
+  scopePath: string
+): number {
+  let n = 0;
+  for (const c of convs) {
+    if (c.projectId === projectId && (c.scopePath || c.cwd) === scopePath) n++;
   }
+  return n;
+}
 
-  for (const c of ws.conversations) {
-    const proj = c.projectId ? projById.get(c.projectId) || null : null;
-    const segs: string[] = [];
-    const base = proj ? (proj.path || "").replace(/[\\/]+$/, "") : "";
-    const sep = base.includes("\\") ? "\\" : "/";
-    if (proj) {
-      segs.push(proj.name);
-      const scope = (c.scopePath || c.cwd || "").replace(/[\\/]+$/, "");
-      if (base && scope && scope !== base && (scope.startsWith(base + "/") || scope.startsWith(base + "\\"))) {
-        const rel = scope.slice(base.length + 1).replace(/\\/g, "/");
-        for (const part of rel.split("/").filter(Boolean)) segs.push(part);
-      }
+async function fetchRemoteDirItems(
+  hostId: string,
+  projectRoot: string,
+  relDir: string,
+  fullPath: string
+): Promise<void> {
+  const key = `${hostId}::${fullPath}`;
+  try {
+    const data = await localJson<{
+      items?: Array<{ name: string; relPath: string; fullPath: string; isDir: boolean }>;
+    }>(
+      `/api/remote/${encodeURIComponent(hostId)}/api/files/tree?root=${encodeURIComponent(projectRoot)}&dir=${encodeURIComponent(relDir)}`
+    );
+    W.remoteDirCache.set(key, data.items || []);
+  } catch {
+    W.remoteDirCache.set(key, []);
+  }
+}
+
+async function toggleRemoteExpandDir(
+  hostId: string,
+  projectRoot: string,
+  relDir: string,
+  fullPath: string
+): Promise<void> {
+  const key = `${hostId}::${fullPath}`;
+  if (W.remoteExpandedDirs.has(key)) {
+    W.remoteExpandedDirs.delete(key);
+    renderSidebarRemotePcs();
+    return;
+  }
+  W.remoteExpandedDirs.add(key);
+  if (!W.remoteDirCache.has(key)) {
+    await fetchRemoteDirItems(hostId, projectRoot, relDir, fullPath);
+  }
+  renderSidebarRemotePcs();
+}
+
+async function removeRemoteProject(hostId: string, projectId: string): Promise<void> {
+  try {
+    const res = await localJson<{
+      projects?: Array<{ id: string; name: string; path: string }>;
+      conversations?: HostConversationRef[];
+    }>(
+      `/api/remote/${encodeURIComponent(hostId)}/api/projects/${encodeURIComponent(projectId)}`,
+      { method: "DELETE" }
+    );
+    const prev = W.pickerWorkspaces.get(hostId);
+    W.pickerWorkspaces.set(hostId, {
+      projects: res.projects || prev?.projects || [],
+      conversations: res.conversations || prev?.conversations || [],
+      loading: false,
+      error: null,
+    });
+    if (W.mainRemote && W.mainRemote.hostId === hostId && W.mainRemote.projectId === projectId) {
+      openRemoteHomeInMainPane(hostId, W.mainRemote.hostLabel);
     } else {
-      segs.push("Standalone");
+      renderSidebarRemotePcs();
     }
-    let cur = root;
-    for (let i = 0; i < segs.length; i++) {
-      const seg = segs[i];
-      let next = cur.children.get(seg);
-      if (!next) {
-        const subScope = proj
-          ? i === 0
-            ? proj.path
-            : `${base}${sep}${segs.slice(1, i + 1).join(sep)}`
-          : null;
-        next = {
-          name: seg,
-          projectId: proj ? proj.id : null,
-          scopePath: subScope,
-          children: new Map(),
-          convs: [],
-        };
-        cur.children.set(seg, next);
-      }
-      cur = next;
-    }
-    cur.convs.push(c);
+  } catch (err) {
+    showNotice((err as Error).message, true);
   }
-  return root;
 }
 
-function renderRemoteTreeBranch(
+async function moveRemoteConversation(
+  hostId: string,
+  convId: string,
+  projectId: string | null,
+  scopePath: string | null
+): Promise<void> {
+  try {
+    const res = await localJson<{
+      projects?: Array<{ id: string; name: string; path: string }>;
+      conversations?: HostConversationRef[];
+    }>(
+      `/api/remote/${encodeURIComponent(hostId)}/api/conversations/${encodeURIComponent(convId)}/move`,
+      { method: "POST", body: { projectId, scopePath } }
+    );
+    const prev = W.pickerWorkspaces.get(hostId);
+    W.pickerWorkspaces.set(hostId, {
+      projects: res.projects || prev?.projects || [],
+      conversations: res.conversations || prev?.conversations || [],
+      loading: false,
+      error: null,
+    });
+    renderSidebarRemotePcs();
+  } catch (err) {
+    showNotice((err as Error).message, true);
+  }
+}
+
+function renderRemoteDirChildrenHtml(
   hostId: string,
   hostLabel: string,
-  node: SbRemoteFolderNode,
-  depth: number,
-  parentPath: string
+  proj: { id: string; name: string; path: string },
+  convs: HostConversationRef[],
+  parentFullPath: string,
+  depth: number
 ): string {
-  const activeConvId = W.host?.getState().activeConversationId || null;
+  const items = W.remoteDirCache.get(`${hostId}::${parentFullPath}`) || [];
   let html = "";
-  const sorted = Array.from(node.children.entries()).sort(([a], [b]) => {
-    if (a === "Standalone") return 1;
-    if (b === "Standalone") return -1;
-    return a.localeCompare(b);
-  });
-
-  for (const [folderName, child] of sorted) {
-    const fullPath = parentPath ? `${parentPath}/${folderName}` : folderName;
-    const key = `f::${hostId}::${fullPath}`;
-    const collapsed = W.sbRemoteCollapsed.has(key);
-    const pad = 10 + depth * 12;
-
-    const isStandalone = depth === 0 && folderName === "Standalone";
-    const isScopeActive =
-      !isStandalone &&
+  for (const item of items) {
+    const dirKey = `${hostId}::${item.fullPath}`;
+    const isOpen = item.isDir && W.remoteExpandedDirs.has(dirKey);
+    const isViewerOpen =
+      !item.isDir &&
+      W.mainRemote?.hostId === hostId &&
+      W.mainRemote?.viewerFullPath === item.fullPath;
+    const isScopeSelected =
+      item.isDir &&
       W.mainRemote?.hostId === hostId &&
       !W.mainRemote?.convId &&
-      W.mainRemote?.projectId === (child.projectId || "") &&
-      W.mainRemote?.scopePath === (child.scopePath || "");
+      W.mainRemote?.projectId === proj.id &&
+      W.mainRemote?.scopePath === item.fullPath;
+    const isSelected = isScopeSelected || isViewerOpen;
+    const count = item.isDir ? countRemoteConvsForScope(convs, proj.id, item.fullPath) : 0;
+    const pad = 6 + depth * 14;
+
     html += `
-      <div class="ws-sbr-folder ${isScopeActive ? "active" : ""}" style="padding-left:${pad}px;">
-        <button type="button" class="ws-tree-toggle" data-sbr-toggle="${escHtml(key)}" aria-label="Toggle ${escHtml(folderName)}">${collapsed ? SVG_CHEV_RIGHT : SVG_CHEV_DOWN}</button>
-        <span class="ws-sp-ico">${isStandalone ? SVG_STANDALONE : SVG_FOLDER}</span>
-        <span class="ws-sbr-folder-name" ${
-          !isStandalone && child.projectId && child.scopePath
-            ? `data-sbr-open-scope="1" data-sbr-host="${escHtml(hostId)}" data-sbr-label="${escHtml(hostLabel)}" data-sbr-proj="${escHtml(child.projectId)}" data-sbr-scope="${escHtml(child.scopePath)}"`
-            : `data-sbr-toggle="${escHtml(key)}"`
-        }>${escHtml(folderName)}</span>
-        <button type="button" class="mini-btn ws-sbr-add-btn" data-sbr-new="1" data-sbr-host="${escHtml(hostId)}" data-sbr-label="${escHtml(hostLabel)}" data-sbr-proj="${escHtml(child.projectId || "")}" data-sbr-scope="${escHtml(child.scopePath || "")}" data-sbr-fkey="${escHtml(key)}" title="New conversation in ${escHtml(folderName)}">+</button>
+      <div class="tree-row ${isSelected ? "active" : ""}" style="padding-left:${pad}px;"
+        ${
+          item.isDir
+            ? `data-sbr-dir-row="1" data-sbr-drop-scope="1" data-sbr-host="${escHtml(hostId)}" data-sbr-label="${escHtml(hostLabel)}" data-sbr-proj="${escHtml(proj.id)}" data-sbr-root="${escHtml(proj.path)}" data-sbr-rel="${escHtml(item.relPath)}" data-sbr-full="${escHtml(item.fullPath)}"`
+            : `data-sbr-file-row="1" data-sbr-host="${escHtml(hostId)}" data-sbr-label="${escHtml(hostLabel)}" data-sbr-proj="${escHtml(proj.id)}" data-sbr-root="${escHtml(proj.path)}" data-sbr-rel="${escHtml(item.relPath)}" data-sbr-full="${escHtml(item.fullPath)}"`
+        }>
+        <span class="tree-chev" ${item.isDir ? `data-sbr-dir-chev="1"` : ""}>${item.isDir ? (isOpen ? "v" : ">") : ""}</span>
+        <span class="tree-ico">${remoteFileIconSvg(item.name, item.isDir)}</span>
+        <span class="tree-label" title="${escHtml(item.fullPath)}">${escHtml(item.name)}</span>
+        ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
       </div>`;
 
-    if (!collapsed) {
-      for (const c of child.convs) {
-        const isActive = W.mainRemote?.hostId === hostId && W.mainRemote?.convId === c.id;
-        const cPad = 28 + depth * 12;
-        html += `
-          <button type="button" class="ws-sbr-conv ${isActive ? "active" : ""}" data-sbr-host="${escHtml(hostId)}" data-sbr-label="${escHtml(hostLabel)}" data-sbr-conv="${escHtml(c.id)}" style="padding-left:${cPad}px;">
-            <span class="ws-sp-ico">${SVG_CHAT}</span>
-            <span class="ws-sbr-conv-title">${escHtml(c.title || "Untitled")}</span>
-          </button>`;
-      }
-      html += renderRemoteTreeBranch(hostId, hostLabel, child, depth + 1, fullPath);
+    if (item.isDir && isOpen) {
+      html += renderRemoteDirChildrenHtml(
+        hostId,
+        hostLabel,
+        proj,
+        convs,
+        item.fullPath,
+        depth + 1
+      );
     }
   }
   return html;
@@ -1422,7 +1571,6 @@ function renderSidebarRemotePcs(): void {
           <span class="ws-dot ${h.online ? "remote" : "off"}"></span>
           <span class="ws-sbr-pc-name" data-sbr-toggle="${escHtml(pcKey)}" title="${escHtml(h.address)}">${escHtml(h.label)}</span>
           <span class="ws-sbr-pc-meta">${escHtml(meta)}</span>
-          ${h.online ? `<button type="button" class="mini-btn ws-sbr-pc-add" data-sbr-new="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" data-sbr-proj="" data-sbr-scope="" data-sbr-fkey="" title="New standalone conversation on ${escHtml(h.label)}">+</button>` : ""}
         </div>`;
 
     if (h.online && !isCollapsed) {
@@ -1431,41 +1579,92 @@ function renderSidebarRemotePcs(): void {
       } else if (ws.error) {
         html += `<div class="ws-sbr-empty err">${escHtml(ws.error)}</div>`;
       } else {
-        const rootNode = buildRemoteFolderTree(ws);
-        const standaloneNode = rootNode.children.get("Standalone") || null;
-        rootNode.children.delete("Standalone");
-        const explorerBranch = renderRemoteTreeBranch(h.id, h.label, rootNode, 0, "");
-        const standaloneConvs = standaloneNode?.convs || [];
+        const projects = ws.projects || [];
+        const convs = ws.conversations || [];
+        const standaloneConvs = convs.filter((c) => !c.projectId);
 
-        const isHomeActive =
-          W.mainRemote?.hostId === h.id &&
-          !W.mainRemote?.convId &&
-          !W.mainRemote?.projectId;
+        let projectsHtml = "";
+        for (const proj of projects) {
+          const dirKey = `${h.id}::${proj.path}`;
+          const isOpen = W.remoteExpandedDirs.has(dirKey);
+          const isSelected =
+            W.mainRemote?.hostId === h.id &&
+            !W.mainRemote?.convId &&
+            W.mainRemote?.projectId === proj.id &&
+            W.mainRemote?.scopePath === proj.path;
+          const count = countRemoteConvsForScope(convs, proj.id, proj.path);
+
+          projectsHtml += `
+            <div class="tree-row ${isSelected ? "active" : ""}" style="padding-left:4px;"
+              data-sbr-proj-row="1" data-sbr-drop-scope="1"
+              data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}"
+              data-sbr-proj="${escHtml(proj.id)}" data-sbr-root="${escHtml(proj.path)}"
+              data-sbr-full="${escHtml(proj.path)}">
+              <span class="tree-chev" data-sbr-proj-act="toggle">${isOpen ? "v" : ">"}</span>
+              <span class="tree-ico">${LOCAL_SVG_DIR}</span>
+              <span class="tree-label proj-root" title="${escHtml(proj.path)}">${escHtml(proj.name)}</span>
+              ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
+              <span class="row-actions">
+                <button type="button" class="mini-btn" data-sbr-proj-act="refresh" title="Refresh">${SVG_REFRESH}</button>
+                <button type="button" class="mini-btn" data-sbr-proj-act="del" title="제거">×</button>
+              </span>
+            </div>`;
+          if (isOpen) {
+            projectsHtml += renderRemoteDirChildrenHtml(
+              h.id,
+              h.label,
+              proj,
+              convs,
+              proj.path,
+              1
+            );
+          }
+        }
+
+        let standaloneHtml = "";
+        if (standaloneConvs.length === 0) {
+          standaloneHtml = `<div class="standalone-empty">no standalone chats</div>`;
+        } else {
+          for (const c of standaloneConvs) {
+            const editKey = `${h.id}::${c.id}`;
+            const isActive = W.mainRemote?.hostId === h.id && W.mainRemote?.convId === c.id;
+            const isEditing = W.remoteEditingConvKey === editKey;
+            standaloneHtml += `
+              <div class="tree-row ${isActive ? "active" : ""}" style="padding-left:8px;"
+                draggable="${isEditing ? "false" : "true"}"
+                data-sbr-conv-row="1"
+                data-sbr-host="${escHtml(h.id)}"
+                data-sbr-label="${escHtml(h.label)}"
+                data-sbr-conv="${escHtml(c.id)}"
+                data-sbr-title="${escHtml(c.title || "Untitled")}">
+                <span class="tree-ico">${LOCAL_SVG_CHAT}</span>
+                ${
+                  isEditing
+                    ? `<input type="text" class="rename-input ws-sbr-ren-in" value="${escHtml(c.title || "")}" />`
+                    : `<span class="tree-label" title="${escHtml(c.title || "Untitled")}">${escHtml(c.title || "Untitled")}</span>
+                       <span class="row-actions">
+                         <button type="button" class="mini-btn" data-sbr-conv-act="ren" title="이름 변경">✎</button>
+                         <button type="button" class="mini-btn" data-sbr-conv-act="mv" title="폴더로 이동">→</button>
+                         <button type="button" class="mini-btn" data-sbr-conv-act="del" title="삭제">×</button>
+                       </span>`
+                }
+              </div>`;
+          }
+        }
 
         html += `
-          <div class="ws-sbr-subhdr ${isHomeActive ? "active" : ""}">
-            <button type="button" class="ws-sbr-subhdr-btn" data-sbr-open-home="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" title="Open ${escHtml(h.label)} home view">EXPLORER</button>
-            <button type="button" class="mini-btn" data-sbr-add-proj="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" title="Add project folder on ${escHtml(h.label)}">+</button>
-          </div>
-          ${explorerBranch || `<div class="ws-sbr-empty">No folders</div>`}
-          <div class="ws-sbr-subhdr">
-            <button type="button" class="ws-sbr-subhdr-btn" data-sbr-open-home="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" title="Open ${escHtml(h.label)} home view">CONVERSATIONS</button>
-            <button type="button" class="mini-btn" data-sbr-new="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" data-sbr-proj="" data-sbr-scope="" data-sbr-fkey="" title="New standalone conversation on ${escHtml(h.label)}">+</button>
-          </div>
-          ${
-            standaloneConvs.length > 0
-              ? standaloneConvs
-                  .map((c) => {
-                    const isActive = W.mainRemote?.hostId === h.id && W.mainRemote?.convId === c.id;
-                    return `
-                      <button type="button" class="ws-sbr-conv ${isActive ? "active" : ""}" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" data-sbr-conv="${escHtml(c.id)}" style="padding-left:16px;">
-                        <span class="ws-sp-ico">${SVG_CHAT}</span>
-                        <span class="ws-sbr-conv-title">${escHtml(c.title || "Untitled")}</span>
-                      </button>`;
-                  })
-                  .join("")
-              : `<div class="ws-sbr-empty">No standalone chats</div>`
-          }`;
+          <div class="ws-sbr-body">
+            <div class="sb-section-hdr ws-sbr-sec-hdr">
+              <span class="ws-sbr-sec-lbl" data-sbr-open-home="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}">Explorer</span>
+              <button type="button" class="mini-btn" data-sbr-add-proj="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" title="프로젝트 폴더 추가">+</button>
+            </div>
+            <div class="ws-sbr-proj-list">${projectsHtml}</div>
+            <div class="sb-section-hdr ws-sbr-sec-hdr" style="margin-top:10px;" data-sbr-drop-standalone="1" data-sbr-host="${escHtml(h.id)}">
+              <span class="ws-sbr-sec-lbl" data-sbr-open-home="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}">Conversations</span>
+              <button type="button" class="mini-btn" data-sbr-new-standalone="1" data-sbr-host="${escHtml(h.id)}" data-sbr-label="${escHtml(h.label)}" title="새 독립 대화">+</button>
+            </div>
+            <div class="ws-sbr-standalone-list" data-sbr-drop-standalone="1" data-sbr-host="${escHtml(h.id)}">${standaloneHtml}</div>
+          </div>`;
       }
     }
     html += `</div>`;
@@ -1473,6 +1672,7 @@ function renderSidebarRemotePcs(): void {
 
   treeEl.innerHTML = html;
 
+  // PC Header right-click Rename PC & drag-to-reorder PCs
   treeEl.querySelectorAll<HTMLElement>("[data-sbr-pc-id]").forEach((hdr) => {
     const hid = hdr.dataset.sbrPcId || "";
     hdr.addEventListener("contextmenu", (ev) => {
@@ -1491,7 +1691,7 @@ function renderSidebarRemotePcs(): void {
       hdr.closest(".ws-sbr-pc")?.classList.add("dragging");
       if (ev.dataTransfer) {
         ev.dataTransfer.effectAllowed = "move";
-        ev.dataTransfer.setData("text/plain", hid);
+        ev.dataTransfer.setData("text/pidev-remote-pc", hid);
       }
     });
     hdr.addEventListener("dragend", () => {
@@ -1546,6 +1746,7 @@ function renderSidebarRemotePcs(): void {
     });
   });
 
+  // Collapse/expand PC block
   treeEl.querySelectorAll<HTMLElement>("[data-sbr-toggle]").forEach((el) => {
     el.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -1557,6 +1758,7 @@ function renderSidebarRemotePcs(): void {
     });
   });
 
+  // Open remote default home screen
   treeEl.querySelectorAll<HTMLElement>("[data-sbr-open-home]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -1567,18 +1769,7 @@ function renderSidebarRemotePcs(): void {
     });
   });
 
-  treeEl.querySelectorAll<HTMLElement>("[data-sbr-open-scope]").forEach((el) => {
-    el.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const hid = el.dataset.sbrHost || "";
-      const hlbl = el.dataset.sbrLabel || hid;
-      const projId = el.dataset.sbrProj || "";
-      const scopePath = el.dataset.sbrScope || "";
-      if (!hid || !projId || !scopePath) return;
-      openRemoteHomeInMainPane(hid, hlbl, { projectId: projId, scopePath });
-    });
-  });
-
+  // Explorer `+` -> remote folder browser
   treeEl.querySelectorAll<HTMLButtonElement>("[data-sbr-add-proj]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -1589,37 +1780,245 @@ function renderSidebarRemotePcs(): void {
     });
   });
 
-  treeEl.querySelectorAll<HTMLButtonElement>("[data-sbr-new]").forEach((btn) => {
+  // Conversations `+` -> open exact local-style NEW CONVERSATION modal inside remote pane
+  treeEl.querySelectorAll<HTMLButtonElement>("[data-sbr-new-standalone]").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const hid = btn.dataset.sbrHost || "";
       const hlbl = btn.dataset.sbrLabel || hid;
-      const projId = btn.dataset.sbrProj || null;
-      const scopePath = btn.dataset.sbrScope || null;
-      const fKey = btn.dataset.sbrFkey || "";
       if (!hid) return;
-      void createRemoteConversation(hid, hlbl, projId, scopePath, fKey);
+      dispatchRemoteMainAction(hid, hlbl, {
+        cmd: "new-conv-modal",
+        projectId: null,
+        scopePath: null,
+      });
     });
   });
 
-  treeEl.querySelectorAll<HTMLButtonElement>("[data-sbr-conv]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (btn.querySelector("input.ws-sbr-ren-in")) return;
-      const hid = btn.dataset.sbrHost || "";
-      const hlbl = btn.dataset.sbrLabel || hid;
-      const cid = btn.dataset.sbrConv || "";
-      if (!hid || !cid) return;
+  // Project root rows in remote Explorer (chevron toggle, refresh, delete, or click to selectScope)
+  treeEl.querySelectorAll<HTMLElement>("[data-sbr-proj-row]").forEach((row) => {
+    const hid = row.dataset.sbrHost || "";
+    const hlbl = row.dataset.sbrLabel || hid;
+    const projId = row.dataset.sbrProj || "";
+    const projRoot = row.dataset.sbrRoot || "";
+
+    row.addEventListener("click", async (ev) => {
+      const actEl = (ev.target as HTMLElement).closest<HTMLElement>("[data-sbr-proj-act]");
+      const act = actEl?.dataset.sbrProjAct;
+      if (act === "toggle") {
+        ev.stopPropagation();
+        await toggleRemoteExpandDir(hid, projRoot, "", projRoot);
+        return;
+      }
+      if (act === "refresh") {
+        ev.stopPropagation();
+        triggerRefreshSpin(actEl);
+        await fetchRemoteDirItems(hid, projRoot, "", projRoot);
+        setTimeout(() => renderSidebarRemotePcs(), 420);
+        return;
+      }
+      if (act === "del") {
+        ev.stopPropagation();
+        await removeRemoteProject(hid, projId);
+        return;
+      }
+      dispatchRemoteMainAction(hid, hlbl, {
+        cmd: "select-scope",
+        projectId: projId,
+        scopePath: projRoot,
+      });
+    });
+  });
+
+  // Subdirectory rows in remote Explorer (chevron toggle or click to selectScope)
+  treeEl.querySelectorAll<HTMLElement>("[data-sbr-dir-row]").forEach((row) => {
+    const hid = row.dataset.sbrHost || "";
+    const hlbl = row.dataset.sbrLabel || hid;
+    const projId = row.dataset.sbrProj || "";
+    const projRoot = row.dataset.sbrRoot || "";
+    const relPath = row.dataset.sbrRel || "";
+    const fullPath = row.dataset.sbrFull || "";
+
+    row.addEventListener("click", async (ev) => {
+      if ((ev.target as HTMLElement).closest("[data-sbr-dir-chev]")) {
+        ev.stopPropagation();
+        await toggleRemoteExpandDir(hid, projRoot, relPath, fullPath);
+        return;
+      }
+      dispatchRemoteMainAction(hid, hlbl, {
+        cmd: "select-scope",
+        projectId: projId,
+        scopePath: fullPath,
+      });
+    });
+  });
+
+  // File rows in remote Explorer (click opens right-side file viewer, keeping current chat intact!)
+  treeEl.querySelectorAll<HTMLElement>("[data-sbr-file-row]").forEach((row) => {
+    const hid = row.dataset.sbrHost || "";
+    const hlbl = row.dataset.sbrLabel || hid;
+    const projRoot = row.dataset.sbrRoot || "";
+    const relPath = row.dataset.sbrRel || "";
+    const fullPath = row.dataset.sbrFull || "";
+
+    row.addEventListener("click", () => {
+      dispatchRemoteMainAction(hid, hlbl, {
+        cmd: "open-file",
+        projectRoot: projRoot,
+        relPath,
+        fullPath,
+      });
+    });
+  });
+
+  // Drop targets for moving remote conversations onto folders or back to standalone
+  const bindRemoteConvDrop = (
+    el: HTMLElement,
+    expectedHostId: string,
+    onDropConvId: (convId: string) => void
+  ) => {
+    el.addEventListener("dragover", (ev) => {
+      if (ev.dataTransfer?.types?.includes("text/pidev-remote-conv")) {
+        ev.preventDefault();
+        ev.dataTransfer.dropEffect = "move";
+        el.classList.add("drag-over");
+      }
+    });
+    el.addEventListener("dragleave", () => el.classList.remove("drag-over"));
+    el.addEventListener("drop", (ev) => {
+      el.classList.remove("drag-over");
+      const raw = ev.dataTransfer?.getData("text/pidev-remote-conv") || "";
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as { hostId?: string; convId?: string };
+        if (parsed.hostId === expectedHostId && parsed.convId) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onDropConvId(parsed.convId);
+        }
+      } catch {
+        // ignore
+      }
+    });
+  };
+
+  treeEl.querySelectorAll<HTMLElement>("[data-sbr-drop-scope]").forEach((el) => {
+    const hid = el.dataset.sbrHost || "";
+    const projId = el.dataset.sbrProj || "";
+    const fullPath = el.dataset.sbrFull || "";
+    if (!hid || !projId || !fullPath) return;
+    bindRemoteConvDrop(el, hid, (convId) => {
+      void moveRemoteConversation(hid, convId, projId, fullPath);
+    });
+  });
+
+  treeEl.querySelectorAll<HTMLElement>("[data-sbr-drop-standalone]").forEach((el) => {
+    const hid = el.dataset.sbrHost || "";
+    if (!hid) return;
+    bindRemoteConvDrop(el, hid, (convId) => {
+      void moveRemoteConversation(hid, convId, null, null);
+    });
+  });
+
+  // Standalone conversation rows (click, double-click rename, hover actions, right-click menu, drag)
+  treeEl.querySelectorAll<HTMLElement>("[data-sbr-conv-row]").forEach((row) => {
+    const hid = row.dataset.sbrHost || "";
+    const hlbl = row.dataset.sbrLabel || hid;
+    const cid = row.dataset.sbrConv || "";
+    const curTitle = row.dataset.sbrTitle || "Untitled";
+    const editKey = `${hid}::${cid}`;
+
+    const activeInp = row.querySelector<HTMLInputElement>("input.ws-sbr-ren-in");
+    if (activeInp) {
+      setTimeout(() => {
+        activeInp.focus();
+        activeInp.select();
+      }, 0);
+      let done = false;
+      const commit = async (save: boolean) => {
+        if (done) return;
+        done = true;
+        W.remoteEditingConvKey = null;
+        const next = activeInp.value.trim();
+        if (save && next && next !== curTitle) {
+          try {
+            const res = await localJson<{
+              projects?: Array<{ id: string; name: string; path: string }>;
+              conversations?: HostConversationRef[];
+            }>(
+              `/api/remote/${encodeURIComponent(hid)}/api/conversations/${encodeURIComponent(cid)}/rename`,
+              { method: "POST", body: { title: next } }
+            );
+            const prev = W.pickerWorkspaces.get(hid);
+            W.pickerWorkspaces.set(hid, {
+              projects: res.projects || prev?.projects || [],
+              conversations: res.conversations || prev?.conversations || [],
+              loading: false,
+              error: null,
+            });
+          } catch (err) {
+            showNotice((err as Error).message, true);
+          }
+        }
+        renderSidebarRemotePcs();
+      };
+      activeInp.addEventListener("click", (ev) => ev.stopPropagation());
+      activeInp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void commit(true);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          void commit(false);
+        }
+      });
+      activeInp.addEventListener("blur", () => void commit(true));
+      return;
+    }
+
+    row.addEventListener("dragstart", (ev) => {
+      ev.stopPropagation();
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = "move";
+        ev.dataTransfer.setData(
+          "text/pidev-remote-conv",
+          JSON.stringify({ hostId: hid, convId: cid })
+        );
+      }
+    });
+
+    row.addEventListener("dblclick", (ev) => {
+      ev.stopPropagation();
+      W.remoteEditingConvKey = editKey;
+      renderSidebarRemotePcs();
+    });
+
+    row.addEventListener("click", (ev) => {
+      const act = (ev.target as HTMLElement).closest<HTMLElement>("[data-sbr-conv-act]")
+        ?.dataset.sbrConvAct;
+      if (act === "ren") {
+        ev.stopPropagation();
+        W.remoteEditingConvKey = editKey;
+        renderSidebarRemotePcs();
+        return;
+      }
+      if (act === "mv") {
+        ev.stopPropagation();
+        openRemoteMoveModal(hid, hlbl, cid, curTitle);
+        return;
+      }
+      if (act === "del") {
+        ev.stopPropagation();
+        void deleteRemoteConversation(hid, cid);
+        return;
+      }
       openRemoteConvInMainPane(hid, hlbl, cid);
     });
-    btn.addEventListener("contextmenu", (ev) => {
+
+    row.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const hid = btn.dataset.sbrHost || "";
-      const hlbl = btn.dataset.sbrLabel || hid;
-      const cid = btn.dataset.sbrConv || "";
-      const curTitle = btn.querySelector(".ws-sbr-conv-title")?.textContent || "Untitled";
-      if (!hid || !cid) return;
-      openRemoteConvContextMenu(hid, hlbl, cid, curTitle, btn, ev.clientX, ev.clientY);
+      openRemoteConvContextMenu(hid, hlbl, cid, curTitle, ev.clientX, ev.clientY);
     });
   });
 }
@@ -1636,21 +2035,21 @@ function openRemoteConvContextMenu(
   hostLabel: string,
   convId: string,
   currentTitle: string,
-  rowBtn: HTMLButtonElement,
   clientX: number,
   clientY: number
 ): void {
   const menu = elById("tabContextMenu");
   if (!menu) return;
   menu.innerHTML = `
-    <button type="button" class="ctx-item" data-act="ren">Rename</button>
-    <button type="button" class="ctx-item" data-act="mv">Move to Folder</button>
+    <button type="button" class="ctx-item" data-act="ren">이름 바꾸기</button>
+    <button type="button" class="ctx-item" data-act="mv">폴더로 이동</button>
     <div class="ctx-sep"></div>
-    <button type="button" class="ctx-item danger" data-act="del">Delete</button>
+    <button type="button" class="ctx-item danger" data-act="del">삭제</button>
   `;
   menu.querySelector<HTMLButtonElement>("[data-act='ren']")?.addEventListener("click", () => {
     closeRemoteContextMenu();
-    startInlineRemoteRename(hostId, convId, currentTitle, rowBtn);
+    W.remoteEditingConvKey = `${hostId}::${convId}`;
+    renderSidebarRemotePcs();
   });
   menu.querySelector<HTMLButtonElement>("[data-act='mv']")?.addEventListener("click", () => {
     closeRemoteContextMenu();
@@ -1665,63 +2064,6 @@ function openRemoteConvContextMenu(
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
   menu.classList.add("open");
-}
-
-function startInlineRemoteRename(
-  hostId: string,
-  convId: string,
-  currentTitle: string,
-  rowBtn: HTMLButtonElement
-): void {
-  const titleEl = rowBtn.querySelector<HTMLElement>(".ws-sbr-conv-title");
-  if (!titleEl) return;
-  const inp = document.createElement("input");
-  inp.type = "text";
-  inp.className = "ws-sbr-ren-in";
-  inp.value = currentTitle;
-  titleEl.replaceWith(inp);
-  inp.focus();
-  inp.select();
-
-  let done = false;
-  const commit = async (save: boolean) => {
-    if (done) return;
-    done = true;
-    const next = inp.value.trim();
-    if (save && next && next !== currentTitle) {
-      try {
-        const res = await localJson<{
-          projects?: Array<{ id: string; name: string; path: string }>;
-          conversations?: HostConversationRef[];
-        }>(
-          `/api/remote/${encodeURIComponent(hostId)}/api/conversations/${encodeURIComponent(convId)}/rename`,
-          { method: "POST", body: { title: next } }
-        );
-        const prev = W.pickerWorkspaces.get(hostId);
-        W.pickerWorkspaces.set(hostId, {
-          projects: res.projects || prev?.projects || [],
-          conversations: res.conversations || prev?.conversations || [],
-          loading: false,
-          error: null,
-        });
-      } catch (err) {
-        showNotice((err as Error).message, true);
-      }
-    }
-    renderSidebarRemotePcs();
-  };
-
-  inp.addEventListener("click", (ev) => ev.stopPropagation());
-  inp.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") {
-      ev.preventDefault();
-      void commit(true);
-    } else if (ev.key === "Escape") {
-      ev.preventDefault();
-      void commit(false);
-    }
-  });
-  inp.addEventListener("blur", () => void commit(true));
 }
 
 function openRemoteMoveModal(
@@ -2039,6 +2381,8 @@ function openRemoteAddProjectModal(hostId: string, hostLabel: string): void {
         });
         W.sbRemoteCollapsed.delete(`pc::${hostId}`);
         if (res.project?.id && res.project?.path) {
+          W.remoteExpandedDirs.add(`${hostId}::${res.project.path}`);
+          await fetchRemoteDirItems(hostId, res.project.path, "", res.project.path);
           openRemoteHomeInMainPane(hostId, hostLabel, {
             projectId: res.project.id,
             scopePath: res.project.path,
@@ -2067,41 +2411,6 @@ function openRemoteAddProjectModal(hostId: string, hostLabel: string): void {
   void loadDir("");
 }
 
-async function createRemoteConversation(
-  hostId: string,
-  hostLabel: string,
-  projectId: string | null,
-  scopePath: string | null,
-  folderKey: string
-): Promise<void> {
-  try {
-    const res = await localJson<{
-      conversation?: HostConversationRef;
-      projects?: Array<{ id: string; name: string; path: string }>;
-      conversations?: HostConversationRef[];
-    }>(`/api/remote/${encodeURIComponent(hostId)}/api/conversations`, {
-      method: "POST",
-      body: { projectId, scopePath },
-    });
-    const prev = W.pickerWorkspaces.get(hostId);
-    W.pickerWorkspaces.set(hostId, {
-      projects: res.projects || prev?.projects || [],
-      conversations: res.conversations || prev?.conversations || [],
-      loading: false,
-      error: null,
-    });
-    W.sbRemoteCollapsed.delete(`pc::${hostId}`);
-    if (folderKey) W.sbRemoteCollapsed.delete(folderKey);
-    if (res.conversation?.id) {
-      openRemoteConvInMainPane(hostId, hostLabel, res.conversation.id);
-    } else {
-      renderSidebarRemotePcs();
-    }
-  } catch (err) {
-    showNotice((err as Error).message, true);
-  }
-}
-
 async function deleteRemoteConversation(hostId: string, convId: string): Promise<void> {
   try {
     const res = await localJson<{
@@ -2119,7 +2428,7 @@ async function deleteRemoteConversation(hostId: string, convId: string): Promise
       error: null,
     });
     if (W.mainRemote && W.mainRemote.hostId === hostId && W.mainRemote.convId === convId) {
-      closeMainRemotePane();
+      openRemoteHomeInMainPane(hostId, W.mainRemote.hostLabel);
     }
     for (const p of [...W.splitPanes]) {
       if (p.mode === "chat" && p.hostId === hostId && p.convId === convId) {
@@ -2991,6 +3300,10 @@ const WORKSPACE_UI_CSS = `
 .ws-sbr-conv:hover { background:var(--bg-hover, #e9effc); color:var(--text-strong); }
 .ws-sbr-conv.active { background:var(--bg-active, #e0e7ff); color:var(--accent-hover, #4338ca); font-weight:600; }
 .ws-sbr-conv-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ws-sbr-body { padding:2px 0 6px 6px; border-left:1px solid var(--border); margin-left:9px; }
+.ws-sbr-sec-hdr { padding-left:6px !important; }
+.ws-sbr-sec-lbl { cursor:pointer; }
+.ws-sbr-sec-lbl:hover { color:var(--accent); }
 .ws-sbr-subhdr { display:flex; align-items:center; justify-content:space-between; padding:6px 6px 2px 14px; }
 .ws-sbr-subhdr-btn { border:none; background:transparent; padding:1px 4px; border-radius:4px; font-size:10px; font-weight:700; letter-spacing:0.06em; color:var(--subtle); cursor:pointer; text-align:left; }
 .ws-sbr-subhdr-btn:hover, .ws-sbr-subhdr.active .ws-sbr-subhdr-btn { color:var(--accent); background:var(--bg-hover, #e9effc); }
@@ -3077,11 +3390,10 @@ export function attachWorkspaceHost(host: PidevHostApi): void {
 
   installMultiHostFetchInterceptor();
 
-  // If this window is an embedded split pane targeting a remote PC, attach its proxy stream immediately
+  // If this window is an embedded split pane targeting a remote PC, route fetches to that host
   if (IS_EMBED_MODE && EMBED_HOST_ID !== "local") {
     W.activeHostId = EMBED_HOST_ID;
     W.activeHostLabel = EMBED_HOST_LABEL;
-    connectRemoteHostEventStream(EMBED_HOST_ID);
   }
 
   injectHeaderAndSplitChatPane();

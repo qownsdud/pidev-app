@@ -369,11 +369,51 @@ export function listWorkspaceDir(workspaceRoot: string, relDir = ""): DirEntry[]
   return items;
 }
 
+const fileIndexCache = new Map<
+  string,
+  {
+    maxDepth: number;
+    maxFiles: number;
+    expiresAt: number;
+    result: { root: string; files: WorkspaceIndexEntry[]; truncated: boolean };
+  }
+>();
+
+export function invalidateWorkspaceIndexCache(workspaceRoot?: string): void {
+  if (!workspaceRoot) {
+    fileIndexCache.clear();
+    return;
+  }
+  try {
+    const real = fs.realpathSync(workspaceRoot);
+    fileIndexCache.delete(real);
+  } catch {
+    fileIndexCache.clear();
+  }
+}
+
 export function indexWorkspaceFiles(
   workspaceRoot: string,
   { maxDepth = 7, maxFiles = 4000 } = {}
 ): { root: string; files: WorkspaceIndexEntry[]; truncated: boolean } {
   const realRoot = fs.realpathSync(workspaceRoot);
+  const now = Date.now();
+  const cached = fileIndexCache.get(realRoot);
+  if (
+    cached &&
+    cached.expiresAt > now &&
+    cached.maxDepth >= maxDepth &&
+    cached.maxFiles >= maxFiles
+  ) {
+    if (cached.result.files.length <= maxFiles) {
+      return cached.result;
+    }
+    return {
+      root: realRoot,
+      files: cached.result.files.slice(0, maxFiles),
+      truncated: true,
+    };
+  }
   const files: WorkspaceIndexEntry[] = [];
   let truncated = false;
 
@@ -422,7 +462,14 @@ export function indexWorkspaceFiles(
   }
 
   walk(realRoot, 0);
-  return { root: realRoot, files, truncated };
+  const result = { root: realRoot, files, truncated };
+  fileIndexCache.set(realRoot, {
+    maxDepth,
+    maxFiles,
+    expiresAt: Date.now() + 8_000,
+    result,
+  });
+  return result;
 }
 
 export function readWorkspaceFile(workspaceRoot: string, relPath: string): FileReadResult {
@@ -481,6 +528,7 @@ export function writeWorkspaceFile(
   }
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, content, "utf8");
+  invalidateWorkspaceIndexCache(workspaceRoot);
   const stat = fs.statSync(fullPath);
   return {
     ok: true,

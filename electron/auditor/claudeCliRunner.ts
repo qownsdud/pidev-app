@@ -11,6 +11,8 @@ const AUDIT_DISALLOWED_TOOLS = "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,
 const EDIT_TOOLS = "Read,Edit,Write,Glob,Grep";
 
 const probeCache = new Map<string, ClaudeCliProbe>();
+let cachedDefaultBin: { value: string | null; expiresAt: number } | null = null;
+const authStatusCache = new Map<string, { status: ClaudeAuthStatus; expiresAt: number }>();
 
 function resolveClaudeBin(binOverride?: string | null): string | null {
   if (binOverride !== undefined && binOverride !== null) {
@@ -20,8 +22,14 @@ function resolveClaudeBin(binOverride?: string | null): string | null {
   if (envBin !== undefined) {
     return envBin && fs.existsSync(envBin) ? envBin : null;
   }
+  const now = Date.now();
+  if (cachedDefaultBin && cachedDefaultBin.expiresAt > now) {
+    return cachedDefaultBin.value;
+  }
   enrichProcessPath();
-  return findExecutable("claude");
+  const found = findExecutable("claude");
+  cachedDefaultBin = { value: found, expiresAt: now + 30_000 };
+  return found;
 }
 
 /**
@@ -75,6 +83,8 @@ export function probeClaudeCli(binOverride?: string | null, force = false): Clau
 
 export function clearClaudeProbeCache(): void {
   probeCache.clear();
+  cachedDefaultBin = null;
+  authStatusCache.clear();
 }
 
 export interface ClaudeAuthStatus {
@@ -90,10 +100,16 @@ export interface ClaudeAuthStatus {
 /**
  * Checks Claude Code CLI authentication status at 0 tokens via `claude auth status --json`.
  */
-export function getClaudeAuthStatus(binOverride?: string | null): ClaudeAuthStatus {
+export function getClaudeAuthStatus(binOverride?: string | null, force = false): ClaudeAuthStatus {
+  const cacheKey = binOverride ?? "<default>";
+  const now = Date.now();
+  if (!force) {
+    const hit = authStatusCache.get(cacheKey);
+    if (hit && hit.expiresAt > now) return hit.status;
+  }
   const probe = probeClaudeCli(binOverride, false);
   if (!probe.installed || !probe.binPath) {
-    return {
+    const miss: ClaudeAuthStatus = {
       installed: false,
       loggedIn: false,
       email: null,
@@ -102,6 +118,8 @@ export function getClaudeAuthStatus(binOverride?: string | null): ClaudeAuthStat
       authMethod: null,
       error: probe.error || "claude CLI 미설치",
     };
+    authStatusCache.set(cacheKey, { status: miss, expiresAt: now + 30_000 });
+    return miss;
   }
   const res = spawnSync(probe.binPath, ["auth", "status", "--json"], {
     encoding: "utf8",
@@ -137,7 +155,7 @@ export function getClaudeAuthStatus(binOverride?: string | null): ClaudeAuthStat
         typeof parsed.authMethod === "string" && parsed.authMethod.trim()
           ? parsed.authMethod.trim()
           : null;
-      return {
+      const okStatus: ClaudeAuthStatus = {
         installed: true,
         loggedIn: Boolean(parsed.loggedIn),
         email,
@@ -145,11 +163,13 @@ export function getClaudeAuthStatus(binOverride?: string | null): ClaudeAuthStat
         subscriptionType,
         authMethod,
       };
+      authStatusCache.set(cacheKey, { status: okStatus, expiresAt: now + 60_000 });
+      return okStatus;
     } catch {
       // fall through
     }
   }
-  return {
+  const failStatus: ClaudeAuthStatus = {
     installed: true,
     loggedIn: false,
     email: null,
@@ -158,6 +178,8 @@ export function getClaudeAuthStatus(binOverride?: string | null): ClaudeAuthStat
     authMethod: null,
     error: (res.stderr || raw || "Claude 인증 상태 확인 실패").trim().slice(0, 200),
   };
+  authStatusCache.set(cacheKey, { status: failStatus, expiresAt: now + 20_000 });
+  return failStatus;
 }
 
 /**

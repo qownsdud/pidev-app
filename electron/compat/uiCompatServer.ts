@@ -1879,7 +1879,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     }
   }
 
-  function openCompatSession(conv: ConversationEntry, opts: { passive?: boolean } = {}) {
+  function openCompatSession(
+    conv: ConversationEntry,
+    opts: { passive?: boolean; isNew?: boolean } = {}
+  ) {
     if (!opts.passive) {
       activeCwd = conv.cwd;
       activeConversationId = conv.id;
@@ -1887,10 +1890,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     }
 
     const sess = ensureSessionObject(conv);
-    if (sess.touchedFiles.size === 0) {
+    if (!opts.isNew && sess.touchedFiles.size === 0) {
       restoreTouchedFilesFromHistory(sess);
     }
-    const messages = readSessionMessages(conv.id);
+    const messages = opts.isNew ? [] : readSessionMessages(conv.id);
     const modelOpt = findUiModelOption(sess.uiModelId);
 
     const stateData = {
@@ -2220,7 +2223,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           scopePath: (body.scopePath as string) || null,
           title: body.title as string | undefined,
         });
-        const session = openCompatSession(conversation);
+        const session = openCompatSession(conversation, { isNew: true });
         broadcast("workspace", store);
         sendJson(res, 200, { ok: true, conversation, ...store, ...session });
       } catch (e) {

@@ -31,12 +31,14 @@ import {
 } from "./auditService.ts";
 import {
   ClaudeCliRunner,
+  clearClaudeProbeCache,
   getClaudeAuthStatus,
   getClaudeSessionUsage,
   probeClaudeCli,
   runClaudeAuthLogout,
   startClaudeAuthLogin,
 } from "./claudeCliRunner.ts";
+import { getPaths } from "../shared/paths.ts";
 import { parseSerenaSymbolNames } from "./localFacts.ts";
 import {
   collectGitDiff,
@@ -660,10 +662,20 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
                 : path.relative(realRoot, realCwd).replace(/\\/g, "/");
           }
         }
+        const emptyWsRoot = (() => {
+          try {
+            const ew = getPaths().emptyWorkspace;
+            return fs.existsSync(ew) ? fs.realpathSync(ew) : ew;
+          } catch {
+            return getPaths().emptyWorkspace;
+          }
+        })();
+        const isStandaloneEmpty = Boolean(realRoot && realRoot === emptyWsRoot);
         const probe = claudeRunner.probe();
         const claudeAuth = getClaudeAuthStatus(ctx.claudeBinPath);
         const settings = ctx.getSettings(root);
-        const changedFiles = realRoot ? collectGitDiff(realRoot, 1024).changedFiles : [];
+        const changedFiles =
+          realRoot && !isStandaloneEmpty ? collectGitDiff(realRoot, 1024).changedFiles : [];
         const tabsStore = readClaudeTabsStore();
         const claudeTabs = convId ? (tabsStore[convId] ?? null) : null;
         ctx.sendJson(res, 200, {
@@ -680,13 +692,14 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           scopeDir,
           scopeRelPrefix,
           claudeTabs,
-          snapshot: realRoot ? getSnapshot(realRoot) : null,
+          snapshot: realRoot && !isStandaloneEmpty ? getSnapshot(realRoot) : null,
         });
         return true;
       }
 
       if (req.method === "GET" && pathname === "/api/auditor/claude-auth/status") {
-        const auth = getClaudeAuthStatus(ctx.claudeBinPath);
+        const force = url.searchParams.get("force") === "1";
+        const auth = getClaudeAuthStatus(ctx.claudeBinPath, force);
         ctx.sendJson(res, 200, { ok: true, auth });
         return true;
       }
@@ -711,7 +724,8 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         }
         case "/api/auditor/claude-auth/login": {
           const started = startClaudeAuthLogin(ctx.claudeBinPath, () => {
-            const auth = getClaudeAuthStatus(ctx.claudeBinPath);
+            clearClaudeProbeCache();
+            const auth = getClaudeAuthStatus(ctx.claudeBinPath, true);
             ctx.broadcast("auditor", { type: "claude_auth_done", auth });
           });
           if (!started.ok) {
@@ -723,7 +737,8 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         }
         case "/api/auditor/claude-auth/logout": {
           const out = runClaudeAuthLogout(ctx.claudeBinPath);
-          const auth = getClaudeAuthStatus(ctx.claudeBinPath);
+          clearClaudeProbeCache();
+          const auth = getClaudeAuthStatus(ctx.claudeBinPath, true);
           ctx.broadcast("auditor", { type: "claude_auth_done", auth });
           ctx.sendJson(res, 200, { ...out, auth });
           return true;

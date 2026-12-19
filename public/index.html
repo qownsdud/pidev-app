@@ -1791,12 +1791,21 @@
       }
     }
 
-    async function loadFileIndex(rootDir) {
-      state.fileIndex.root = rootDir || null;
+    async function loadFileIndex(rootDir, { force = false } = {}) {
+      if (!rootDir) {
+        state.fileIndex.root = null;
+        state.fileIndex.byRelPath.clear();
+        state.fileIndex.byBasename.clear();
+        state.fileIndex.extraResolved.clear();
+        return;
+      }
+      if (!force && state.fileIndex.root === rootDir && state.fileIndex.byRelPath.size > 0) {
+        return;
+      }
+      state.fileIndex.root = rootDir;
       state.fileIndex.byRelPath.clear();
       state.fileIndex.byBasename.clear();
       state.fileIndex.extraResolved.clear();
-      if (!rootDir) return;
       try {
         const res = await fetch(`/api/files/index?root=${encodeURIComponent(rootDir)}`);
         if (!res.ok) return;
@@ -4144,7 +4153,7 @@
               ico.classList.add("ws-spin-once");
             }
             await fetchDirItems(proj.path, "", proj.path);
-            loadFileIndex(proj.path);
+            loadFileIndex(proj.path, { force: true });
             setTimeout(() => renderSidebar(), 420);
             return;
           }
@@ -4249,6 +4258,12 @@
           renderSidebar();
         };
 
+        row.oncontextmenu = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openTabContextMenu(c, e.clientX, e.clientY);
+        };
+
         row.onclick = (e) => {
           const act = e.target.closest("[data-act]")?.dataset.act;
           if (act === "ren") {
@@ -4292,6 +4307,7 @@
       menu.querySelector("[data-act='ren']").onclick = () => {
         closeTabContextMenu();
         state.editingConvId = conv.id;
+        renderSidebar();
         renderScopeTabs();
         refreshScopePickerIfVisible();
       };
@@ -4779,9 +4795,14 @@
 
     const _embedParams = new URLSearchParams(window.location.search);
     const IS_EMBED_SPLIT = _embedParams.get("embed") === "1";
+    const EMBED_PANE_KEY = _embedParams.get("paneId") || "";
     const EMBED_CONV_ID = _embedParams.get("conv") || "";
     const EMBED_PROJECT_ID = _embedParams.get("projectId") || "";
     const EMBED_SCOPE_PATH = _embedParams.get("scopePath") || "";
+    const EMBED_ACTION = _embedParams.get("action") || "";
+    const EMBED_FILE_ROOT = _embedParams.get("fileRoot") || "";
+    const EMBED_FILE_REL = _embedParams.get("fileRel") || "";
+    const EMBED_FILE_FULL = _embedParams.get("fileFull") || "";
     if (IS_EMBED_SPLIT) {
       document.documentElement.classList.add("pidev-embed");
     }
@@ -6275,7 +6296,12 @@
       if (!document.hidden) ackActiveIfViewing();
     });
 
-    const es = new EventSource("/api/events");
+    const EMBED_HOST_PARAM = _embedParams.get("host") || "local";
+    const es = new EventSource(
+      IS_EMBED_SPLIT && EMBED_HOST_PARAM !== "local"
+        ? `/api/remote/${encodeURIComponent(EMBED_HOST_PARAM)}/api/events`
+        : "/api/events"
+    );
     function resetToWelcomeScreen() {
       state.activeConversationId = null;
       state.activeProjectId = null;
@@ -6321,6 +6347,8 @@
       loadWorkspace,
       selectScope,
       openConversation,
+      openNewConvModal,
+      fileIconSvg,
       closeActiveConversation: resetToWelcomeScreen,
       triggerGoogleLogin,
       isGoogleLoggedIn: () => Boolean(authLoggedIn),
@@ -6762,11 +6790,85 @@
       window.addEventListener("blur", closeMenu);
     })();
 
-    loadWorkspace().then(() => {
-      if (IS_EMBED_SPLIT && EMBED_CONV_ID) {
-        openConversation(EMBED_CONV_ID);
-      } else if (IS_EMBED_SPLIT && EMBED_PROJECT_ID && EMBED_SCOPE_PATH) {
-        selectScope(EMBED_PROJECT_ID, EMBED_SCOPE_PATH);
+    function notifyEmbedParentState() {
+      if (!IS_EMBED_SPLIT || EMBED_PANE_KEY !== "__main_remote__") return;
+      try {
+        window.parent.postMessage(
+          {
+            type: "pidev:remote-active-state",
+            hostId: _embedParams.get("host") || "",
+            activeConversationId: state.activeConversationId || null,
+            activeProjectId: state.activeProjectId || null,
+            activeScopePath: state.activeScopePath || null,
+            viewerFullPath: state.viewerState?.fullPath || null,
+          },
+          "*"
+        );
+      } catch {}
+    }
+
+    if (IS_EMBED_SPLIT) {
+      let lastReportedKey = "";
+      setInterval(() => {
+        const k = [
+          state.activeConversationId || "",
+          state.activeProjectId || "",
+          state.activeScopePath || "",
+          state.viewerState?.fullPath || "",
+        ].join("|");
+        if (k !== lastReportedKey) {
+          lastReportedKey = k;
+          notifyEmbedParentState();
+        }
+      }, 250);
+
+      window.addEventListener("message", async (ev) => {
+        if (ev.origin !== window.location.origin) return;
+        const msg = ev.data;
+        if (!msg || typeof msg !== "object" || msg.type !== "pidev:embed-cmd") return;
+        if (msg.cmd === "open-conv" && msg.convId) {
+          await openConversation(msg.convId);
+        } else if (msg.cmd === "select-scope" && msg.projectId && msg.scopePath) {
+          await selectScope(msg.projectId, msg.scopePath);
+        } else if (msg.cmd === "new-conv-modal") {
+          if (msg.projectId && msg.scopePath) {
+            if (state.activeProjectId !== msg.projectId || state.activeScopePath !== msg.scopePath) {
+              await selectScope(msg.projectId, msg.scopePath);
+            }
+            openNewConvModal(msg.projectId, msg.scopePath);
+          } else {
+            resetToWelcomeScreen();
+            openNewConvModal(null, null);
+          }
+        } else if (msg.cmd === "open-file" && msg.projectRoot && msg.relPath && msg.fullPath) {
+          await openFileViewer(msg.projectRoot, msg.relPath, msg.fullPath);
+        } else if (msg.cmd === "show-home") {
+          resetToWelcomeScreen();
+        }
+        notifyEmbedParentState();
+      });
+    }
+
+    loadWorkspace().then(async () => {
+      if (IS_EMBED_SPLIT) {
+        if (EMBED_CONV_ID) {
+          await openConversation(EMBED_CONV_ID);
+        } else if (EMBED_PROJECT_ID && EMBED_SCOPE_PATH) {
+          await selectScope(EMBED_PROJECT_ID, EMBED_SCOPE_PATH);
+          if (EMBED_ACTION === "new-conv") {
+            openNewConvModal(EMBED_PROJECT_ID, EMBED_SCOPE_PATH);
+          } else if (EMBED_ACTION === "open-file" && EMBED_FILE_ROOT && EMBED_FILE_REL && EMBED_FILE_FULL) {
+            await openFileViewer(EMBED_FILE_ROOT, EMBED_FILE_REL, EMBED_FILE_FULL);
+          }
+        } else if (EMBED_ACTION === "new-conv") {
+          openNewConvModal(null, null);
+        } else if (EMBED_ACTION === "open-file" && EMBED_FILE_ROOT && EMBED_FILE_REL && EMBED_FILE_FULL) {
+          await openFileViewer(EMBED_FILE_ROOT, EMBED_FILE_REL, EMBED_FILE_FULL);
+        }
+        try {
+          window.parent.postMessage({ type: "pidev:embed-ready", paneId: EMBED_PANE_KEY }, "*");
+        } catch {}
+        notifyEmbedParentState();
       }
     });
     if (!IS_EMBED_SPLIT) {

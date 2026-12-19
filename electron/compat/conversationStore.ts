@@ -343,7 +343,7 @@ export function createConversation(opts: {
   };
   store.conversations.unshift(conv);
   saveCompatStore(store);
-  ensureSessionJsonl(conv.id, conv.cwd);
+  writeFreshSessionJsonl(conv.id, conv.cwd);
   return { conversation: conv, store };
 }
 
@@ -496,6 +496,7 @@ export function deleteConversation(convId: string): CompatWorkspaceData {
   store.conversations = store.conversations.filter((c) => c.id !== convId);
   saveCompatStore(store);
   const sessionFile = findSessionJsonlPath(convId);
+  sessionPathCache.delete(convId);
   if (sessionFile && fs.existsSync(sessionFile)) {
     try {
       fs.unlinkSync(sessionFile);
@@ -508,11 +509,32 @@ export function deleteConversation(convId: string): CompatWorkspaceData {
 
 // --- Session JSONL Transcript Management ---
 
+const sessionPathCache = new Map<string, string>();
+
+function writeFreshSessionJsonl(convId: string, cwd: string): string {
+  const p = path.join(getSessionsDir(), `${convId}.jsonl`);
+  const hdr = {
+    type: "session",
+    id: convId,
+    cwd,
+    timestamp: new Date().toISOString(),
+  };
+  fs.writeFileSync(p, JSON.stringify(hdr) + "\n", "utf8");
+  sessionPathCache.set(convId, p);
+  return p;
+}
+
 export function findSessionJsonlPath(convId: string): string | null {
+  const cached = sessionPathCache.get(convId);
+  if (cached && fs.existsSync(cached)) return cached;
+
   const dir = getSessionsDir();
   if (!fs.existsSync(dir)) return null;
   const direct = path.join(dir, `${convId}.jsonl`);
-  if (fs.existsSync(direct)) return direct;
+  if (fs.existsSync(direct)) {
+    sessionPathCache.set(convId, direct);
+    return direct;
+  }
 
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (!ent.isFile() || !ent.name.endsWith(".jsonl")) continue;
@@ -524,6 +546,7 @@ export function findSessionJsonlPath(convId: string): string | null {
       const firstLine = nl === -1 ? content : content.slice(0, nl);
       const hdr = JSON.parse(firstLine) as { type?: string; id?: string };
       if (hdr && hdr.type === "session" && hdr.id === convId) {
+        sessionPathCache.set(convId, full);
         return full;
       }
     } catch {
@@ -536,15 +559,7 @@ export function findSessionJsonlPath(convId: string): string | null {
 export function ensureSessionJsonl(convId: string, cwd: string): string {
   const existing = findSessionJsonlPath(convId);
   if (existing) return existing;
-  const p = path.join(getSessionsDir(), `${convId}.jsonl`);
-  const hdr = {
-    type: "session",
-    id: convId,
-    cwd,
-    timestamp: new Date().toISOString(),
-  };
-  fs.writeFileSync(p, JSON.stringify(hdr) + "\n", "utf8");
-  return p;
+  return writeFreshSessionJsonl(convId, cwd);
 }
 
 function getActiveBranchEntries(rawLines: string[]): {
