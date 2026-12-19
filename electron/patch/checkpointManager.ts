@@ -42,11 +42,17 @@ function sanitizeShotDirName(shotId: string): string {
 
 export class CheckpointManager {
   private readonly checkpointsRoot: string;
+  private readonly fallbackRoots: string[];
   private readonly maxShotsPerWorkspace: number;
 
-  constructor(checkpointsRoot?: string, maxShotsPerWorkspace = 30) {
+  constructor(
+    checkpointsRoot?: string,
+    maxShotsPerWorkspace = 30,
+    fallbackRoots: string[] = []
+  ) {
     this.checkpointsRoot =
       checkpointsRoot || path.join(getPaths().pidevDataDir, "checkpoints");
+    this.fallbackRoots = fallbackRoots.filter((r) => r && r !== this.checkpointsRoot);
     this.maxShotsPerWorkspace = maxShotsPerWorkspace;
   }
 
@@ -57,7 +63,13 @@ export class CheckpointManager {
   getShotDir(workspaceRoot: string, shotId: string): string {
     const wsHash = computeWorkspaceHash(workspaceRoot);
     const safeShot = sanitizeShotDirName(shotId);
-    return path.join(this.checkpointsRoot, wsHash, safeShot);
+    const primary = path.join(this.checkpointsRoot, wsHash, safeShot);
+    if (fs.existsSync(path.join(primary, "manifest.json"))) return primary;
+    for (const fb of this.fallbackRoots) {
+      const cand = path.join(fb, wsHash, safeShot);
+      if (fs.existsSync(path.join(cand, "manifest.json"))) return cand;
+    }
+    return primary;
   }
 
   hasCheckpoint(workspaceRoot: string, shotId: string): boolean {

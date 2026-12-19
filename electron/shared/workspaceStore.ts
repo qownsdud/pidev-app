@@ -341,6 +341,7 @@ export function listWorkspaceDir(workspaceRoot: string, relDir = ""): DirEntry[]
   const items: DirEntry[] = [];
 
   for (const ent of entries) {
+    if (ent.name === ".git") continue;
     if (ent.isDirectory() && IGNORED_DIRS.has(ent.name)) continue;
     const itemFull = path.join(fullPath, ent.name);
     let st: fs.Stats;
@@ -397,6 +398,7 @@ export function indexWorkspaceFiles(
         return;
       }
       const full = path.join(dir, ent.name);
+      if (ent.name === ".git") continue;
       if (ent.isDirectory()) {
         if (IGNORED_DIRS.has(ent.name)) continue;
         if (depth < maxDepth) walk(full, depth + 1);

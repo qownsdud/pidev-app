@@ -24,6 +24,7 @@ export interface ConversationEntry {
   tabOrder?: number;
   modelStrategy?: string;
   verifyPolicy?: string;
+  refWorkspaces?: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -136,7 +137,10 @@ export function loadCompatStore(): CompatWorkspaceData {
 
 export function saveCompatStore(store: CompatWorkspaceData): void {
   const p = getStorePath();
-  fs.writeFileSync(p, JSON.stringify(store, null, 2) + "\n", "utf8");
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+  fs.writeFileSync(tmp, JSON.stringify(store, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, p);
 }
 
 export function updateCompatSettings(
@@ -186,9 +190,14 @@ export function getAllowedRoots(): string[] {
   addRoot(paths.emptyWorkspace);
   addRoot(attBase);
 
-  for (const proj of store.projects) addRoot(proj.path);
+  for (const proj of store.projects) {
+    addRoot(proj.path);
+  }
   for (const conv of store.conversations) {
     addRoot(conv.cwd);
+    if (Array.isArray(conv.refWorkspaces)) {
+      for (const rw of conv.refWorkspaces) addRoot(rw);
+    }
     if (conv.scopePath) {
       try {
         const st = fs.statSync(conv.scopePath);
@@ -273,8 +282,9 @@ export function resolveScope(
 
   const realRoot = fs.realpathSync(proj.path);
   const target = scopePath ? fs.realpathSync(path.resolve(scopePath)) : realRoot;
-  if (target !== realRoot && !target.startsWith(realRoot + path.sep)) {
-    throw new Error("프로젝트 디렉터리 밖의 경로는 선택할 수 없습니다.");
+  const insideProject = target === realRoot || target.startsWith(realRoot + path.sep);
+  if (!insideProject) {
+    throw new Error("프로젝트 밖의 경로는 선택할 수 없습니다.");
   }
   const stat = fs.statSync(target);
   const isFile = stat.isFile();
@@ -374,6 +384,52 @@ export function renameConversation(
   if (!conv) throw new Error("대화를 찾을 수 없습니다.");
   conv.title = nextTitle;
   conv.customTitle = true;
+  conv.updatedAt = Date.now();
+  saveCompatStore(store);
+  return { conversation: conv, store };
+}
+
+export function updateConversationRefWorkspaces(
+  convId: string,
+  opts: { addPath?: string; removePath?: string; setPaths?: string[] }
+): { conversation: ConversationEntry; store: CompatWorkspaceData } {
+  const store = loadCompatStore();
+  const conv = store.conversations.find((c) => c.id === convId);
+  if (!conv) throw new Error("대화를 찾을 수 없습니다.");
+
+  const current = new Set<string>(Array.isArray(conv.refWorkspaces) ? conv.refWorkspaces : []);
+
+  const normalizeDir = (raw: string): string => {
+    const resolved = fs.realpathSync(path.resolve(String(raw || "").trim()));
+    if (!fs.statSync(resolved).isDirectory()) {
+      throw new Error(`디렉터리가 아닙니다: ${raw}`);
+    }
+    if (isUnsafeRootOrHome(resolved)) {
+      throw new Error(`루트/홈 디렉터리(${resolved})는 참고 워크스페이스로 추가할 수 없습니다.`);
+    }
+    return resolved;
+  };
+
+  if (Array.isArray(opts.setPaths)) {
+    current.clear();
+    for (const p of opts.setPaths) {
+      if (p && p.trim()) current.add(normalizeDir(p));
+    }
+  }
+  if (opts.addPath && opts.addPath.trim()) {
+    current.add(normalizeDir(opts.addPath));
+  }
+  if (opts.removePath && opts.removePath.trim()) {
+    const target = opts.removePath.trim();
+    current.delete(target);
+    try {
+      current.delete(fs.realpathSync(path.resolve(target)));
+    } catch {
+      // ignore missing path on remove
+    }
+  }
+
+  conv.refWorkspaces = Array.from(current).slice(0, 8);
   conv.updatedAt = Date.now();
   saveCompatStore(store);
   return { conversation: conv, store };

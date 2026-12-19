@@ -46,11 +46,44 @@ export interface PidevRuntimeState {
   lastEditCheckpointId: string | null;
 }
 
+export function resolveSharedDecisionsRoot(workspaceRoot: string): string {
+  const realRoot = fs.existsSync(workspaceRoot)
+    ? fs.realpathSync(workspaceRoot)
+    : path.resolve(workspaceRoot);
+  const commonDir = resolveGitCommonDir(realRoot);
+  if (!commonDir) return realRoot;
+
+  // In a standard repo + linked worktree setup, `commonDir` is `<mainRepo>/.git`
+  if (path.basename(commonDir) === ".git") {
+    const candidateMainRoot = path.dirname(commonDir);
+    try {
+      if (fs.existsSync(candidateMainRoot) && fs.statSync(candidateMainRoot).isDirectory()) {
+        const realMainRoot = fs.realpathSync(candidateMainRoot);
+        if (realMainRoot !== realRoot) {
+          // Confirm `realRoot` is its own worktree top-level (not just a subdir inside `realMainRoot`)
+          const topRes = runGit(realRoot, ["rev-parse", "--show-toplevel"]);
+          if (topRes.ok && topRes.stdout.trim()) {
+            const realTop = fs.realpathSync(topRes.stdout.trim());
+            if (realTop === realRoot) {
+              return realMainRoot;
+            }
+          }
+        }
+      }
+    } catch {
+      // fall back to realRoot
+    }
+  }
+  return realRoot;
+}
+
 export function getPidevPaths(workspaceRoot: string): PidevPaths {
   const dir = path.join(workspaceRoot, PIDEV_DIR_NAME);
+  const sharedRoot = resolveSharedDecisionsRoot(workspaceRoot);
+  const sharedDir = path.join(sharedRoot, PIDEV_DIR_NAME);
   return {
     dir,
-    decisions: path.join(dir, "decisions.md"),
+    decisions: path.join(sharedDir, "decisions.md"),
     task: path.join(dir, "task.md"),
     archiveDir: path.join(dir, "archive"),
     auditsDir: path.join(dir, "audits"),
@@ -83,38 +116,68 @@ export function resolveGitDir(workspaceRoot: string): string | null {
   if (res.ok && res.stdout.trim()) return res.stdout.trim();
   const dotGit = path.join(workspaceRoot, ".git");
   try {
-    if (fs.existsSync(dotGit) && fs.statSync(dotGit).isDirectory()) return dotGit;
+    if (fs.existsSync(dotGit)) {
+      const st = fs.statSync(dotGit);
+      if (st.isDirectory()) return dotGit;
+      if (st.isFile()) {
+        const raw = fs.readFileSync(dotGit, "utf8").trim();
+        const m = raw.match(/^gitdir:\s*(.+)$/i);
+        if (m) return path.resolve(workspaceRoot, m[1].trim());
+      }
+    }
   } catch {
     return null;
   }
   return null;
 }
 
-/** Registers `.pidev/` in `.git/info/exclude` (never touches the tracked `.gitignore`). */
+/**
+ * Returns the shared `$GIT_COMMON_DIR` (`<mainRepo>/.git` across all linked worktrees).
+ * Git reads `info/exclude` exclusively from `$GIT_COMMON_DIR/info/exclude`.
+ */
+export function resolveGitCommonDir(workspaceRoot: string): string | null {
+  const res = runGit(workspaceRoot, ["rev-parse", "--git-common-dir"]);
+  if (res.ok && res.stdout.trim()) {
+    const raw = res.stdout.trim();
+    const abs = path.isAbsolute(raw) ? raw : path.resolve(workspaceRoot, raw);
+    try {
+      return fs.existsSync(abs) ? fs.realpathSync(abs) : abs;
+    } catch {
+      return abs;
+    }
+  }
+  return resolveGitDir(workspaceRoot);
+}
+
+/** Registers `.pidev/` in `.git/info/exclude` (uses common git dir for worktrees; never touches `.gitignore`). */
 export function ensureGitInfoExclude(workspaceRoot: string): { registered: boolean; excludePath: string | null } {
-  const gitDir = resolveGitDir(workspaceRoot);
-  if (!gitDir) return { registered: false, excludePath: null };
-  const infoDir = path.join(gitDir, "info");
+  const commonGitDir = resolveGitCommonDir(workspaceRoot);
+  if (!commonGitDir) return { registered: false, excludePath: null };
+  const infoDir = path.join(commonGitDir, "info");
   const excludePath = path.join(infoDir, "exclude");
   fs.mkdirSync(infoDir, { recursive: true });
   const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
   const lines = existing.split(/\r?\n/).map((l) => l.trim());
-  if (lines.includes(".pidev/") || lines.includes("/.pidev/") || lines.includes(".pidev")) {
-    return { registered: true, excludePath };
+  if (!lines.includes(".pidev/") && !lines.includes("/.pidev/") && !lines.includes(".pidev")) {
+    const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+    fs.appendFileSync(excludePath, `${prefix}# pidev auditor state (local only)\n.pidev/\n`, "utf8");
   }
-  const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-  fs.appendFileSync(excludePath, `${prefix}# pidev auditor state (local only)\n.pidev/\n`, "utf8");
   return { registered: true, excludePath };
 }
 
 export function ensurePidevState(workspaceRoot: string): PidevPaths & { isGitRepo: boolean } {
   const realRoot = fs.realpathSync(workspaceRoot);
   const p = getPidevPaths(realRoot);
+  fs.mkdirSync(path.dirname(p.decisions), { recursive: true });
   fs.mkdirSync(p.archiveDir, { recursive: true });
   fs.mkdirSync(p.auditsDir, { recursive: true });
   if (!fs.existsSync(p.decisions)) fs.writeFileSync(p.decisions, DECISIONS_TEMPLATE, "utf8");
   if (!fs.existsSync(p.task)) fs.writeFileSync(p.task, TASK_TEMPLATE, "utf8");
   const { registered } = ensureGitInfoExclude(realRoot);
+  const sharedRoot = path.dirname(path.dirname(p.decisions));
+  if (sharedRoot !== realRoot) {
+    ensureGitInfoExclude(sharedRoot);
+  }
   return { ...p, isGitRepo: registered };
 }
 
@@ -179,17 +242,6 @@ export function writeRuntimeState(workspaceRoot: string, patch: Partial<PidevRun
   const next = { ...readRuntimeState(workspaceRoot), ...patch };
   atomicWrite(p.stateFile, JSON.stringify(next, null, 2) + "\n");
   return next;
-}
-
-/** `[최종 승인]`: archives the current `task.md` and resets it to the empty template (decisions.md is kept). */
-export function archiveAndResetTask(workspaceRoot: string, now = new Date()): { archivedPath: string } {
-  const p = ensurePidevState(workspaceRoot);
-  const stamp = now.toISOString().replace(/[:.]/g, "-");
-  const archivedPath = path.join(p.archiveDir, `${stamp}-task.md`);
-  fs.copyFileSync(p.task, archivedPath);
-  atomicWrite(p.task, TASK_TEMPLATE);
-  writeRuntimeState(workspaceRoot, { latestAuditId: null, lastEditCheckpointId: null });
-  return { archivedPath };
 }
 
 function extractTaskSection(taskMd: string, sectionNumber: number): string[] {
@@ -345,18 +397,18 @@ export function collectGitDiff(workspaceRoot: string, maxChars = 160_000): GitDi
   let diffText = "";
   let changed: ChangedFileEntry[] = [];
   if (hasHead) {
-    diffText = runGit(workspaceRoot, ["diff", "HEAD", "--no-color", "-M", ...pathspec]).stdout;
+    diffText = runGit(workspaceRoot, ["diff", "HEAD", "--relative", "--no-color", "-M", ...pathspec]).stdout;
     changed = parseNameStatus(
-      runGit(workspaceRoot, ["diff", "HEAD", "--name-status", "-M", ...pathspec]).stdout
+      runGit(workspaceRoot, ["diff", "HEAD", "--relative", "--name-status", "-M", ...pathspec]).stdout
     );
   } else {
     diffText =
-      runGit(workspaceRoot, ["diff", "--cached", "--no-color", ...pathspec]).stdout +
-      runGit(workspaceRoot, ["diff", "--no-color", ...pathspec]).stdout;
+      runGit(workspaceRoot, ["diff", "--cached", "--relative", "--no-color", ...pathspec]).stdout +
+      runGit(workspaceRoot, ["diff", "--relative", "--no-color", ...pathspec]).stdout;
     changed = parseNameStatus(
-      runGit(workspaceRoot, ["diff", "--cached", "--name-status", ...pathspec]).stdout +
+      runGit(workspaceRoot, ["diff", "--cached", "--relative", "--name-status", ...pathspec]).stdout +
         "\n" +
-        runGit(workspaceRoot, ["diff", "--name-status", ...pathspec]).stdout
+        runGit(workspaceRoot, ["diff", "--relative", "--name-status", ...pathspec]).stdout
     );
   }
 
@@ -394,12 +446,17 @@ export function collectGitDiff(workspaceRoot: string, maxChars = 160_000): GitDi
 
 /** Reads HEAD content of a tracked file (used by the git-baseline rollback path). */
 export function readHeadFileBuffer(workspaceRoot: string, relPath: string): Buffer | null {
-  const res = spawnSync("git", ["show", `HEAD:${relPath.replace(/\\/g, "/")}`], {
-    cwd: workspaceRoot,
-    timeout: 20_000,
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-  });
-  if (res.status !== 0 || !res.stdout) return null;
-  return Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(String(res.stdout));
+  const cleanRel = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  for (const spec of [`HEAD:./${cleanRel}`, `HEAD:${cleanRel}`]) {
+    const res = spawnSync("git", ["show", spec], {
+      cwd: workspaceRoot,
+      timeout: 20_000,
+      maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
+    });
+    if (res.status === 0 && res.stdout) {
+      return Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(String(res.stdout));
+    }
+  }
+  return null;
 }

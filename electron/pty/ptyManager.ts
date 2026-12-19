@@ -7,10 +7,13 @@ import { enrichProcessPath, findExecutable, getPaths } from "../shared/paths.ts"
 
 interface ManagedPty {
   info: PtySessionInfo;
+  scrollback: string;
   write: (data: string) => void;
   resize: (cols: number, rows: number) => void;
   kill: () => void;
 }
+
+const MAX_PTY_SCROLLBACK_CHARS = 65_536;
 
 const PYTHON_PTY_BRIDGE_SCRIPT = `
 import base64
@@ -133,11 +136,23 @@ export class PtyManager extends EventEmitter {
   private sessions = new Map<string, ManagedPty>();
   private counter = 0;
 
+  private recordAndEmitData(ptyId: string, data: string): void {
+    const sess = this.sessions.get(ptyId);
+    if (sess && data) {
+      sess.scrollback += data;
+      if (sess.scrollback.length > MAX_PTY_SCROLLBACK_CHARS) {
+        sess.scrollback = sess.scrollback.slice(-MAX_PTY_SCROLLBACK_CHARS);
+      }
+    }
+    this.emit("data", { ptyId, data } satisfies PtyDataEvent);
+  }
+
   async createSession(opts: {
     cwd?: string;
     cols?: number;
     rows?: number;
     title?: string;
+    initialCommand?: string;
     preferPythonFallback?: boolean;
   } = {}): Promise<PtySessionInfo> {
     enrichProcessPath();
@@ -173,6 +188,9 @@ export class PtyManager extends EventEmitter {
       });
       if (nodePtySession) {
         this.sessions.set(ptyId, nodePtySession);
+        if (opts.initialCommand?.trim()) {
+          setTimeout(() => this.write(ptyId, `${opts.initialCommand!.trim()}\r`), 60);
+        }
         return nodePtySession.info;
       }
     }
@@ -192,6 +210,9 @@ export class PtyManager extends EventEmitter {
           env,
         });
         this.sessions.set(ptyId, pySession);
+        if (opts.initialCommand?.trim()) {
+          setTimeout(() => this.write(ptyId, `${opts.initialCommand!.trim()}\r`), 60);
+        }
         return pySession.info;
       }
     }
@@ -205,6 +226,9 @@ export class PtyManager extends EventEmitter {
       env,
     });
     this.sessions.set(ptyId, pipeSession);
+    if (opts.initialCommand?.trim()) {
+      setTimeout(() => this.write(ptyId, `${opts.initialCommand!.trim()}\n`), 60);
+    }
     return pipeSession.info;
   }
 
@@ -275,8 +299,7 @@ export class PtyManager extends EventEmitter {
       };
 
       ptyProc.onData((data: string) => {
-        const ev: PtyDataEvent = { ptyId: params.ptyId, data };
-        this.emit("data", ev);
+        this.recordAndEmitData(params.ptyId, data);
       });
 
       ptyProc.onExit(({ exitCode, signal }) => {
@@ -288,6 +311,7 @@ export class PtyManager extends EventEmitter {
 
       return {
         info,
+        scrollback: "",
         write: (data: string) => ptyProc.write(data),
         resize: (c: number, r: number) => {
           try {
@@ -355,7 +379,7 @@ export class PtyManager extends EventEmitter {
             info.pid = msg.pid;
           } else if (msg.t === "d" && typeof msg.b === "string") {
             const decoded = Buffer.from(msg.b, "base64").toString("utf8");
-            this.emit("data", { ptyId: params.ptyId, data: decoded } satisfies PtyDataEvent);
+            this.recordAndEmitData(params.ptyId, decoded);
           } else if (msg.t === "x" && !exitEmitted) {
             exitEmitted = true;
             info.alive = false;
@@ -394,6 +418,7 @@ export class PtyManager extends EventEmitter {
 
     return {
       info,
+      scrollback: "",
       write: (data: string) => {
         const b64 = Buffer.from(data, "utf8").toString("base64");
         sendFrame({ t: "d", b: b64 });
@@ -438,10 +463,10 @@ export class PtyManager extends EventEmitter {
     };
 
     const forward = (chunk: Buffer): void => {
-      this.emit("data", {
-        ptyId: params.ptyId,
-        data: chunk.toString("utf8").replace(/\r?\n/g, "\r\n"),
-      } satisfies PtyDataEvent);
+      this.recordAndEmitData(
+        params.ptyId,
+        chunk.toString("utf8").replace(/\r?\n/g, "\r\n")
+      );
     };
 
     proc.stdout.on("data", forward);
@@ -457,6 +482,7 @@ export class PtyManager extends EventEmitter {
 
     return {
       info,
+      scrollback: "",
       write: (data: string) => {
         if (proc.stdin.writable) {
           proc.stdin.write(data.replace(/\r/g, "\n"));
@@ -499,6 +525,15 @@ export class PtyManager extends EventEmitter {
 
   list(): PtySessionInfo[] {
     return Array.from(this.sessions.values()).map((s) => ({ ...s.info }));
+  }
+
+  getSession(ptyId: string): PtySessionInfo | null {
+    const sess = this.sessions.get(ptyId);
+    return sess ? { ...sess.info } : null;
+  }
+
+  getScrollback(ptyId: string): string {
+    return this.sessions.get(ptyId)?.scrollback || "";
   }
 
   shutdownAll(): void {

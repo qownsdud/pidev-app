@@ -121,6 +121,9 @@
     ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 
     .app { display: flex; height: 100vh; width: 100vw; overflow: hidden; }
+    html.pidev-embed .sidebar,
+    html.pidev-embed #resizerLeft,
+    html.pidev-embed #btnShowSidebar { display: none !important; }
 
     /* Draggable dividers */
     .resizer {
@@ -903,7 +906,86 @@
     /* Modal */
     .modal-backdrop {
       position: fixed; inset: 0; background: rgba(15, 23, 42, 0.35); backdrop-filter: blur(4px);
-      display: none; align-items: center; justify-content: center; z-index: 100;
+      display: none; align-items: center; justify-content: center; z-index: 2500;
+    }
+    .cli-btn:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
+
+    /* Global pidev custom select styling & dropdown menu */
+    select.sel, select.sb-engine-sel, .modal select {
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4.2 6.2L8 10l3.8-3.8' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 6px center;
+      padding-right: 22px !important;
+      cursor: pointer;
+    }
+    select.sel:disabled, select.sb-engine-sel:disabled { cursor: not-allowed; opacity: 0.55; }
+    .pidev-sel-menu {
+      position: fixed;
+      z-index: 3200;
+      min-width: 148px;
+      max-width: 300px;
+      max-height: 260px;
+      overflow-y: auto;
+      background: #ffffff;
+      border: 1px solid var(--border-strong);
+      border-radius: 11px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06);
+      padding: 5px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      animation: pidevSelIn 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .pidev-sel-menu.hidden { display: none !important; }
+    @keyframes pidevSelIn {
+      from { opacity: 0; transform: translateY(3px) scale(0.985); }
+      to { opacity: 1; transform: none; }
+    }
+    .pidev-sel-opt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      text-align: left;
+      border: none;
+      border-radius: 7px;
+      padding: 6px 9px;
+      background: transparent;
+      color: var(--text-strong);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.35;
+      cursor: pointer;
+      transition: background 0.1s, color 0.1s;
+    }
+    .pidev-sel-opt:hover:not(:disabled),
+    .pidev-sel-opt.focused:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--text-strong);
+    }
+    .pidev-sel-opt.selected {
+      background: #eef2ff;
+      color: var(--accent-hover);
+      font-weight: 600;
+    }
+    .pidev-sel-opt:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .pidev-sel-opt-lbl {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pidev-sel-chk {
+      flex-shrink: 0;
+      width: 13px;
+      height: 13px;
+      color: var(--accent);
     }
     .modal-backdrop.open { display: flex; }
     .modal {
@@ -1294,11 +1376,14 @@
               <span class="q-rem" id="composerQuotaRem">--</span>
             </span>
           </button>
-          <button class="logout-btn" id="btnGoogleLogout" style="display:none;" title="Google 계정 로그아웃">logout</button>
+          <button class="logout-btn" id="btnGoogleLogout" style="display:none;" title="Sign out of Google">logout</button>
         </div>
-        <button class="footer-btn" id="btnOpenSettings">
-          <span>#</span>
-          <span>settings / doctor / setup</span>
+        <button class="footer-btn" id="btnOpenSettings" title="Settings · Doctor · Setup">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="flex-shrink:0; color:var(--muted);">
+            <circle cx="8" cy="8" r="2.3" stroke="currentColor" stroke-width="1.35"/>
+            <path d="M6.8 1.9h2.4l.35 1.55a4.9 4.9 0 0 1 1.28.53l1.36-.85 1.7 1.7-.85 1.36c.23.4.41.83.53 1.28l1.55.35v2.4l-1.55.35a4.9 4.9 0 0 1-.53 1.28l.85 1.36-1.7 1.7-1.36-.85a4.9 4.9 0 0 1-1.28.53l-.35 1.55H6.8l-.35-1.55a4.9 4.9 0 0 1-1.28-.53l-1.36.85-1.7-1.7.85-1.36a4.9 4.9 0 0 1-.53-1.28L.88 9.2V6.8l1.55-.35a4.9 4.9 0 0 1 .53-1.28l-.85-1.36 1.7-1.7 1.36.85c.4-.23.83-.41 1.28-.53L6.8 1.9Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+          </svg>
+          <span>Settings</span>
         </button>
       </div>
     </aside>
@@ -1383,9 +1468,6 @@
                   <option value="high">High</option>
                 </select>
               </label>
-              <button type="button" class="quota-pill" id="composerQuotaBadge" style="display:none;" title="클릭하여 요금제 및 토큰 잔량 새로고침">
-                <span class="q-dot" id="composerQuotaDot"></span>
-              </button>
             </div>
             <div class="composer-right">
               <button type="button" class="composer-expand-btn" id="btnExpandInput" title="입력창 크게 펼치기 / 접기 (Esc로 접기)" disabled>⤢</button>
@@ -1485,32 +1567,32 @@
   </div>
 
   <div class="modal-backdrop" id="authCodeModal">
-    <div class="modal" style="width:480px;">
+    <div class="modal" style="width:460px;">
       <div class="modal-hdr">
-        <h3>ANTIGRAVITY GOOGLE LOGIN</h3>
-        <button class="icon-btn" id="btnCloseAuthCodeModal">×</button>
+        <h3>GOOGLE LOGIN</h3>
+        <button type="button" class="icon-btn" id="btnCloseAuthCodeModal" aria-label="Close">×</button>
       </div>
       <div style="font-size:12px; color:var(--muted); line-height:1.55; margin-bottom:10px;">
-        1. 브라우저에서 Google 계정 로그인을 완료하면 표시되는 <strong>인증번호</strong>(또는 콜백 URL 전체)를 복사하세요.<br />
-        2. 아래 입력창에 붙여넣고 <strong>인증 완료</strong>를 누르면 바로 연결됩니다.
+        1. Complete Google sign-in in your browser and copy the <strong>auth code</strong> (or callback URL).<br />
+        2. Paste it below and click <strong>Verify</strong>.
       </div>
       <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
-        <button type="button" class="cli-btn" id="btnOpenAuthUrl">브라우저 다시 열기</button>
-        <button type="button" class="cli-btn" id="btnCopyAuthUrl">로그인 URL 복사</button>
+        <button type="button" class="cli-btn" id="btnOpenAuthUrl" style="min-width:124px; justify-content:center;">Open Browser</button>
+        <button type="button" class="cli-btn" id="btnCopyAuthUrl" style="min-width:96px; justify-content:center;">Copy URL</button>
       </div>
       <input
         type="text"
         class="modal-input"
         id="authCodeInput"
-        placeholder="안티그래비티 인증번호 또는 콜백 URL 붙여넣기"
+        placeholder="Paste auth code or callback URL"
         autocomplete="off"
         spellcheck="false"
         style="margin-bottom:8px; font-family:var(--mono); font-size:12px;"
       />
-      <div id="authCodeStatus" class="check-detail" style="min-height:18px; margin-bottom:10px;"></div>
+      <div id="authCodeStatus" class="check-detail" style="height:36px; line-height:18px; overflow:hidden; margin-bottom:10px;"></div>
       <div style="display:flex; justify-content:flex-end; gap:8px;">
-        <button type="button" class="cli-btn" id="btnCancelAuthCode">취소</button>
-        <button type="button" class="send-btn" id="btnSubmitAuthCode">인증 완료</button>
+        <button type="button" class="cli-btn" id="btnCancelAuthCode">Cancel</button>
+        <button type="button" class="send-btn" id="btnSubmitAuthCode">Verify</button>
       </div>
     </div>
   </div>
@@ -1562,6 +1644,7 @@
 
   <script src="/bundle/pty-client.js"></script>
   <script src="/bundle/auditor-ui.js"></script>
+  <script src="/bundle/workspace-ui.js"></script>
   <script>
     const state = {
       projects: [],
@@ -2407,8 +2490,17 @@
     function refreshAllAssistantMarkdown() {
       const nodes = $("chatLog").querySelectorAll(".msg.assistant[data-raw-md]");
       for (const el of nodes) {
+        if (el.classList.contains("ws-bridge-msg")) continue;
+        const raw = el.dataset.rawMd || "";
+        if (
+          raw.startsWith("<!--pidev:bridge=") &&
+          window.pidevWorkspace &&
+          window.pidevWorkspace.decorateBridgeMessageElement(el, raw)
+        ) {
+          continue;
+        }
         const body = el.querySelector(".msg-body") || el;
-        body.innerHTML = renderMarkdown(el.dataset.rawMd || "");
+        body.innerHTML = renderMarkdown(raw);
       }
     }
 
@@ -2815,8 +2907,8 @@
       const btnReload = document.createElement("button");
       btnReload.type = "button";
       btnReload.className = "vp-btn";
-      btnReload.textContent = "↻";
-      btnReload.title = "새로고침";
+      btnReload.innerHTML = `<svg class="ws-spin-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.45-3.6L13.5 6.1M13.5 2.7v3.4h-3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      btnReload.title = "Refresh";
 
       const btnCopyUrl = document.createElement("button");
       btnCopyUrl.type = "button";
@@ -2858,7 +2950,15 @@
           navigateTo(urlInput.value);
         }
       });
-      btnReload.onclick = () => navigateTo(urlInput.value);
+      btnReload.onclick = () => {
+        const ico = btnReload.querySelector(".ws-spin-ico");
+        if (ico) {
+          ico.classList.remove("ws-spin-once");
+          void ico.getBoundingClientRect();
+          ico.classList.add("ws-spin-once");
+        }
+        navigateTo(urlInput.value);
+      };
       btnCopyUrl.onclick = () => copyTextToClipboard(urlInput.value, btnCopyUrl);
 
       body.appendChild(urlBar);
@@ -3299,6 +3399,7 @@
         bodyWrap.appendChild(txtDiv);
         div.appendChild(bodyWrap);
       } else if (isMarkdown) {
+        const rawIncoming = content;
         const spk = cls === "assistant" && window.pidevAuditor ? window.pidevAuditor.extractSpeaker(content) : null;
         if (spk) content = spk.body;
         div.dataset.rawMd = content;
@@ -3311,6 +3412,11 @@
         bodyDiv.className = "msg-body";
         bodyDiv.innerHTML = renderMarkdown(content);
         div.appendChild(bodyDiv);
+        if (cls === "assistant" && window.pidevWorkspace && window.pidevWorkspace.decorateBridgeMessageElement(div, rawIncoming)) {
+          log.appendChild(div);
+          scrollChatToBottom(forceScroll);
+          return div;
+        }
         if (cls === "assistant" && window.pidevAuditor) {
           log.appendChild(div);
           window.pidevAuditor.decorateMessage(div, spk);
@@ -4015,7 +4121,7 @@
           <span class="tree-label proj-root" title="${escapeHtml(proj.path)}">${escapeHtml(proj.name)}</span>
           ${count > 0 ? `<span class="chat-count">${count}</span>` : ""}
           <span class="row-actions">
-            <button class="mini-btn" data-act="refresh" title="새로고침">r</button>
+            <button class="mini-btn" data-act="refresh" title="Refresh"><svg class="ws-spin-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.45-3.6L13.5 6.1M13.5 2.7v3.4h-3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
             <button class="mini-btn" data-act="del" title="제거">×</button>
           </span>
         `;
@@ -4031,9 +4137,15 @@
           }
           if (act === "refresh") {
             e.stopPropagation();
+            const ico = e.target.closest("[data-act]")?.querySelector(".ws-spin-ico");
+            if (ico) {
+              ico.classList.remove("ws-spin-once");
+              void ico.getBoundingClientRect();
+              ico.classList.add("ws-spin-once");
+            }
             await fetchDirItems(proj.path, "", proj.path);
             loadFileIndex(proj.path);
-            renderSidebar();
+            setTimeout(() => renderSidebar(), 420);
             return;
           }
           if (act === "del") {
@@ -4426,10 +4538,15 @@
 
     async function addProjectFlow() {
       let picked = null;
-      if (window.pidevDesktop?.pickFolder) {
+      const isRemote = Boolean(window.pidevWorkspace?.isRemoteActive?.());
+      if (!isRemote && window.pidevDesktop?.pickFolder) {
         picked = await window.pidevDesktop.pickFolder();
       } else {
-        picked = window.prompt("추가할 프로젝트 폴더의 절대 경로를 입력하세요:");
+        picked = window.prompt(
+          isRemote
+            ? "원격 호스트(pidevd) 내 프로젝트 폴더의 절대 경로를 입력하세요:"
+            : "추가할 프로젝트 폴더의 절대 경로를 입력하세요:"
+        );
       }
       if (!picked) return;
       const res = await fetch("/api/projects", {
@@ -4656,10 +4773,18 @@
       applyOpenedSession(data.conversation, data);
     }
 
+    const _embedParams = new URLSearchParams(window.location.search);
+    const IS_EMBED_SPLIT = _embedParams.get("embed") === "1";
+    const EMBED_CONV_ID = _embedParams.get("conv") || "";
+    if (IS_EMBED_SPLIT) {
+      document.documentElement.classList.add("pidev-embed");
+    }
+
     async function openConversation(convId) {
       clearChat();
       appendMsg("sys", "[load] attaching session...");
-      const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/open`, { method: "POST" });
+      const qs = IS_EMBED_SPLIT ? "?passive=1" : "";
+      const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/open${qs}`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
         clearChat();
@@ -4959,18 +5084,16 @@
     }
 
     function renderComposerQuotaBadge() {
-      const badge = $("btnGoogleLogin") || $("composerQuotaBadge");
+      const badge = $("btnGoogleLogin");
       if (!badge) return;
-      const dot = $("composerQuotaDot");
       const planEl = $("composerQuotaPlan");
       const remEl = $("composerQuotaRem");
       const q = latestQuotaSnapshot;
 
       if (!q || !q.loggedIn) {
-        if (dot) dot.className = "q-dot warn";
-        if (planEl) planEl.textContent = "로그인 필요";
+        if (planEl) planEl.textContent = "Not signed in";
         if (remEl) remEl.textContent = "--";
-        badge.title = q?.error || "클릭하여 Google 계정에 로그인해 주세요";
+        badge.title = q?.error || "Sign in with Google";
         return;
       }
 
@@ -4992,12 +5115,7 @@
       const p5h = q.gemini5hPercent;
       const pWk = q.geminiWeeklyPercent;
 
-      const minPct = Math.min(
-        typeof p5h === "number" ? p5h : 100,
-        typeof pWk === "number" ? pWk : 100
-      );
-      dot.className = minPct < 15 ? "q-dot err" : minPct < 30 ? "q-dot warn" : "q-dot ok";
-      planEl.textContent = planShort;
+      if (planEl) planEl.textContent = planShort;
 
       const cd5h = formatResetCountdown(q.gemini5hResetTime, "compact");
       const cdWk = formatResetCountdown(q.geminiWeeklyResetTime, "compact");
@@ -5012,7 +5130,7 @@
           `7d ${pWk}%${cdWk ? `<span class="q-cd">(${escapeHtml(cdWk)})</span>` : ""}`
         );
       }
-      remEl.innerHTML = remHtmlParts.length > 0 ? remHtmlParts.join(" · ") : "--";
+      if (remEl) remEl.innerHTML = remHtmlParts.length > 0 ? remHtmlParts.join(" · ") : "--";
 
       // If a reset window just elapsed, automatically refresh quota once after a short buffer
       const expiredResetIso =
@@ -5062,22 +5180,24 @@
         const a = await res.json();
         authLoggedIn = Boolean(a.loggedIn);
         latestQuotaSnapshot = a.quota || null;
+        const agyInstalled = a.quota ? Boolean(a.quota.agyInstalled) : true;
         $("btnGoogleLogout").style.display = authLoggedIn ? "inline-flex" : "none";
         if (authLoggedIn) {
           $("authDot").className = "dot ok";
-          // 좌측 하단: 현재 로그인된 구글 계정 이메일 표시
           const accountDisplay = a.email || a.quota?.accountEmail || "Google Account";
           $("authLabel").textContent = accountDisplay;
-          $("btnGoogleLogin").title = `${accountDisplay} (${a.planName || "Google AI"}) — 클릭하여 새로고침`;
+          $("btnGoogleLogin").title = `${accountDisplay} (${a.planName || "Google AI"})`;
           if ($("modalQuotaText") && a.quota) {
             $("modalQuotaText").textContent = `${accountDisplay} · ${a.quota.summaryLabel}`;
           }
         } else {
           $("authDot").className = "dot warn";
-          $("authLabel").textContent = "Google 로그인";
-          $("btnGoogleLogin").title = "클릭하여 공식 Antigravity Google 로그인 실행";
+          $("authLabel").textContent = agyInstalled ? "Sign in" : "Not installed";
+          $("btnGoogleLogin").title = agyInstalled
+            ? "Sign in with Google (Antigravity CLI)"
+            : "Antigravity CLI (agy) is not installed";
           if ($("modalQuotaText")) {
-            $("modalQuotaText").textContent = a.quota?.error || "로그인이 필요합니다.";
+            $("modalQuotaText").textContent = a.quota?.error || "Sign in required.";
           }
         }
         renderComposerQuotaBadge();
@@ -5133,6 +5253,11 @@
       $("authCodeInput").disabled = false;
       $("authCodeStatus").textContent = "";
       $("btnSubmitAuthCode").disabled = false;
+      if ($("btnOpenAuthUrl")) {
+        $("btnOpenAuthUrl").disabled = false;
+        $("btnOpenAuthUrl").textContent = "Open Browser";
+      }
+      if ($("btnCopyAuthUrl")) $("btnCopyAuthUrl").disabled = false;
       pendingAuthLoginUrl = "";
       if (shouldCancel) {
         fetch("/api/auth/login/cancel", { method: "POST" }).catch(() => {});
@@ -5196,11 +5321,18 @@
         authModalAutoCloseTimer = null;
       }
       authModalCompleted = false;
+      const accPop = $("accountsPopover");
+      if (accPop) accPop.classList.add("hidden");
       $("authCodeModal").classList.add("open");
       $("authCodeInput").value = "";
       $("authCodeInput").disabled = false;
       $("btnSubmitAuthCode").disabled = true;
-      $("authCodeStatus").textContent = "Google 로그인 세션을 준비하는 중...";
+      if ($("btnOpenAuthUrl")) {
+        $("btnOpenAuthUrl").disabled = true;
+        $("btnOpenAuthUrl").textContent = "Open Browser";
+      }
+      if ($("btnCopyAuthUrl")) $("btnCopyAuthUrl").disabled = true;
+      $("authCodeStatus").textContent = "Preparing Google login session...";
       pendingAuthLoginUrl = "";
 
       try {
@@ -5212,7 +5344,16 @@
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          $("authCodeStatus").textContent = `시작 실패: ${data.error || "agy login 실행 오류"}`;
+          const errStr = String(data.error || "agy login failed");
+          const missingCli = /설치되어 있지|not installed|not found/i.test(errStr);
+          $("authCodeStatus").textContent = missingCli
+            ? "Antigravity CLI (agy) is not installed. Click Install agy to set it up automatically."
+            : `Failed: ${errStr}`;
+          if ($("btnOpenAuthUrl")) {
+            $("btnOpenAuthUrl").disabled = false;
+            $("btnOpenAuthUrl").dataset.needInstall = missingCli ? "1" : "";
+            $("btnOpenAuthUrl").textContent = missingCli ? "Install agy" : "Retry";
+          }
           return;
         }
         pendingAuthLoginUrl = data.authUrl || "";
@@ -5220,10 +5361,20 @@
           await window.pidevDesktop.openExternal(pendingAuthLoginUrl);
         }
         $("btnSubmitAuthCode").disabled = false;
-        $("authCodeStatus").textContent = "브라우저가 열렸습니다. 로그인 후 인증번호를 붙여넣고 [인증 완료]를 누르세요.";
+        if ($("btnOpenAuthUrl")) {
+          $("btnOpenAuthUrl").disabled = false;
+          $("btnOpenAuthUrl").dataset.needInstall = "";
+          $("btnOpenAuthUrl").textContent = "Open Browser";
+        }
+        if ($("btnCopyAuthUrl")) $("btnCopyAuthUrl").disabled = !pendingAuthLoginUrl;
+        $("authCodeStatus").textContent = "Browser opened. Paste the auth code below and click Verify.";
         setTimeout(() => $("authCodeInput").focus(), 60);
       } catch (err) {
-        $("authCodeStatus").textContent = `오류: ${err?.message || "로그인 시작 실패"}`;
+        $("authCodeStatus").textContent = `Error: ${err?.message || "Failed to start login"}`;
+        if ($("btnOpenAuthUrl")) {
+          $("btnOpenAuthUrl").disabled = false;
+          $("btnOpenAuthUrl").textContent = "Retry";
+        }
       }
     }
 
@@ -5333,6 +5484,16 @@
       }
       const forceGemini = state.forceGeminiOnce;
       state.forceGeminiOnce = false;
+      if (!forceGemini && window.pidevWorkspace && window.pidevWorkspace.shouldHandleBridgeComposer(msg)) {
+        input.value = "";
+        composerCollapsedPreview = false;
+        setComposerExpanded(false);
+        state.pendingAttachments = [];
+        renderAttachBar();
+        updateSendButton();
+        void window.pidevWorkspace.sendBridgeFromComposer(msg);
+        return;
+      }
       if (!forceGemini && window.pidevAuditor && window.pidevAuditor.shouldHandleComposer(msg)) {
         input.value = "";
         composerCollapsedPreview = false;
@@ -5441,6 +5602,36 @@
       }
     });
 
+    async function installAgyCliFromUi() {
+      const modalBtn = $("btnOpenAuthUrl");
+      if (modalBtn) {
+        modalBtn.disabled = true;
+        modalBtn.textContent = "Installing...";
+        $("authCodeStatus").textContent = "Installing Antigravity CLI (agy)... Please wait.";
+      }
+      try {
+        const res = await fetch("/api/setup/install-cli", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tool: "agy" }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "agy installation failed");
+        }
+        await loadAuthStatus(true);
+        if (modalBtn) modalBtn.dataset.needInstall = "";
+        await triggerGoogleLogin(true);
+      } catch (err) {
+        const msg = err?.message || "Installation failed";
+        $("authCodeStatus").textContent = `Install failed: ${msg}`;
+        if (modalBtn) {
+          modalBtn.disabled = false;
+          modalBtn.textContent = "Install agy";
+        }
+      }
+    }
+
     $("btnGoogleLogin").onclick = () => triggerGoogleLogin(false);
     $("btnGoogleLogout").onclick = triggerGoogleLogout;
     $("btnSubmitAuthCode").onclick = submitAuthCode;
@@ -5459,7 +5650,14 @@
       }
     });
     $("btnOpenAuthUrl").onclick = () => {
-      if (!pendingAuthLoginUrl) return;
+      if ($("btnOpenAuthUrl").dataset.needInstall === "1") {
+        void installAgyCliFromUi();
+        return;
+      }
+      if (!pendingAuthLoginUrl) {
+        void triggerGoogleLogin(true);
+        return;
+      }
       if (window.pidevDesktop?.openExternal) {
         window.pidevDesktop.openExternal(pendingAuthLoginUrl);
       } else {
@@ -5467,12 +5665,12 @@
       }
     };
     $("btnCopyAuthUrl").onclick = async () => {
-      if (!pendingAuthLoginUrl) return;
+      if (!pendingAuthLoginUrl) {
+        $("authCodeStatus").textContent = "No login URL available yet. Click Retry first.";
+        return;
+      }
       await copyTextToClipboard(pendingAuthLoginUrl, $("btnCopyAuthUrl"));
     };
-    if ($("composerQuotaBadge")) {
-      $("composerQuotaBadge").onclick = () => loadAuthStatus(true);
-    }
     $("btnModalRefreshQuota").onclick = () => runDoctorCheck(true);
     $("btnModalAgyLogin").onclick = () => triggerGoogleLogin(true);
     $("btnModalOpenPty").onclick = () => {
@@ -6072,6 +6270,41 @@
     });
 
     const es = new EventSource("/api/events");
+    function resetToWelcomeScreen() {
+      state.activeConversationId = null;
+      state.activeProjectId = null;
+      state.activeScopePath = null;
+      state.activeCwd = null;
+      state.isStreaming = false;
+      state.activity = null;
+      state.queue = [];
+      state.currentAssistantEl = null;
+      state.currentAssistantText = "";
+      state.currentThoughtEl = null;
+      state.currentThoughtText = "";
+      setComposerEnabled(false);
+      updateSendButton();
+      renderQueueBar();
+      renderActivityBar();
+      renderScopeTabs();
+      renderSidebar();
+      if ($("activeScopePath")) $("activeScopePath").textContent = "no scope selected";
+      const log = $("chatLog");
+      if (log) {
+        log.innerHTML = `
+          <div class="empty-state">
+            <h2>pidev // open-harness</h2>
+            <div>좌측 탐색기에서 폴더를 선택하면 해당 폴더(및 하위 폴더·파일)를 워크스페이스로 인식해 작업이 시작되며, 파일 클릭 시 우측 뷰어에서 열람됩니다.</div>
+            <div class="empty-actions">
+              <button class="cli-btn primary" id="btnEmptyAddProj">+ add project</button>
+              <button class="cli-btn" id="btnEmptyNewConv">+ standalone chat</button>
+            </div>
+          </div>`;
+        $("btnEmptyAddProj")?.addEventListener("click", addProjectFlow);
+        $("btnEmptyNewConv")?.addEventListener("click", () => openNewConvModal(null, null));
+      }
+    }
+
     window.pidevHost = {
       getState: () => state,
       es,
@@ -6079,6 +6312,12 @@
       renderMarkdown,
       openFileViewer,
       scrollChatToBottom,
+      loadWorkspace,
+      selectScope,
+      openConversation,
+      closeActiveConversation: resetToWelcomeScreen,
+      triggerGoogleLogin,
+      isGoogleLoggedIn: () => Boolean(authLoggedIn),
       sendGeminiMessage: (text) => {
         $("promptInput").value = text;
         state.forceGeminiOnce = true;
@@ -6086,6 +6325,7 @@
       },
     };
     if (window.pidevAuditor) window.pidevAuditor.attachHost(window.pidevHost);
+    if (window.pidevWorkspace) window.pidevWorkspace.attachHost(window.pidevHost);
     es.addEventListener("status", (e) => {
       const d = JSON.parse(e.data);
       if (d.runningActivities) state.runningActivities = d.runningActivities;
@@ -6356,11 +6596,177 @@
       } catch {}
     }
 
-    loadWorkspace();
-    loadAuthStatus(true);
-    runDoctorCheck(false);
-    loadUsage();
-    setInterval(loadUsage, 30000);
+    // Global custom dropdown engine for all <select> controls (replaces native OS popups with pidev design)
+    (function initPidevCustomSelects() {
+      const menu = document.createElement("div");
+      menu.id = "pidevSelectMenu";
+      menu.className = "pidev-sel-menu hidden";
+      document.body.appendChild(menu);
+
+      let activeSel = null;
+      let focusedIdx = -1;
+      const CHK_SVG = `<svg class="pidev-sel-chk" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+      function closeMenu() {
+        activeSel = null;
+        focusedIdx = -1;
+        menu.classList.add("hidden");
+        menu.innerHTML = "";
+      }
+
+      function commitValue(sel, val) {
+        if (!sel) return;
+        const changed = sel.value !== val;
+        sel.value = val;
+        closeMenu();
+        if (changed) {
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+
+      function updateFocusStyle() {
+        const btns = Array.from(menu.querySelectorAll(".pidev-sel-opt"));
+        btns.forEach((b, i) => b.classList.toggle("focused", i === focusedIdx));
+        if (focusedIdx >= 0 && btns[focusedIdx]) {
+          btns[focusedIdx].scrollIntoView({ block: "nearest" });
+        }
+      }
+
+      function openMenu(sel) {
+        if (!sel || sel.disabled) return;
+        if (activeSel === sel && !menu.classList.contains("hidden")) {
+          closeMenu();
+          return;
+        }
+        activeSel = sel;
+        const opts = Array.from(sel.options);
+        menu.innerHTML = "";
+        focusedIdx = Math.max(0, sel.selectedIndex);
+
+        opts.forEach((opt, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "pidev-sel-opt" + (opt.value === sel.value ? " selected" : "");
+          btn.disabled = opt.disabled;
+          btn.dataset.val = opt.value;
+          btn.innerHTML = `<span class="pidev-sel-opt-lbl">${escapeHtml(opt.textContent || opt.value)}</span>${opt.value === sel.value ? CHK_SVG : ""}`;
+          btn.addEventListener("mousedown", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (!opt.disabled) commitValue(sel, opt.value);
+          });
+          btn.addEventListener("mouseenter", () => {
+            focusedIdx = idx;
+            updateFocusStyle();
+          });
+          menu.appendChild(btn);
+        });
+
+        const anchor = sel.closest(".sel-field") || sel;
+        const rect = anchor.getBoundingClientRect();
+        menu.style.minWidth = `${Math.max(148, Math.round(rect.width))}px`;
+        menu.style.left = "0px";
+        menu.style.top = "0px";
+        menu.classList.remove("hidden");
+
+        const mRect = menu.getBoundingClientRect();
+        const spaceBelow = window.innerHeight - rect.bottom - 10;
+        const spaceAbove = rect.top - 10;
+        let top = rect.bottom + 5;
+        if (spaceBelow < mRect.height && spaceAbove > spaceBelow) {
+          top = Math.max(8, rect.top - mRect.height - 5);
+        } else {
+          top = Math.min(window.innerHeight - mRect.height - 8, top);
+        }
+        const left = Math.min(window.innerWidth - mRect.width - 8, Math.max(8, rect.left));
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+        updateFocusStyle();
+      }
+
+      document.addEventListener(
+        "mousedown",
+        (ev) => {
+          if (ev.button !== 0) return;
+          const target = ev.target;
+          if (target instanceof HTMLElement && menu.contains(target)) return;
+          const sel =
+            target instanceof HTMLSelectElement
+              ? target
+              : target instanceof HTMLElement
+                ? target.closest(".sel-field")?.querySelector("select")
+                : null;
+          if (sel instanceof HTMLSelectElement && !sel.disabled) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sel.focus();
+            openMenu(sel);
+            return;
+          }
+          if (activeSel) closeMenu();
+        },
+        true
+      );
+
+      document.addEventListener("keydown", (ev) => {
+        if (!activeSel) {
+          const el = document.activeElement;
+          if (
+            el instanceof HTMLSelectElement &&
+            !el.disabled &&
+            (ev.key === " " || ev.key === "Enter" || ev.key === "ArrowDown")
+          ) {
+            ev.preventDefault();
+            openMenu(el);
+          }
+          return;
+        }
+        const btns = Array.from(menu.querySelectorAll(".pidev-sel-opt"));
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          closeMenu();
+        } else if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          for (let step = 1; step <= btns.length; step++) {
+            const next = (focusedIdx + step) % btns.length;
+            if (!btns[next].disabled) {
+              focusedIdx = next;
+              updateFocusStyle();
+              break;
+            }
+          }
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          for (let step = 1; step <= btns.length; step++) {
+            const next = (focusedIdx - step + btns.length) % btns.length;
+            if (!btns[next].disabled) {
+              focusedIdx = next;
+              updateFocusStyle();
+              break;
+            }
+          }
+        } else if (ev.key === "Enter") {
+          ev.preventDefault();
+          const cur = btns[focusedIdx];
+          if (cur && !cur.disabled) commitValue(activeSel, cur.dataset.val || "");
+        }
+      });
+
+      window.addEventListener("resize", closeMenu);
+      window.addEventListener("blur", closeMenu);
+    })();
+
+    loadWorkspace().then(() => {
+      if (IS_EMBED_SPLIT && EMBED_CONV_ID) {
+        openConversation(EMBED_CONV_ID);
+      }
+    });
+    if (!IS_EMBED_SPLIT) {
+      loadAuthStatus(true);
+      runDoctorCheck(false);
+      loadUsage();
+      setInterval(loadUsage, 30000);
+    }
   </script>
 </body>
 </html>

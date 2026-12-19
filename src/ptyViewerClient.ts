@@ -35,7 +35,8 @@ export function dispatchPtyExitToTerminal(ptyId: string, exitCode: number): void
 export async function mountPtyIntoViewer(
   containerEl: HTMLElement,
   cwd: string,
-  existingPtyId?: string | null
+  existingPtyId?: string | null,
+  opts: { initialCommand?: string; title?: string } = {}
 ): Promise<MountedPtyHandle> {
   containerEl.innerHTML = "";
   const host = document.createElement("div");
@@ -73,6 +74,8 @@ export async function mountPtyIntoViewer(
         cwd,
         cols: term.cols || 96,
         rows: term.rows || 28,
+        title: opts.title,
+        initialCommand: opts.initialCommand,
       }),
     });
     const data = (await res.json()) as { ptyId?: string; error?: string };
@@ -80,6 +83,19 @@ export async function mountPtyIntoViewer(
       throw new Error(data.error || "PTY 생성 실패");
     }
     ptyId = data.ptyId;
+  } else {
+    // Hydrate daemon scrollback ring-buffer when attaching to an existing PTY
+    try {
+      const sbRes = await fetch(`/api/pty/scrollback?ptyId=${encodeURIComponent(ptyId)}`);
+      if (sbRes.ok) {
+        const sbData = (await sbRes.json()) as { scrollback?: string };
+        if (sbData.scrollback) {
+          term.write(sbData.scrollback);
+        }
+      }
+    } catch {
+      // ignore hydration failure
+    }
   }
 
   term.onData((input) => {

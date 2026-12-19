@@ -44,6 +44,16 @@
 
 ---
 
+## Parallel & Remote Runtime Architecture (`pidevd` · `Git Worktree` · `Session Bridge` · `Async Sync`)
+
+- **`pidevd` (`pidev-app serve` / `pidevd`)**: 로컬·원격 겸용 RPC/스트림 데몬. LAN / Tailscale / SSH 페어링(`pidev-app pair <url> <token>`, `safeStorage` 암호화 보관)을 통해 노트북 UI가 원격 데스크톱 `pidevd`의 네이티브 리모컨으로 동작합니다.
+- **탄력적 시야 확장**: 평시 0토큰 압축을 유지하되, 복합 작업 및 `VerifyGate` 실패 시 `[NEED_FILES]` 허용 횟수·예산 완화 및 0토큰 교차 심볼 원문 보강을 자동 적용합니다.
+- **`Git Worktree` 병렬 격리 & `Split Panes` & 줄 단위 Diff 재지시**: 원본 `.pidev/decisions.md`는 공유하고 워크트리별 `task.md`·감사·체크포인트는 독립 격리하며, 채팅·원시 PTY·도면/결재·Git Diff 자유 분할 패널과 선택 Diff Hunk 기반 저토큰 코멘트 재지시를 제공합니다.
+- **`Session Bridge` (`[핑퐁: OFF | ON]`) & 워커 분업**: 온라인(1.5s 헬스체크 통과) 열린 세션 간 대화 무합방 질의(기본 `핑퐁: OFF` 1회 고정, `ON` 시 `maxRounds`·`hopLimit=1`·즉시 중단 3중 브레이크 + 1줄 접이식 로그 카드)와 워크트리 워커 분업을 지원합니다.
+- **`Async Sync Layer`**: 다중 PC 및 우분투·윈도우 듀얼부팅 환경을 위해 GitHub Secret Gist(`ETag` 304 조건부 조회) 및 로컬 공유 폴더 기반 `Write-Own, Read-All` 통계·도면 경량 동기화와 좌하단 쿼터 통합 팝오버를 제공합니다.
+
+---
+
 ## Install / Update (Clean Atomic Upgrade)
 
 ```bash

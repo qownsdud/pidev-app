@@ -10,7 +10,9 @@
     "node": ">=24.15.0"
   },
   "bin": {
+    "pidev": "./dist-electron/cli.mjs",
     "pidev-app": "./dist-electron/cli.mjs",
+    "pidevd": "./dist-electron/cli.mjs",
     "pidev-serena-mcp": "./dist-electron/serena-safe.mjs"
   },
   "scripts": {

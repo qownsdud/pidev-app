@@ -171,18 +171,25 @@ export class ContextPackager {
     }
   }
 
+  private resolveHistoryKey(realRoot: string, sessionScopeKey?: string): string {
+    return sessionScopeKey ? `${sessionScopeKey}::${realRoot}` : realRoot;
+  }
+
   private collectAndClassifyFiles(
     workspaceRoot: string,
-    selectedRelPaths: string[]
+    selectedRelPaths: string[],
+    sessionScopeKey?: string
   ): {
     realRoot: string;
+    historyKey: string;
     bucketA: ResolvedFileRecord[];
     bucketB: ResolvedFileRecord[];
     excludedFiles: string[];
   } {
     const realRoot = fs.realpathSync(workspaceRoot);
+    const historyKey = this.resolveHistoryKey(realRoot, sessionScopeKey);
     const isGitIgnored = loadGitignoreMatcher(realRoot);
-    const prevHashes = this.lastShotFileHashes.get(realRoot) || new Map<string, string>();
+    const prevHashes = this.lastShotFileHashes.get(historyKey) || new Map<string, string>();
 
     const seen = new Set<string>();
     const bucketA: ResolvedFileRecord[] = [];
@@ -263,7 +270,7 @@ export class ContextPackager {
     bucketB.sort((a, b) => a.relPath.localeCompare(b.relPath));
     excludedFiles.sort((a, b) => a.localeCompare(b));
 
-    return { realRoot, bucketA, bucketB, excludedFiles };
+    return { realRoot, historyKey, bucketA, bucketB, excludedFiles };
   }
 
   previewMetrics(
@@ -400,6 +407,7 @@ export class ContextPackager {
    */
   packageEcoTurn(params: {
     workspaceRoot: string;
+    sessionScopeKey?: string;
     fullRelPaths: string[];
     outlineRelPaths: string[];
     workspaceTreeOverview?: string;
@@ -424,13 +432,15 @@ export class ContextPackager {
     updatedWarmHashes: Map<string, string>;
   } {
     const nextWarmHashes = new Map<string, string>(params.warmSessionSentHashes || []);
-    const { bucketA, bucketB } = this.collectAndClassifyFiles(
+    const { historyKey, bucketA, bucketB } = this.collectAndClassifyFiles(
       params.workspaceRoot,
-      params.fullRelPaths
+      params.fullRelPaths,
+      params.sessionScopeKey
     );
     const { bucketA: outlineA, bucketB: outlineB } = this.collectAndClassifyFiles(
       params.workspaceRoot,
-      params.outlineRelPaths
+      params.outlineRelPaths,
+      params.sessionScopeKey
     );
 
     const sections: string[] = [];
@@ -527,13 +537,12 @@ export class ContextPackager {
       actualContextBytes += Buffer.byteLength(block, "utf8");
     }
 
-    // Update workspace lastShotFileHashes for Bucket A/B continuity
-    const realRoot = fs.realpathSync(params.workspaceRoot);
-    const prevWsHashes = new Map(this.lastShotFileHashes.get(realRoot) || []);
+    // Update session-scoped workspace lastShotFileHashes for Bucket A/B continuity
+    const prevWsHashes = new Map(this.lastShotFileHashes.get(historyKey) || []);
     for (const f of [...bucketA, ...bucketB]) {
       prevWsHashes.set(f.relPath, f.sha256);
     }
-    this.lastShotFileHashes.set(realRoot, prevWsHashes);
+    this.lastShotFileHashes.set(historyKey, prevWsHashes);
 
     // 2. Neighbor AST Outlines (skipping any file already sent in full OR unchanged outline in warm session)
     const outlineBlocks: string[] = [];

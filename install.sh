@@ -247,6 +247,13 @@ cat > "$CLI_LINK" <<EOF
 exec "$NODE24_BIN/node" "$SCRIPT_DIR/dist-electron/cli.mjs" "\$@"
 EOF
 chmod +x "$CLI_LINK"
+ln -sf "$CLI_LINK" "$REAL_HOME/.local/bin/pidev"
+cat > "$REAL_HOME/.local/bin/pidevd" <<EOF
+#!/usr/bin/env bash
+[ -f "\$HOME/.config/open-harness/env.sh" ] && . "\$HOME/.config/open-harness/env.sh"
+exec "$NODE24_BIN/node" "$SCRIPT_DIR/dist-electron/cli.mjs" serve "\$@"
+EOF
+chmod +x "$REAL_HOME/.local/bin/pidevd"
 
 DESKTOP_DIR_TMP="$(mktemp -d /tmp/pidev-desktop.XXXXXX)"
 DESKTOP_TMP="$DESKTOP_DIR_TMP/pidev.desktop"

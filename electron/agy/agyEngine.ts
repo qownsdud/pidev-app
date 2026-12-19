@@ -287,14 +287,21 @@ function writeIsolatedSettingsFiles(): { ecoSettingsPath: string; agentSettingsP
     },
   };
 
-  fs.writeFileSync(ecoSettingsPath, JSON.stringify(ecoConfig, null, 2), "utf8");
-  fs.writeFileSync(agentSettingsPath, JSON.stringify(agentConfig, null, 2), "utf8");
+  const writeAtomically = (filePath: string, text: string) => {
+    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+    fs.writeFileSync(tmp, text, "utf8");
+    fs.renameSync(tmp, filePath);
+  };
+
+  writeAtomically(ecoSettingsPath, JSON.stringify(ecoConfig, null, 2));
+  writeAtomically(agentSettingsPath, JSON.stringify(agentConfig, null, 2));
 
   return { ecoSettingsPath, agentSettingsPath };
 }
 
 export class AgySessionManager {
   private warmProcesses = new Map<string, WarmAgyProcess>();
+  private turnLocks = new Map<string, Promise<unknown>>();
   private mockSentHashes = new Map<string, Map<string, string>>();
   private mockTurnCounts = new Map<string, number>();
   private readonly mockTurnHandler?: MockAgyTurnHandler;
@@ -351,6 +358,32 @@ export class AgySessionManager {
     }
   }
 
+  /**
+   * Evicts cached `sentFileHashes` for externally edited, rolled-back, or synced files
+   * so follow-up warm turns re-transmit fresh disk contents without rotating the whole warm stream.
+   */
+  evictWarmFileHashes(conversationId: string | null, relPaths?: string[]): void {
+    const cleanRels = relPaths?.map((r) => r.replace(/\\/g, "/").replace(/^\.\//, ""));
+    const evictFromMap = (m: Map<string, string>) => {
+      if (!cleanRels || cleanRels.length === 0) {
+        m.clear();
+      } else {
+        for (const r of cleanRels) m.delete(r);
+      }
+    };
+    if (conversationId) {
+      const mockM = this.mockSentHashes.get(conversationId);
+      if (mockM) evictFromMap(mockM);
+      const proc = this.warmProcesses.get(conversationId);
+      if (proc && !proc.closed) evictFromMap(proc.sentFileHashes);
+      return;
+    }
+    for (const m of this.mockSentHashes.values()) evictFromMap(m);
+    for (const proc of this.warmProcesses.values()) {
+      if (!proc.closed) evictFromMap(proc.sentFileHashes);
+    }
+  }
+
   invalidateConversation(conversationId: string): void {
     this.mockSentHashes.delete(conversationId);
     this.mockTurnCounts.delete(conversationId);
@@ -378,6 +411,32 @@ export class AgySessionManager {
   }
 
   async runTurn(
+    params: {
+      conversationId: string;
+      gear: "eco" | "agent";
+      modelSlug: string;
+      workspaceCwd: string;
+      prompt: string;
+      extraDirs?: string[];
+    },
+    callbacks: AgyTurnCallbacks = {}
+  ): Promise<AgyTurnResult> {
+    const prevLock = this.turnLocks.get(params.conversationId) || Promise.resolve();
+    const runPromise = prevLock
+      .catch(() => undefined)
+      .then(() => this.executeTurnUnlocked(params, callbacks));
+    this.turnLocks.set(
+      params.conversationId,
+      runPromise.finally(() => {
+        if (this.turnLocks.get(params.conversationId) === runPromise) {
+          this.turnLocks.delete(params.conversationId);
+        }
+      })
+    );
+    return runPromise;
+  }
+
+  private async executeTurnUnlocked(
     params: {
       conversationId: string;
       gear: "eco" | "agent";

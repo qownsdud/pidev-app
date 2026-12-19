@@ -112,7 +112,7 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     assert.ok(htmlText.includes('font-family: "PidevAcademic"'));
     assert.ok(!htmlText.includes("btnModalOpenGemini"));
     assert.ok(htmlText.includes("Antigravity 쿼터 & 초절감 엔진"));
-    assert.ok(htmlText.includes('id="composerQuotaBadge"'));
+    assert.ok(htmlText.includes('id="btnGoogleLogin"'));
     assert.ok(htmlText.includes('id="gearSelect"'));
     assert.ok(htmlText.includes('<span class="sel-k">model</span>'));
     assert.ok(htmlText.includes('<span class="sel-k">range</span>'));
@@ -310,6 +310,105 @@ test("uiCompatServer E2E: pure in-app Eco 1-Shot agy engine (0 browser popups, A
     delete process.env.PIDEV_TEST_CONFIG_DIR;
     await started.shutdown();
     fs.rmSync(wsProjectDir, { recursive: true, force: true });
+    fs.rmSync(cpDir, { recursive: true, force: true });
+    fs.rmSync(testCfgDir, { recursive: true, force: true });
+  }
+});
+
+test("uiCompatServer: Reference Workspaces (/refs) and Split Chat Passive Open (?passive=1)", async () => {
+  const mainProjDir = fs.mkdtempSync(path.join(os.tmpdir(), "pidev-main-proj-"));
+  const refProjDir = fs.mkdtempSync(path.join(os.tmpdir(), "pidev-ref-proj-"));
+  const cpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pidev-ref-cp-"));
+  const testCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "pidev-ref-cfg-"));
+  process.env.PIDEV_TEST_CONFIG_DIR = testCfgDir;
+
+  fs.mkdirSync(path.join(mainProjDir, "src"), { recursive: true });
+  fs.writeFileSync(path.join(mainProjDir, "src", "app.ts"), "export const app = 1;\n", "utf8");
+  fs.mkdirSync(path.join(refProjDir, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(refProjDir, "src", "sharedTypes.ts"),
+    "export interface SharedUser { id: string; role: string; }\n",
+    "utf8"
+  );
+
+  const started = await startCompatUiServer({
+    port: 0,
+    checkpointsDir: cpDir,
+  });
+
+  try {
+    // 1. Create two conversations
+    const c1Res = await fetch(`${started.url}/api/conversations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: mainProjDir, title: "Primary Tab" }),
+    });
+    const c1 = (await c1Res.json()) as { conversation: { id: string } };
+    const c2Res = await fetch(`${started.url}/api/conversations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: mainProjDir, title: "Split Tab" }),
+    });
+    const c2 = (await c2Res.json()) as { conversation: { id: string } };
+
+    // 2. Make c1 the primary active conversation
+    const open1 = await fetch(
+      `${started.url}/api/conversations/${encodeURIComponent(c1.conversation.id)}/open`,
+      { method: "POST" }
+    );
+    assert.equal(open1.status, 200);
+
+    // 3. Open c2 passively (for Split Chat Pane) and verify activeConversationId stays c1
+    const open2Passive = await fetch(
+      `${started.url}/api/conversations/${encodeURIComponent(c2.conversation.id)}/open?passive=1`,
+      { method: "POST" }
+    );
+    assert.equal(open2Passive.status, 200);
+    const wsAfterPassive = (await (await fetch(`${started.url}/api/workspace`)).json()) as {
+      activeConversationId: string;
+    };
+    assert.equal(
+      wsAfterPassive.activeConversationId,
+      c1.conversation.id,
+      "Passive open for split chat pane must not overwrite primary activeConversationId"
+    );
+
+    // 4. Attach reference workspace to c1 and verify persistence + removal
+    const addRefRes = await fetch(
+      `${started.url}/api/conversations/${encodeURIComponent(c1.conversation.id)}/refs`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ addPath: refProjDir }),
+      }
+    );
+    assert.equal(addRefRes.status, 200);
+    const addRefJson = (await addRefRes.json()) as {
+      ok: boolean;
+      conversation: { refWorkspaces?: string[] };
+    };
+    assert.equal(addRefJson.ok, true);
+    assert.deepEqual(addRefJson.conversation.refWorkspaces, [path.resolve(refProjDir)]);
+
+    const remRefRes = await fetch(
+      `${started.url}/api/conversations/${encodeURIComponent(c1.conversation.id)}/refs`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ removePath: refProjDir }),
+      }
+    );
+    assert.equal(remRefRes.status, 200);
+    const remRefJson = (await remRefRes.json()) as {
+      ok: boolean;
+      conversation: { refWorkspaces?: string[] };
+    };
+    assert.deepEqual(remRefJson.conversation.refWorkspaces, []);
+  } finally {
+    delete process.env.PIDEV_TEST_CONFIG_DIR;
+    await started.shutdown();
+    fs.rmSync(mainProjDir, { recursive: true, force: true });
+    fs.rmSync(refProjDir, { recursive: true, force: true });
     fs.rmSync(cpDir, { recursive: true, force: true });
     fs.rmSync(testCfgDir, { recursive: true, force: true });
   }

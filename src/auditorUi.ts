@@ -114,6 +114,9 @@ const S = {
   claudeVersion: "" as string,
   claudeAuth: null as ClaudeAuthInfo | null,
   claudeUsage: null as ClaudeUsageInfo | null,
+  ghSyncConnected: false,
+  ghCliAvailable: false,
+  ghSyncMachineCount: 0,
   changedFiles: [] as Array<{ path: string; status: string }>,
   scopeDir: null as string | null,
   scopeRelPrefix: "" as string,
@@ -122,6 +125,9 @@ const S = {
   selected: new Set<string>(),
   fixer: (localStorage.getItem("pidev.fixer") === "claude" ? "claude" : "gemini") as Engine,
   engine: (localStorage.getItem("pidev.engine") === "claude" ? "claude" : "gemini") as Engine,
+  analyzeEngine: (localStorage.getItem("pidev.analyzeEngine") === "gemini" ? "gemini" : "claude") as Engine,
+  accountsPopOpen: false,
+  enginesPopOpen: false,
   tabBuckets: loadPersistedBuckets(),
   hydratedConvs: new Set<string>(),
   renamingTabId: null as string | null,
@@ -437,6 +443,7 @@ const CSS = `
 .auth-prov-tag{font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:4px;flex-shrink:0;line-height:1.35;letter-spacing:.01em}
 .auth-prov-tag.gem{color:#3730a3;background:#eef2ff;border:1px solid #c7d2fe}
 .auth-prov-tag.cld{color:#334155;background:#f1f5f9;border:1px solid #cbd5e1}
+.auth-prov-tag.gh{color:#0f172a;background:#f1f5f9;border:1px solid #cbd5e1}
 .footer-btn.auth-card{flex-direction:column;align-items:stretch;gap:3px;padding:6px 9px}
 .auth-card-top{display:flex;align-items:center;gap:6px;min-width:0}
 .auth-card-sub{display:flex;align-items:center;gap:4px;padding-left:14px;font-family:var(--mono);font-size:10px;color:var(--muted);line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -465,6 +472,39 @@ const CSS = `
 .aud-pick-preview:hover{background:#e2e8f0;color:#0f172a}
 .aud-pick-mod{font-size:10px;font-weight:600;padding:0 6px;border-radius:4px;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;flex-shrink:0}
 .aud-pick-foot{padding:10px 14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff;flex-shrink:0;flex-wrap:wrap}
+
+/* Sidebar AI Engines & Accounts Popups (opaque elevated cards) */
+.sb-menu-btn{justify-content:space-between;gap:6px;padding:6px 9px}
+.sb-menu-left{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden}
+.sb-menu-title{font-size:11.5px;font-weight:600;color:var(--text-strong);white-space:nowrap}
+.sb-menu-right{display:flex;align-items:center;gap:7px;min-width:0;margin-left:auto}
+.sb-chev-wrap{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);flex-shrink:0;transition:transform .16s ease}
+.sb-chev-wrap.open{transform:rotate(180deg)}
+.sb-prov-icons{display:inline-flex;align-items:center;gap:6px}
+.sb-prov-ico{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;transition:opacity .15s,color .15s,filter .15s}
+.sb-prov-ico.inactive{color:#cbd5e1;opacity:.6;filter:grayscale(1)}
+.sb-prov-ico.gem.inactive path{fill:#cbd5e1 !important}
+.sb-prov-ico.gh.active{color:#0f172a;opacity:1;filter:none}
+.sb-prov-ico.gem.active{color:#4f46e5;opacity:1;filter:none}
+.sb-prov-ico.cld.active{color:#d97757;opacity:1;filter:none}
+.gh-modal-btn{height:32px;min-width:92px;padding:0 14px !important;font-size:12px !important;font-weight:600 !important;border-radius:8px !important;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box}
+.sb-pop{position:fixed;left:10px;bottom:56px;width:280px;max-width:calc(100vw - 20px);z-index:2150;background:var(--bg-elev,#ffffff);border:1px solid var(--border-strong,#cbd5e1);border-radius:12px;box-shadow:0 14px 36px rgba(15,23,42,0.16),0 2px 8px rgba(15,23,42,0.06);padding:11px;display:flex;flex-direction:column;gap:8px;isolation:isolate}
+.sb-pop.hidden{display:none !important}
+.sb-pop-hdr{display:flex;align-items:center;justify-content:space-between;padding-bottom:7px;border-bottom:1px solid var(--border)}
+.sb-pop-title{font-size:12px;font-weight:700;color:var(--text-strong)}
+.sb-pop-sub{font-size:10px;font-weight:600;color:var(--subtle);text-transform:uppercase;letter-spacing:.03em}
+.sb-engine-list{display:flex;flex-direction:column;gap:7px}
+.sb-engine-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:8px;background:var(--bg,#f6f8fc);border:1px solid var(--border)}
+.sb-engine-lbl{font-size:11.5px;font-weight:600;color:var(--text-strong);padding-left:2px}
+.sb-engine-sel{height:26px;min-width:112px;padding:0 8px;border:1px solid var(--border-strong,#cbd5e1);border-radius:6px;background:var(--bg-elev,#ffffff);color:var(--text-strong);font-size:11.5px;font-weight:600;font-family:var(--sans);cursor:pointer;outline:none}
+.sb-engine-sel:focus{border-color:var(--accent)}
+.sb-acc-list{display:flex;flex-direction:column;gap:6px}
+.sb-acc-list .auth-row{width:100%}
+.sb-acc-list .footer-btn.auth-card{background:var(--bg,#f6f8fc);border-color:var(--border)}
+.sb-acc-list .footer-btn.auth-card:hover{background:var(--bg-hover,#e9effc);border-color:var(--border-strong)}
+.sb-pop-foot{display:flex;align-items:center;justify-content:flex-end;padding-top:7px;border-top:1px solid var(--border)}
+.sb-acc-link{background:none;border:none;color:var(--accent);font-size:11px;font-weight:600;cursor:pointer;padding:2px 0}
+.sb-acc-link:hover{text-decoration:underline}
 `;
 
 // ---------------------------------------------------------------------------
@@ -536,10 +576,7 @@ function makeField(label: string, id: string, options: Array<[string, string]>, 
 function injectComposer(): void {
   const left = document.querySelector(".composer-left");
   const modelSel = $("modelSelect");
-  if (!left || !modelSel || $("engineSelect")) return;
-  const geminiModelField = modelSel.closest(".sel-field");
-  const engineField = makeField("engine", "engineSelect", [["gemini", "Gemini"], ["claude", "Claude"]], "실행 엔진 (Gemini: 설계·구현 / Claude: 분석·질의)");
-  left.insertBefore(engineField, geminiModelField);
+  if (!left || !modelSel || $("claudeModelSelect")) return;
 
   const thinkField = $("thinkingSelect")?.closest(".sel-field");
   const cModel = makeField("model", "claudeModelSelect", [["auto", "Auto"], ["sonnet", "Sonnet"], ["opus", "Opus"], ["haiku", "Haiku"]], "Claude 모델");
@@ -558,27 +595,34 @@ function injectComposer(): void {
     sel.value = localStorage.getItem(`pidev.${id}`) || "auto";
     sel.addEventListener("change", () => localStorage.setItem(`pidev.${id}`, sel.value));
   }
-  const engineSel = $("engineSelect") as HTMLSelectElement;
-  engineSel.addEventListener("change", () => {
-    S.engine = engineSel.value === "claude" ? "claude" : "gemini";
-    localStorage.setItem("pidev.engine", S.engine);
-    applyEngine();
-  });
   applyEngine();
 }
 
 function applyEngine(): void {
-  const engineSel = $("engineSelect") as HTMLSelectElement | null;
-  if (!engineSel) return;
-  const claudeOpt = engineSel.querySelector('option[value="claude"]') as HTMLOptionElement;
-  claudeOpt.disabled = !S.claudeInstalled;
-  const field = engineSel.closest(".sel-field") as HTMLElement;
-  field.title = S.claudeInstalled
-    ? `실행 엔진 (Claude ${S.claudeVersion})`
-    : "Claude Code CLI 미설치 — npm i -g @anthropic-ai/claude-code 설치 후 로그인하면 활성화됩니다";
   if (!S.claudeInstalled && S.engine === "claude") S.engine = "gemini";
+  if (!S.claudeInstalled && S.analyzeEngine === "claude") S.analyzeEngine = "gemini";
   if (!S.claudeInstalled && S.fixer === "claude") S.fixer = "gemini";
-  engineSel.value = S.engine;
+
+  const chatSel = $("sbChatEngineSelect") as HTMLSelectElement | null;
+  if (chatSel) {
+    const claudeOpt = chatSel.querySelector('option[value="claude"]') as HTMLOptionElement | null;
+    if (claudeOpt) claudeOpt.disabled = !S.claudeInstalled;
+    chatSel.title = S.claudeInstalled
+      ? `일반 대화 엔진 (Claude ${S.claudeVersion} 사용 가능)`
+      : "Claude Code CLI 미설치 — Gemini만 사용 가능";
+    chatSel.value = S.engine;
+  }
+
+  const analyzeSel = $("sbAnalyzeEngineSelect") as HTMLSelectElement | null;
+  if (analyzeSel) {
+    const claudeOpt = analyzeSel.querySelector('option[value="claude"]') as HTMLOptionElement | null;
+    if (claudeOpt) claudeOpt.disabled = !S.claudeInstalled;
+    analyzeSel.title = S.claudeInstalled
+      ? `Analyze engine (Claude ${S.claudeVersion} / Gemini)`
+      : "Claude CLI not installed — using Gemini isolated stream";
+    analyzeSel.value = S.analyzeEngine;
+  }
+
   const isClaude = S.engine === "claude";
   for (const id of ["modelSelect", "gearSelect", "thinkingSelect"]) {
     const f = $(id)?.closest(".sel-field") as HTMLElement | null;
@@ -896,10 +940,11 @@ function renderAnalyzeHub(): void {
   const existing = bucket.tabs;
   const chatSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 3.5a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H6.5L3.5 13.5V11H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
 
+  const engLabel = S.analyzeEngine === "gemini" ? "Gemini" : "Claude";
   const desc =
     existing.length > 0
-      ? `기존 대화(${existing.length}개)를 선택하거나 새 대화를 생성하고, 검토할 파일을 선택해 분석할 수 있습니다.`
-      : "새 대화를 생성하거나 검토할 파일을 선택해 Claude 분석을 시작할 수 있습니다.";
+      ? `기존 대화(${existing.length}개)를 선택하거나 새 대화를 생성하고, 검토할 파일을 선택해 ${engLabel} 분석을 시작할 수 있습니다.`
+      : `새 대화를 생성하거나 검토할 파일을 선택해 ${engLabel} 분석을 시작할 수 있습니다.`;
 
   panel.innerHTML = `
     <div class="wf-head" style="justify-content:flex-end;border-bottom:none;background:transparent;padding:8px 12px 0">
@@ -1460,10 +1505,10 @@ async function startAudit(opts: { selectedFiles?: string[]; focusNote?: string; 
     S.auditProgressText = opts.autoFix ? "Auto Fix 준비 중..." : "분석 준비 중...";
     S.auditSteps = [S.auditProgressText];
     renderPanel();
-    const slots = S.engine === "claude" ? claudeSlots() : { model: "auto", thinking: "auto" };
+    const slots = S.analyzeEngine === "claude" ? claudeSlots() : { model: "auto", thinking: "auto" };
     await api("/api/auditor/audit", {
       conversationId: S.convId,
-      engine: "auto",
+      engine: S.analyzeEngine,
       model: slots.model,
       thinking: slots.thinking,
       selectedFiles: opts.selectedFiles,
@@ -1760,18 +1805,23 @@ function renderClaudePane(): void {
     .join("");
 
   const runningHtml = S.auditRunning ? renderAuditProgressCardHtml() : "";
+  const isGemAnalyze = S.analyzeEngine === "gemini";
+  const analyzeEngName = isGemAnalyze ? "Gemini" : "Claude";
+  const modelOptionsHtml = isGemAnalyze
+    ? `<option value="auto">Auto</option><option value="sonnet">Neon (표준)</option><option value="opus">Carbon (심층)</option>`
+    : `<option value="auto">Auto</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku</option>`;
 
   panel.innerHTML = `
     <div class="wf-scroll" id="audChatLog">
-      ${feedHtml || (!S.auditRunning ? `<div class="wf-empty">상단 <b>Analyze</b>로 파일을 선택해 분석하거나,<br/>아래 입력창에서 Claude에게 바로 질문·지시하세요.</div>` : "")}
+      ${feedHtml || (!S.auditRunning ? `<div class="wf-empty">상단 <b>Analyze</b>로 파일을 선택해 분석하거나,<br/>아래 입력창에서 ${analyzeEngName}에게 바로 질문·지시하세요.</div>` : "")}
       ${runningHtml}
     </div>
     <div class="aud-composer">
       ${focus ? `<div class="aud-focus"><span>선택 지적: [${esc(focus.severity)}] ${esc(focus.title)}</span><button type="button" class="aud-btn ghost" data-act="unfocus" style="height:20px;padding:0 6px">×</button></div>` : ""}
-      <textarea id="audChatInput" placeholder="Claude에게 질문 또는 지시 (Enter 전송 · Shift+Enter 줄바꿈)"></textarea>
+      <textarea id="audChatInput" placeholder="${analyzeEngName}에게 질문 또는 지시 (Enter 전송 · Shift+Enter 줄바꿈)"></textarea>
       <div class="wf-row">
-        <label class="sel-field"><span class="sel-k">model</span><select class="sel" id="audChatModel"><option value="auto">Auto</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku</option></select></label>
-        <label class="sel-field"><span class="sel-k">mode</span><select class="sel" id="audChatMode"><option value="auto">Auto</option><option value="audit">Audit</option><option value="edit">Edit</option></select></label>
+        <label class="sel-field"><span class="sel-k">model</span><select class="sel" id="audChatModel">${modelOptionsHtml}</select></label>
+        <label class="sel-field" style="${isGemAnalyze ? "display:none" : ""}"><span class="sel-k">mode</span><select class="sel" id="audChatMode"><option value="auto">Auto</option><option value="audit">Audit</option><option value="edit">Edit</option></select></label>
         <label class="sel-field"><span class="sel-k">think</span><select class="sel" id="audChatThink"><option value="auto">Auto</option><option value="off">Off</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
         <button type="button" class="aud-btn primary" data-act="send" style="margin-left:auto">전송</button>
       </div>
@@ -2175,7 +2225,8 @@ async function sendChatText(text: string): Promise<void> {
   if (!tab.customTitle && tab.items.filter((i) => i.kind === "user").length === 1 && !tab.items.some((i) => i.kind === "report")) {
     tab.title = text.slice(0, 18) + (text.length > 18 ? "…" : "");
   }
-  const pending: ClaudeFeedItem = { kind: "claude", id: uuid(), text: "Claude 응답 생성 중...", pending: true };
+  const analyzeEngName = S.analyzeEngine === "gemini" ? "Gemini" : "Claude";
+  const pending: ClaudeFeedItem = { kind: "claude", id: uuid(), text: `${analyzeEngName} 응답 생성 중...`, pending: true };
   tab.items.push(pending);
   saveBuckets();
   renderClaudeTabBar();
@@ -2188,19 +2239,20 @@ async function sendChatText(text: string): Promise<void> {
       conversationId: S.convId,
       message: text,
       target: "panel",
+      engine: S.analyzeEngine,
       contexts: tab.contexts,
       openFilePath: openFile,
       findingId: tab.focusFindingId,
       model: ($("audChatModel") as HTMLSelectElement | null)?.value || "auto",
-      mode: ($("audChatMode") as HTMLSelectElement | null)?.value || "auto",
+      mode: S.analyzeEngine === "gemini" ? "audit" : (($("audChatMode") as HTMLSelectElement | null)?.value || "auto"),
       thinking: ($("audChatThink") as HTMLSelectElement | null)?.value || "auto",
       sessionId: tab.sessionId,
       resume: tab.resumed,
     });
-    if (!r.ok) throw new Error(String(r.error || "Claude 호출 실패"));
+    if (!r.ok) throw new Error(String(r.error || `${analyzeEngName} 호출 실패`));
     pending.pending = false;
     pending.text = String(r.text || "");
-    pending.meta = `${r.engine === "claude" ? `Claude ${r.model}` : "Gemini 분리 스트림"} · ${r.mode === "edit" ? "Edit (백업 저장됨)" : "Audit"}`;
+    pending.meta = `${r.engine === "claude" ? `Claude ${r.model}` : `Gemini (${r.model || "분리 스트림"})`} · ${r.mode === "edit" ? "Edit (백업 저장됨)" : "Audit"}`;
     pending.checkpointId = typeof r.checkpointId === "string" ? r.checkpointId : null;
     pending.checkpointFiles = Array.isArray(r.checkpointFiles) ? (r.checkpointFiles as string[]) : [];
     if (r.sessionUsed) tab.resumed = true;
@@ -2235,12 +2287,90 @@ function formatClaudePlan(sub: string | null | undefined): string {
   return sub.charAt(0).toUpperCase() + sub.slice(1);
 }
 
+function updateAccountsButtonSummary(): void {
+  const ghIco = $("sbAccIcoGh");
+  const gemIco = $("sbAccIcoGem");
+  const cldIco = $("sbAccIcoCld");
+  if (!ghIco || !gemIco || !cldIco) return;
+
+  const ghOk = Boolean(S.ghSyncConnected);
+  const googleOk = $("authDot")?.classList.contains("ok") || false;
+  const claudeOk = Boolean(S.claudeInstalled && S.claudeAuth?.loggedIn);
+
+  ghIco.classList.toggle("active", ghOk);
+  ghIco.classList.toggle("inactive", !ghOk);
+  ghIco.title = ghOk ? "GitHub: Connected" : "GitHub: Not connected";
+
+  gemIco.classList.toggle("active", googleOk);
+  gemIco.classList.toggle("inactive", !googleOk);
+  gemIco.title = googleOk ? "Gemini: Connected" : "Gemini: Not signed in";
+
+  cldIco.classList.toggle("active", claudeOk);
+  cldIco.classList.toggle("inactive", !claudeOk);
+  cldIco.title = claudeOk ? "Claude: Connected" : "Claude: Not connected";
+}
+
+function positionSidebarPopover(pop: HTMLElement, anchorBtn: HTMLElement, minWidth = 268): void {
+  const rect = anchorBtn.getBoundingClientRect();
+  const targetW = Math.min(window.innerWidth - 20, Math.max(minWidth, Math.round(rect.width + 18)));
+  pop.style.left = `${Math.max(8, Math.round(rect.left))}px`;
+  pop.style.bottom = `${Math.max(12, Math.round(window.innerHeight - rect.top + 8))}px`;
+  pop.style.width = `${targetW}px`;
+}
+
+function toggleEnginesPopover(forceOpen?: boolean): void {
+  const pop = $("enginesPopover");
+  const btn = $("btnEnginesMenu");
+  const caret = $("sbEngCaret");
+  if (!pop || !btn) return;
+  const next = typeof forceOpen === "boolean" ? forceOpen : !S.enginesPopOpen;
+  if (next && S.accountsPopOpen) toggleAccountsPopover(false);
+  S.enginesPopOpen = next;
+  if (next) {
+    positionSidebarPopover(pop, btn, 268);
+    pop.classList.remove("hidden");
+    caret?.classList.add("open");
+  } else {
+    pop.classList.add("hidden");
+    caret?.classList.remove("open");
+  }
+}
+
+function toggleAccountsPopover(forceOpen?: boolean): void {
+  const pop = $("accountsPopover");
+  const btn = $("btnAccountsMenu");
+  const caret = $("sbAccCaret");
+  if (!pop || !btn) return;
+  const next = typeof forceOpen === "boolean" ? forceOpen : !S.accountsPopOpen;
+  if (next && S.enginesPopOpen) toggleEnginesPopover(false);
+  S.accountsPopOpen = next;
+  if (next) {
+    positionSidebarPopover(pop, btn, 410);
+    pop.classList.remove("hidden");
+    caret?.classList.add("open");
+  } else {
+    pop.classList.add("hidden");
+    caret?.classList.remove("open");
+  }
+}
+
+const SVG_ENGINES_ICON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="flex-shrink:0;color:var(--muted);"><path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="11" cy="4.5" r="1.6" stroke="currentColor" stroke-width="1.35"/><circle cx="5" cy="11.5" r="1.6" stroke="currentColor" stroke-width="1.35"/></svg>`;
+const SVG_ACCOUNTS_ICON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="flex-shrink:0;color:var(--muted);"><circle cx="8" cy="5.2" r="2.6" stroke="currentColor" stroke-width="1.35"/><path d="M2.8 13.4c.7-2.3 2.7-3.6 5.2-3.6s4.5 1.3 5.2 3.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`;
+const SVG_CHEVRON_UP = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.2 9.8L8 6l3.8 3.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+const SVG_BRAND_GITHUB = `<svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .8a7.2 7.2 0 0 0-2.28 14.03c.36.07.49-.16.49-.35v-1.23c-2 .43-2.42-.96-2.42-.96-.33-.83-.8-1.05-.8-1.05-.65-.45.05-.44.05-.44.72.05 1.1.74 1.1.74.64 1.1 1.68.78 2.09.6.06-.47.25-.78.46-.96-1.6-.18-3.28-.8-3.28-3.56 0-.79.28-1.43.74-1.94-.07-.18-.32-.91.07-1.9 0 0 .6-.19 1.98.74a6.9 6.9 0 0 1 3.6 0c1.38-.93 1.98-.74 1.98-.74.39.99.14 1.72.07 1.9.46.51.74 1.15.74 1.94 0 2.77-1.68 3.38-3.29 3.55.26.22.49.66.49 1.34v1.98c0 .19.13.42.5.35A7.2 7.2 0 0 0 8 .8Z"/></svg>`;
+const SVG_BRAND_GEMINI = `<svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true"><defs><linearGradient id="pidevGemGrad" x1="1" y1="1" x2="15" y2="15" gradientUnits="userSpaceOnUse"><stop stop-color="#3b82f6"/><stop offset="0.55" stop-color="#6366f1"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs><path d="M8 1.1C8.35 4.85 11.15 7.65 14.9 8 11.15 8.35 8.35 11.15 8 14.9 7.65 11.15 4.85 8.35 1.1 8 4.85 7.65 7.65 4.85 8 1.1Z" fill="url(#pidevGemGrad)"/></svg>`;
+const SVG_BRAND_CLAUDE = `<svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.6v12.8M1.6 8h12.8M3.47 3.47l9.06 9.06M12.53 3.47l-9.06 9.06M5.55 2.09l4.9 11.82M2.09 10.45l11.82-4.9" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/></svg>`;
+
 function injectAccountRows(): void {
   const googleBtn = $("btnGoogleLogin");
   if (!googleBtn) return;
-  const googleRow = googleBtn.closest(".auth-row");
+  const googleRow = googleBtn.closest(".auth-row") as HTMLElement | null;
   if (!googleRow) return;
+  const sbFooter = googleRow.closest(".sb-footer");
+  if (!sbFooter) return;
 
+  // 1. Add Gemini provider tag inside Google auth card
   const googleTop = googleBtn.querySelector(".auth-card-top") || googleBtn;
   if (!googleTop.querySelector(".auth-prov-tag")) {
     const tag = document.createElement("span");
@@ -2250,12 +2380,152 @@ function injectAccountRows(): void {
     googleTop.insertBefore(tag, lbl || null);
   }
 
-  if (!$("claudeAuthRow")) {
+  // 2. Inject single "AI Engines" button + opaque popup (Chat / Analyze routing)
+  if (!$("btnEnginesMenu")) {
+    const engBtn = document.createElement("button");
+    engBtn.type = "button";
+    engBtn.className = "footer-btn sb-menu-btn";
+    engBtn.id = "btnEnginesMenu";
+    engBtn.title = "Select AI engines for Chat & Analyze";
+    engBtn.innerHTML = `
+      <span class="sb-menu-left">
+        ${SVG_ENGINES_ICON}
+        <span class="sb-menu-title">AI Engines</span>
+      </span>
+      <span class="sb-menu-right">
+        <span class="sb-chev-wrap" id="sbEngCaret">${SVG_CHEVRON_UP}</span>
+      </span>
+    `;
+    sbFooter.insertBefore(engBtn, googleRow);
+
+    const engPop = document.createElement("div");
+    engPop.id = "enginesPopover";
+    engPop.className = "sb-pop hidden";
+    engPop.innerHTML = `
+      <div class="sb-pop-hdr">
+        <span class="sb-pop-title">AI Engines</span>
+        <span class="sb-pop-sub">Routing</span>
+      </div>
+      <div class="sb-engine-list">
+        <div class="sb-engine-row">
+          <span class="sb-engine-lbl">Chat</span>
+          <select class="sb-engine-sel" id="sbChatEngineSelect" title="Main chat engine">
+            <option value="gemini">Gemini</option>
+            <option value="claude">Claude</option>
+          </select>
+        </div>
+        <div class="sb-engine-row">
+          <span class="sb-engine-lbl">Analyze</span>
+          <select class="sb-engine-sel" id="sbAnalyzeEngineSelect" title="Analyze & code review engine">
+            <option value="gemini">Gemini</option>
+            <option value="claude">Claude</option>
+          </select>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(engPop);
+
+    const chatSel = $("sbChatEngineSelect") as HTMLSelectElement;
+    chatSel.addEventListener("change", () => {
+      S.engine = chatSel.value === "claude" ? "claude" : "gemini";
+      localStorage.setItem("pidev.engine", S.engine);
+      applyEngine();
+    });
+
+    const analyzeSel = $("sbAnalyzeEngineSelect") as HTMLSelectElement;
+    analyzeSel.addEventListener("change", () => {
+      S.analyzeEngine = analyzeSel.value === "gemini" ? "gemini" : "claude";
+      localStorage.setItem("pidev.analyzeEngine", S.analyzeEngine);
+      applyEngine();
+      if ((S.activeWf === "claude" || S.activeWf === "hub") && $("wfPanel")?.classList.contains("show")) {
+        renderPanel();
+      }
+    });
+
+    engBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleEnginesPopover();
+    });
+
+    document.addEventListener("click", (ev) => {
+      if (!S.enginesPopOpen) return;
+      const target = ev.target as Node;
+      if (!engPop.contains(target) && !engBtn.contains(target)) {
+        toggleEnginesPopover(false);
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (S.enginesPopOpen) positionSidebarPopover(engPop, engBtn);
+    });
+  }
+
+  // 3. Inject single "Accounts" button (with GitHub · Gemini · Claude status icons) + opaque popup
+  if (!$("btnAccountsMenu")) {
+    const accBtn = document.createElement("button");
+    accBtn.type = "button";
+    accBtn.className = "footer-btn sb-menu-btn";
+    accBtn.id = "btnAccountsMenu";
+    accBtn.title = "Manage GitHub, Gemini & Claude accounts";
+    accBtn.innerHTML = `
+      <span class="sb-menu-left">
+        ${SVG_ACCOUNTS_ICON}
+        <span class="sb-menu-title">Accounts</span>
+      </span>
+      <span class="sb-menu-right">
+        <span class="sb-prov-icons">
+          <span class="sb-prov-ico gh inactive" id="sbAccIcoGh">${SVG_BRAND_GITHUB}</span>
+          <span class="sb-prov-ico gem inactive" id="sbAccIcoGem">${SVG_BRAND_GEMINI}</span>
+          <span class="sb-prov-ico cld inactive" id="sbAccIcoCld">${SVG_BRAND_CLAUDE}</span>
+        </span>
+        <span class="sb-chev-wrap" id="sbAccCaret">${SVG_CHEVRON_UP}</span>
+      </span>
+    `;
+    sbFooter.insertBefore(accBtn, googleRow);
+
+    const pop = document.createElement("div");
+    pop.id = "accountsPopover";
+    pop.className = "sb-pop hidden";
+    pop.innerHTML = `
+      <div class="sb-pop-hdr">
+        <span class="sb-pop-title">Accounts</span>
+        <span class="sb-pop-sub">Providers</span>
+      </div>
+      <div class="sb-acc-list" id="accountsProviderList"></div>
+      <div class="sb-pop-foot">
+        <button type="button" class="sb-acc-link" id="btnAccOpenQuotaSync">Usage & Sync ↗</button>
+      </div>
+    `;
+    document.body.appendChild(pop);
+
+    const list = $("accountsProviderList")!;
+
+    // Order in popup: 1. GitHub (top) -> 2. Gemini -> 3. Claude
+    const ghRow = document.createElement("div");
+    ghRow.className = "auth-row";
+    ghRow.id = "githubSyncAuthRow";
+    ghRow.innerHTML = `
+      <button class="footer-btn auth-card" id="btnGithubSyncLogin" title="Connect GitHub Secret Gist to auto-sync your PCs">
+        <span class="auth-card-top">
+          <span class="dot warn" id="ghSyncDot"></span>
+          <span class="auth-prov-tag gh">GitHub</span>
+          <span class="auth-name" id="ghSyncLabel">Not connected</span>
+        </span>
+        <span class="auth-card-sub" id="ghSyncSub">
+          <span class="auth-plan" id="ghSyncPlan">PC Sync</span>
+          <span class="q-sep">·</span>
+          <span id="ghSyncMeta">Secret Gist</span>
+        </span>
+      </button>
+      <button class="logout-btn" id="btnGithubSyncLogout" style="display:none;" title="Disconnect GitHub Sync">logout</button>
+    `;
+    list.appendChild(ghRow);
+    list.appendChild(googleRow);
+
     const claudeRow = document.createElement("div");
     claudeRow.className = "auth-row";
     claudeRow.id = "claudeAuthRow";
     claudeRow.innerHTML = `
-      <button class="footer-btn auth-card" id="btnClaudeLogin" title="클릭하여 Claude 계정 연동">
+      <button class="footer-btn auth-card" id="btnClaudeLogin" title="Connect Claude account">
         <span class="auth-card-top">
           <span class="dot warn" id="claudeAuthDot"></span>
           <span class="auth-prov-tag cld">Claude</span>
@@ -2267,14 +2537,49 @@ function injectAccountRows(): void {
           <span id="claudeQuotaRem">--</span>
         </span>
       </button>
-      <button class="logout-btn" id="btnClaudeLogout" style="display:none;" title="Claude 계정 로그아웃">logout</button>
+      <button class="logout-btn" id="btnClaudeLogout" style="display:none;" title="Sign out of Claude">logout</button>
     `;
-    googleRow.after(claudeRow);
+    list.appendChild(claudeRow);
 
     $("btnClaudeLogin")?.addEventListener("click", () => void handleClaudeLoginClick());
     $("btnClaudeLogout")?.addEventListener("click", () => void handleClaudeLogoutClick());
+    $("btnGithubSyncLogin")?.addEventListener("click", () => void openGithubSyncModal());
+    $("btnGithubSyncLogout")?.addEventListener("click", () => void handleGithubSyncLogout());
+    void refreshGithubSyncStatus();
+
+    accBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleAccountsPopover();
+    });
+
+    $("btnAccOpenQuotaSync")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleAccountsPopover(false);
+      const ws = (window as unknown as { pidevWorkspace?: { openQuotaPopover?: () => void } }).pidevWorkspace;
+      ws?.openQuotaPopover?.();
+    });
+
+    document.addEventListener("click", (ev) => {
+      if (!S.accountsPopOpen) return;
+      const target = ev.target as Node;
+      if (!pop.contains(target) && !accBtn.contains(target)) {
+        toggleAccountsPopover(false);
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (S.accountsPopOpen) positionSidebarPopover(pop, accBtn, 410);
+    });
+
+    const authDot = $("authDot");
+    if (authDot) {
+      const obs = new MutationObserver(() => updateAccountsButtonSummary());
+      obs.observe(authDot, { attributes: true, attributeFilter: ["class"] });
+    }
   }
+
+  applyEngine();
   renderClaudeAuthRow();
+  updateAccountsButtonSummary();
 }
 
 function renderClaudeAuthRow(): void {
@@ -2290,11 +2595,12 @@ function renderClaudeAuthRow(): void {
   const usage = S.claudeUsage;
   if (!S.claudeInstalled) {
     dot.className = "dot warn";
-    label.textContent = "미설치";
-    if (planEl) planEl.textContent = "CLI 없음";
+    label.textContent = "Not installed";
+    if (planEl) planEl.textContent = "No CLI";
     if (remEl) remEl.textContent = "--";
-    btn.title = "Claude Code CLI 미설치 — npm i -g @anthropic-ai/claude-code";
+    btn.title = "Click to install & sign in to Claude Code CLI";
     logoutBtn.style.display = "none";
+    updateAccountsButtonSummary();
     return;
   }
   if (auth?.loggedIn) {
@@ -2302,7 +2608,7 @@ function renderClaudeAuthRow(): void {
     const display =
       auth.email ||
       auth.orgName ||
-      (auth.subscriptionType ? `Claude (${auth.subscriptionType})` : "Claude 연동됨");
+      (auth.subscriptionType ? `Claude (${auth.subscriptionType})` : "Connected");
     label.textContent = display;
     const planShort = formatClaudePlan(auth.subscriptionType);
     if (planEl) planEl.textContent = planShort;
@@ -2310,8 +2616,8 @@ function renderClaudeAuthRow(): void {
     if (remEl) {
       remEl.textContent =
         usage && usage.requests > 0
-          ? `세션 ${formatCompactTokens(totalTok)} tok · ${usage.requests}회`
-          : "연동됨 (잔량 미제공)";
+          ? `${formatCompactTokens(totalTok)} tok · ${usage.requests} reqs`
+          : "Connected";
     }
     const tipLines = [
       `요금제: Claude ${planShort}`,
@@ -2326,17 +2632,252 @@ function renderClaudeAuthRow(): void {
     logoutBtn.style.display = "inline-flex";
   } else {
     dot.className = "dot warn";
-    label.textContent = "Claude 로그인";
-    if (planEl) planEl.textContent = "로그인 필요";
+    label.textContent = "Sign in";
+    if (planEl) planEl.textContent = "Not signed in";
     if (remEl) remEl.textContent = "--";
-    btn.title = "클릭하여 공식 Claude 구독 계정 로그인 실행 (claude auth login)";
+    btn.title = "Sign in with Claude CLI (claude auth login)";
     logoutBtn.style.display = "none";
   }
+  updateAccountsButtonSummary();
+}
+
+async function refreshGithubSyncStatus(): Promise<void> {
+  try {
+    const r = await api<{
+      ok: boolean;
+      config?: { provider: string; hasGistToken: boolean; ghCliTokenAvailable: boolean; gistId?: string };
+      machines?: Array<{ machineId: string }>;
+    }>("/api/sync/status");
+    S.ghSyncConnected = Boolean(r.config?.provider === "gist" && r.config?.hasGistToken);
+    S.ghCliAvailable = Boolean(r.config?.ghCliTokenAvailable);
+    S.ghSyncMachineCount = Array.isArray(r.machines) ? r.machines.length : 0;
+  } catch {
+    S.ghSyncConnected = false;
+  }
+  renderGithubSyncRow();
+}
+
+function renderGithubSyncRow(): void {
+  const dot = $("ghSyncDot");
+  const label = $("ghSyncLabel");
+  const plan = $("ghSyncPlan");
+  const meta = $("ghSyncMeta");
+  const logoutBtn = $("btnGithubSyncLogout");
+  if (!dot || !label || !logoutBtn) return;
+
+  if (S.ghSyncConnected) {
+    dot.className = "dot ok";
+    label.textContent = "Connected";
+    if (plan) plan.textContent = "PC Sync";
+    if (meta) meta.textContent = S.ghSyncMachineCount > 0 ? `${S.ghSyncMachineCount} PC(s) · Secret Gist` : "Secret Gist";
+    logoutBtn.style.display = "inline-flex";
+  } else {
+    dot.className = "dot warn";
+    label.textContent = "Sign in";
+    if (plan) plan.textContent = "PC Sync";
+    if (meta) meta.textContent = S.ghCliAvailable ? "gh CLI ready" : "Secret Gist";
+    logoutBtn.style.display = "none";
+  }
+  updateAccountsButtonSummary();
+}
+
+async function handleGithubSyncLogout(): Promise<void> {
+  try {
+    await api("/api/sync/config", { provider: "none", gistToken: "" });
+    await refreshGithubSyncStatus();
+    toast("GitHub PC Sync disconnected.");
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
+async function openGithubSyncModal(): Promise<void> {
+  toggleAccountsPopover(false);
+  await refreshGithubSyncStatus();
+  let modal = $("githubSyncModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "githubSyncModal";
+    modal.className = "modal-backdrop";
+    modal.innerHTML = `
+      <div class="modal" style="width:460px;">
+        <div class="modal-hdr">
+          <h3>GITHUB PC SYNC</h3>
+          <button type="button" class="icon-btn" id="btnCloseGhSyncModal" aria-label="Close">×</button>
+        </div>
+        <div style="font-size:12px; color:var(--muted); line-height:1.55; margin-bottom:10px;">
+          Connect your GitHub account to automatically discover and sync your PCs via a private Secret Gist (independent from your AI model accounts).
+        </div>
+        <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+          <button type="button" class="cli-btn" id="btnGhOpenWeb" style="min-width:116px; justify-content:center;">Open GitHub</button>
+          <button type="button" class="cli-btn" id="btnGhSyncUseCli" style="min-width:150px; justify-content:center;">Use gh CLI Auth</button>
+        </div>
+        <input
+          type="password"
+          class="modal-input"
+          id="ghSyncTokenInput"
+          placeholder="Or paste GitHub Personal Access Token (gist scope)"
+          autocomplete="off"
+          spellcheck="false"
+          style="margin-bottom:8px; font-family:var(--mono); font-size:12px;"
+        />
+        <div id="ghSyncStatusText" class="check-detail" style="height:36px; line-height:18px; overflow:hidden; margin-bottom:10px;"></div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="cli-btn gh-modal-btn" id="btnCancelGhSync">Cancel</button>
+          <button type="button" class="send-btn gh-modal-btn" id="btnSubmitGhSync">Connect</button>
+        </div>
+      </div>`;
+    document.body.appendChild(modal);
+
+    const close = () => modal?.classList.remove("open");
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) close();
+    });
+    $("btnCloseGhSyncModal")?.addEventListener("click", close);
+    $("btnCancelGhSync")?.addEventListener("click", close);
+    $("btnGhOpenWeb")?.addEventListener("click", () => {
+      const ghTokenUrl = "https://github.com/settings/tokens/new?scopes=gist&description=pidev-pc-sync";
+      const desktop = (window as unknown as { pidevDesktop?: { openExternal?: (url: string) => Promise<void> } }).pidevDesktop;
+      if (desktop?.openExternal) {
+        void desktop.openExternal(ghTokenUrl);
+      } else {
+        window.open(ghTokenUrl, "_blank", "noopener");
+      }
+    });
+
+    const doConnect = async (token: string) => {
+      const status = $("ghSyncStatusText");
+      const subBtn = $("btnSubmitGhSync") as HTMLButtonElement | null;
+      const cliBtn = $("btnGhSyncUseCli") as HTMLButtonElement | null;
+      if (subBtn) subBtn.disabled = true;
+      if (cliBtn) cliBtn.disabled = true;
+      if (status) status.textContent = "Connecting to GitHub Secret Gist and discovering your PCs...";
+      try {
+        await api("/api/sync/config", { provider: "gist", gistToken: token });
+        const syncRes = await api<{ ok: boolean; error?: string }>("/api/sync/now", {});
+        if (!syncRes.ok) throw new Error(syncRes.error || "GitHub Gist sync failed");
+        await refreshGithubSyncStatus();
+        if (status) status.textContent = "Connected! Your PCs will auto-sync via Secret Gist.";
+        toast("GitHub PC Sync connected.");
+        close();
+      } catch (e) {
+        if (status) status.textContent = `Failed: ${(e as Error).message}`;
+      } finally {
+        if (subBtn) subBtn.disabled = false;
+        if (cliBtn) cliBtn.disabled = !S.ghCliAvailable;
+      }
+    };
+
+    $("btnGhSyncUseCli")?.addEventListener("click", () => void doConnect(""));
+    $("btnSubmitGhSync")?.addEventListener("click", () => {
+      const tok = (($("ghSyncTokenInput") as HTMLInputElement | null)?.value || "").trim();
+      if (!tok && !S.ghCliAvailable) {
+        const st = $("ghSyncStatusText");
+        if (st) st.textContent = "Enter a GitHub token with 'gist' scope or sign in with gh CLI.";
+        return;
+      }
+      void doConnect(tok);
+    });
+  }
+
+  const cliBtn = $("btnGhSyncUseCli") as HTMLButtonElement | null;
+  const tokInp = $("ghSyncTokenInput") as HTMLInputElement | null;
+  const status = $("ghSyncStatusText");
+  if (tokInp) tokInp.value = "";
+  if (cliBtn) {
+    cliBtn.disabled = !S.ghCliAvailable;
+    cliBtn.textContent = S.ghCliAvailable ? "Use gh CLI Auth" : "gh CLI Not Signed In";
+  }
+  if (status) {
+    status.textContent = S.ghSyncConnected
+      ? "GitHub Secret Gist sync is active. You can update your token or re-sync."
+      : S.ghCliAvailable
+        ? "gh CLI login detected. Click Use gh CLI Auth for 1-click setup."
+        : "Paste a GitHub Personal Access Token (gist scope) to link your PCs.";
+  }
+  modal.classList.add("open");
+}
+
+function openClaudeInstallModal(): void {
+  toggleAccountsPopover(false);
+  let modal = $("claudeInstallModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "claudeInstallModal";
+    modal.className = "modal-backdrop";
+    modal.innerHTML = `
+      <div class="modal" style="width:460px;">
+        <div class="modal-hdr">
+          <h3>CLAUDE CODE LOGIN</h3>
+          <button type="button" class="icon-btn" id="btnCloseClaudeInstallModal" aria-label="Close">×</button>
+        </div>
+        <div style="font-size:12px; color:var(--muted); line-height:1.55; margin-bottom:12px;">
+          Claude Code CLI (<code>@anthropic-ai/claude-code</code>) is required to sign in and run Claude sessions.
+        </div>
+        <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+          <button type="button" class="cli-btn" id="btnModalInstallClaude" style="min-width:152px; justify-content:center;">Install Claude Code</button>
+        </div>
+        <div id="claudeInstallStatus" class="check-detail" style="height:36px; line-height:18px; overflow:hidden; margin-bottom:10px;">
+          Claude Code CLI is not installed. Click Install Claude Code to set it up automatically.
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="cli-btn" id="btnCancelClaudeInstall">Cancel</button>
+        </div>
+      </div>`;
+    document.body.appendChild(modal);
+
+    const close = () => modal?.classList.remove("open");
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) close();
+    });
+    $("btnCloseClaudeInstallModal")?.addEventListener("click", close);
+    $("btnCancelClaudeInstall")?.addEventListener("click", close);
+    $("btnModalInstallClaude")?.addEventListener("click", async () => {
+      const btn = $("btnModalInstallClaude") as HTMLButtonElement | null;
+      const status = $("claudeInstallStatus");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Installing...";
+      }
+      if (status) status.textContent = "Installing Claude Code CLI... Please wait.";
+      try {
+        const r = await api<{ ok: boolean; installed?: boolean; error?: string }>(
+          "/api/setup/install-cli",
+          { tool: "claude" }
+        );
+        if (!r.ok || !r.installed) {
+          throw new Error(r.error || "Claude CLI installation failed");
+        }
+        await refreshState();
+        if (status) status.textContent = "Installed! Opening Claude sign-in...";
+        close();
+        await api("/api/auditor/claude-auth/login", {});
+        toast("Complete Claude sign-in in your browser.");
+      } catch (e) {
+        if (status) status.textContent = `Install failed: ${(e as Error).message}`;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Install Claude Code";
+        }
+      }
+    });
+  }
+
+  const btn = $("btnModalInstallClaude") as HTMLButtonElement | null;
+  const status = $("claudeInstallStatus");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "Install Claude Code";
+  }
+  if (status) {
+    status.textContent = "Claude Code CLI is not installed. Click Install Claude Code to set it up automatically.";
+  }
+  modal.classList.add("open");
 }
 
 async function handleClaudeLoginClick(): Promise<void> {
   if (!S.claudeInstalled) {
-    toast("Claude CLI가 설치되어 있지 않습니다 (npm i -g @anthropic-ai/claude-code)", true);
+    openClaudeInstallModal();
     return;
   }
   if (S.claudeAuth?.loggedIn) {

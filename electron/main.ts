@@ -1,8 +1,9 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserWindow, app, clipboard, dialog, ipcMain, screen, shell } from "electron";
+import { BrowserWindow, app, clipboard, dialog, ipcMain, safeStorage, screen, shell } from "electron";
 import { startCompatUiServer } from "./compat/uiCompatServer.ts";
-import { enrichProcessPath } from "./shared/paths.ts";
+import { configureSecretCipher } from "./daemon/secretStore.ts";
+import { enrichProcessPath, getPaths } from "./shared/paths.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -32,9 +33,16 @@ let mainWindow: BrowserWindow | null = null;
 let shutdownCompatServer: (() => Promise<void>) | null = null;
 
 app.whenReady().then(async () => {
+  configureSecretCipher({
+    isAvailable: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (plainText: string) => safeStorage.encryptString(plainText),
+    decrypt: (encrypted: Buffer) => safeStorage.decryptString(encrypted),
+  });
+
   const started = await startCompatUiServer({
     port: 0,
-    checkpointsDir: path.join(app.getPath("userData"), "checkpoints"),
+    checkpointsDir: path.join(getPaths().pidevDataDir, "checkpoints"),
+    fallbackCheckpointsDirs: [path.join(app.getPath("userData"), "checkpoints")],
   });
   shutdownCompatServer = started.shutdown;
 
@@ -137,10 +145,18 @@ app.whenReady().then(async () => {
   await mainWindow.loadURL(started.url);
 });
 
-app.on("window-all-closed", () => {
-  if (shutdownCompatServer) {
-    void shutdownCompatServer().finally(() => app.quit());
-  } else {
-    app.quit();
+let isQuitting = false;
+
+app.on("before-quit", (event) => {
+  if (!isQuitting && shutdownCompatServer) {
+    isQuitting = true;
+    event.preventDefault();
+    const fn = shutdownCompatServer;
+    shutdownCompatServer = null;
+    void fn().finally(() => app.quit());
   }
+});
+
+app.on("window-all-closed", () => {
+  app.quit();
 });

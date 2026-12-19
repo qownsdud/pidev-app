@@ -269,6 +269,20 @@ export class SerenaClientPool {
     );
   }
 
+  async findSymbol(
+    workspaceRoot: string,
+    namePath: string,
+    relPath?: string,
+    timeoutMs = 12_000
+  ): Promise<string | null> {
+    const args: Record<string, unknown> = {
+      name_path: namePath,
+      include_body: true,
+    };
+    if (relPath) args.relative_path = relPath;
+    return this.callTool(workspaceRoot, "find_symbol", args, timeoutMs);
+  }
+
   shutdownAll(): void {
     for (const [, sess] of this.sessions) {
       sess.close();

@@ -39,7 +39,6 @@ import {
 } from "./claudeCliRunner.ts";
 import { parseSerenaSymbolNames } from "./localFacts.ts";
 import {
-  archiveAndResetTask,
   collectGitDiff,
   ensurePidevState,
   isTaskBlueprintEmpty,
@@ -89,6 +88,7 @@ export interface AuditorHostContext {
   runVerify?: (workspaceRoot: string, relPaths: string[]) => Promise<import("../../src/types/pidevBridge.ts").VerifyReport>;
   serenaSymbolsOverview?: (workspaceRoot: string, relPath: string) => Promise<string | null>;
   claudeBinPath?: string | null;
+  onAuditorStateChanged?: (workspaceRoot: string, isAuditCompletion?: boolean) => void;
   readJsonBody: (req: http.IncomingMessage) => Promise<Record<string, unknown>>;
   sendJson: (res: http.ServerResponse, status: number, obj: unknown) => void;
 }
@@ -239,6 +239,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       const speaker = report.engineUsed === "claude" ? "claude" : "auditor";
       const summaryMarkdown = summarizeAuditForTimeline(report);
       ctx.appendTimelineMessage(conversationId, "assistant", buildSpeakerMarker(speaker, report.id) + summaryMarkdown);
+      ctx.onAuditorStateChanged?.(root, true);
       ctx.broadcast("auditor", { type: "audit_done", conversationId, report, summaryMarkdown, speaker });
       return { ok: true, report, summaryMarkdown, speaker };
     } finally {
@@ -298,7 +299,10 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           type: "audit_progress",
           conversationId,
           stage: "audit",
-          detail: "Auto Fix · Claude가 설계 범위 내 실제 결함 검토 중...",
+          detail:
+            opts.engine === "gemini"
+              ? "Auto Fix · Gemini가 설계 범위 내 실제 결함 검토 중..."
+              : "Auto Fix · Claude가 설계 범위 내 실제 결함 검토 중...",
         });
         const report = await auditService.runAudit({
           workspaceRoot: root,
@@ -520,12 +524,18 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
     const notes: string[] = [];
     let text = "";
     let engine: "claude" | "gemini-fallback" = "claude";
+    let modelUsed: string = auto.model;
     let checkpointId: string | undefined;
     const sessionId = typeof body.sessionId === "string" && /^[0-9a-f-]{36}$/i.test(body.sessionId) ? body.sessionId : null;
+    const requestedEngine: "auto" | "claude" | "gemini" =
+      body.engine === "gemini" ? "gemini" : body.engine === "claude" ? "claude" : "auto";
+    const wantClaude = requestedEngine !== "gemini";
 
-    if (auto.mode === "edit" && !realRoot) throw new Error("Edit 모드는 프로젝트 폴더가 연결된 대화에서만 실행할 수 있습니다.");
+    if (wantClaude && auto.mode === "edit" && !realRoot) {
+      throw new Error("Edit 모드는 프로젝트 폴더가 연결된 대화에서만 실행할 수 있습니다.");
+    }
 
-    if (claudeRunner.isAvailable()) {
+    if (wantClaude && claudeRunner.isAvailable()) {
       const targets = auto.mode === "edit" && realRoot ? collectEditTargets(realRoot, [openFilePath]) : [];
       const res = await claudeRunner.run({
         mode: auto.mode,
@@ -555,7 +565,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       } else {
         notes.push(res.limited ? "Claude 사용 한도 도달 → Gemini 분리 스트림 응답" : `Claude 호출 실패 → Gemini 분리 스트림 응답 (${(res.error || "").slice(0, 120)})`);
       }
-    } else {
+    } else if (wantClaude) {
       if (auto.mode === "edit") throw new Error("claude CLI가 설치되어 있지 않아 Claude 직접 수정을 실행할 수 없습니다.");
       notes.push("claude CLI 미설치 → Gemini 분리 스트림 응답");
     }
@@ -566,11 +576,13 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         systemPrompt: CLAUDE_CHAT_SYSTEM_PROMPT,
         prompt,
         workspaceCwd: cwd,
+        family: auto.model === "opus" ? "gemini-4-carbon" : "gemini-4-neon",
         effort: auto.effort || "medium",
         purpose: "chat",
       });
       if (!fb.ok) throw new Error(fb.error || "응답 생성 실패");
       text = fb.text;
+      modelUsed = fb.modelSlug;
     }
 
     const finalText = [text.trim(), ...notes.map((n) => `> ${n}`)].join("\n\n");
@@ -592,8 +604,8 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
       ok: true,
       text: finalText,
       engine,
-      model: auto.model,
-      mode: auto.mode,
+      model: modelUsed,
+      mode: engine === "claude" ? auto.mode : "audit",
       effort: auto.effort,
       checkpointId: checkpointId || null,
       checkpointFiles,
@@ -619,6 +631,7 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
     if (!parsed.task) throw new Error("모델 응답에서 task.md 구조를 찾지 못했습니다. 다시 시도해 주세요.");
     writePidevDoc(root, "task", parsed.task);
     if (parsed.decisions) writePidevDoc(root, "decisions", parsed.decisions);
+    ctx.onAuditorStateChanged?.(root, false);
     return { ok: true, snapshot: getSnapshot(root), decisionsUpdated: Boolean(parsed.decisions) };
   }
 
@@ -715,21 +728,6 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
           ctx.sendJson(res, 200, { ...out, auth });
           return true;
         }
-        case "/api/auditor/doc": {
-          const root = requireRoot(convId);
-          const kind = body.kind === "decisions" ? "decisions" : "task";
-          writePidevDoc(root, kind, String(body.content ?? ""));
-          ctx.sendJson(res, 200, { ok: true, snapshot: getSnapshot(root) });
-          return true;
-        }
-        case "/api/auditor/distill": {
-          requireRoot(convId);
-          ctx.sendJson(res, 200, {
-            ok: true,
-            jobId: startJob("distill", convId, () => runDistill(convId!, String(body.extraText || ""))),
-          });
-          return true;
-        }
         case "/api/auditor/audit": {
           requireRoot(convId);
           const selectedFiles = Array.isArray(body.selectedFiles)
@@ -778,12 +776,6 @@ export function createAuditorRouter(ctx: AuditorHostContext) {
         case "/api/auditor/claude-chat": {
           const jobId = startJob("claude-chat", convId, () => runClaudeTurn(body));
           ctx.sendJson(res, 200, { ok: true, jobId });
-          return true;
-        }
-        case "/api/auditor/approve": {
-          const root = requireRoot(convId);
-          const out = archiveAndResetTask(root);
-          ctx.sendJson(res, 200, { ok: true, ...out, snapshot: getSnapshot(root) });
           return true;
         }
         case "/api/auditor/rollback": {

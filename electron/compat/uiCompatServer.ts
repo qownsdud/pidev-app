@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { enrichProcessPath, findExecutable } from "../shared/paths.ts";
 import { fileURLToPath } from "node:url";
 import {
   type AgyTurnUsage,
@@ -16,14 +18,24 @@ import {
   type UIModelOption,
 } from "../agy/agyQuotaService.ts";
 import { selectEcoContextPlan } from "../context/autoContextSelector.ts";
+import { pruneToAstSignatures } from "../context/astSignaturePruner.ts";
 import { createAuditorRouter } from "../auditor/auditorRoutes.ts";
+import { createBridgeRouter } from "../bridge/bridgeRoutes.ts";
+import { SessionBridgeService } from "../bridge/sessionBridgeService.ts";
 import { ContextPackager } from "../context/contextPackager.ts";
+import {
+  computeElasticVisionPolicy,
+  filterNewNeedFilesRequests,
+} from "../context/elasticVisionController.ts";
 import { buildObservationMaskedHistory } from "../context/observationMasker.ts";
 import type { LineRange } from "../context/targetSymbolSlicer.ts";
 import {
   decideModelAndTokenBudget,
   extractExternalDirsFromText,
 } from "../context/tokenBudgetController.ts";
+import { HostGatewayManager } from "../daemon/hostGateway.ts";
+import { createHostRouter } from "../daemon/hostRoutes.ts";
+import { verifyBearerTokenConstantTime } from "../daemon/secretStore.ts";
 import {
   pullOllamaModelWithProgress,
   runDoctorDiagnostics,
@@ -39,6 +51,8 @@ import { PtyManager } from "../pty/ptyManager.ts";
 import { getPaths, isUnsafeRootOrHome } from "../shared/paths.ts";
 import { serenaPool } from "../shared/serenaClient.ts";
 import { detectRecommendedVerifyCommand } from "../shared/workspaceStore.ts";
+import { AsyncSyncEngine } from "../sync/syncEngine.ts";
+import { createSyncRouter } from "../sync/syncRoutes.ts";
 import { runTier1MicroRepairLoop } from "../verify/tier1MicroRepair.ts";
 import { buildTier2FailureDeltaPrompt } from "../verify/tier2DeltaBuilder.ts";
 import { runVerifyGate } from "../verify/verifyGate.ts";
@@ -75,6 +89,7 @@ import {
   touchConversation,
   truncateSessionBeforeUserTurn,
   updateCompatSettings,
+  updateConversationRefWorkspaces,
   writeProjectFileCompat,
 } from "./conversationStore.ts";
 import {
@@ -315,7 +330,10 @@ function extractAgyToolFileTarget(parameters: Record<string, unknown>): string |
 
 export interface StartCompatServerOptions {
   port?: number;
+  bindHost?: string;
+  authToken?: string | null;
   checkpointsDir?: string;
+  fallbackCheckpointsDirs?: string[];
   mockAgyTurnHandler?: MockAgyTurnHandler;
   /** Override `claude` binary (tests). `""` disables Claude; omitted = auto-detect (disabled in mock mode). */
   claudeBinPath?: string | null;
@@ -325,15 +343,24 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
   server: http.Server;
   port: number;
   url: string;
+  hostGateway: HostGatewayManager;
   shutdown: () => Promise<void>;
 }> {
+  const serverStartedAt = Date.now();
+  const bindHost = (opts.bindHost || "127.0.0.1").trim() || "127.0.0.1";
+  const requiredAuthToken = opts.authToken?.trim() || null;
+
   const publicDir = resolvePublicDir();
   const indexHtmlPath = path.join(publicDir, "index.html");
   const fontsDir = path.join(publicDir, "fonts");
   const bundleDir = path.join(publicDir, "bundle");
 
   const contextPackager = new ContextPackager();
-  const checkpointManager = new CheckpointManager(opts.checkpointsDir, 30);
+  const checkpointManager = new CheckpointManager(
+    opts.checkpointsDir,
+    30,
+    opts.fallbackCheckpointsDirs || []
+  );
   const agyManager = new AgySessionManager({
     mockTurnHandler: opts.mockAgyTurnHandler,
   });
@@ -341,6 +368,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     mockMode: Boolean(opts.mockAgyTurnHandler),
   });
   const ptyManager = new PtyManager();
+  const hostGateway = new HostGatewayManager();
+  const syncEngine = new AsyncSyncEngine();
+  const installingClis = new Set<string>();
+  let boundPort = opts.port ?? 0;
 
   const sessions = new Map<string, CompatSession>();
   const completedConvs = new Set<string>();
@@ -348,8 +379,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
   let activeCwd: string | null = null;
   let activeConversationId: string | null = null;
 
-  // Pre-warm available `agy` model slugs & quota snapshot non-blockingly
+  // Pre-warm available `agy` model slugs, quota snapshot, & async peer sync non-blockingly
   void quotaService.getQuotaSnapshot(false);
+  syncEngine.bootSyncNonBlocking();
 
   const broadcast = (type: string, data: unknown): void => {
     const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -370,12 +402,24 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     return ids;
   }
 
-  // Independent code-audit pipeline (Claude CLI + isolated Gemini fallback) — additive module, thin hooks only
+  const hostRouter = createHostRouter({
+    hostGateway,
+    startedAt: serverStartedAt,
+    getActiveSessionsCount: () => sessions.size,
+    getStreamingSessionsCount: () => getRunningConvs().length,
+    getDaemonAuthRequired: () => Boolean(requiredAuthToken),
+    getDaemonPairingHint: () => ({ bindHost, port: boundPort }),
+    readJsonBody,
+    sendJson,
+  });
   const resolveConvWorkspaceRoot = (convId: string | null): string | null => {
     const conv = getConvMeta(convId);
     if (!conv) return null;
     const projectRoot = getConvProjectRoot(convId);
-    return projectRoot || (conv.projectId && conv.cwd !== getPaths().emptyWorkspace ? conv.cwd : null);
+    if (projectRoot) {
+      return projectRoot;
+    }
+    return conv.projectId && conv.cwd !== getPaths().emptyWorkspace ? conv.cwd : null;
   };
   const auditor = createAuditorRouter({
     broadcast,
@@ -423,6 +467,11 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       : (root, rel) => serenaPool.getSymbolsOverview(root, rel),
     claudeBinPath:
       opts.claudeBinPath !== undefined ? opts.claudeBinPath : opts.mockAgyTurnHandler ? "" : undefined,
+    onAuditorStateChanged: (root, isAudit) => {
+      syncEngine.recordBlueprintAndAuditLocalFirst(root, {
+        incrementAuditCount: Boolean(isAudit),
+      });
+    },
     readJsonBody,
     sendJson,
   });
@@ -622,14 +671,17 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
   async function dispatchInAppAgyPrompt(
     sess: CompatSession,
     message: string,
-    attachments: AttachmentItem[] = []
+    attachments: AttachmentItem[] = [],
+    preselectedRanges?: Map<string, LineRange[]>
   ): Promise<void> {
     const runToken = ++sess.abortToken;
     const conv = getConvMeta(sess.conversationId);
     const projectRoot = getConvProjectRoot(sess.conversationId);
-    const workspaceRoot =
-      projectRoot ||
-      (conv?.projectId && sess.cwd !== getPaths().emptyWorkspace ? sess.cwd : null);
+    const workspaceRoot = projectRoot
+      ? projectRoot
+      : conv?.projectId && sess.cwd !== getPaths().emptyWorkspace
+        ? sess.cwd
+        : null;
     const hasWorkspace = Boolean(workspaceRoot && fs.existsSync(workspaceRoot));
     const settings = getEffectiveSettings(workspaceRoot);
 
@@ -687,11 +739,64 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           })
         : null;
 
-    const externalDirs = extractExternalDirsFromText(
-      effectiveUserPrompt,
-      sess.cwd,
-      attachments.map((a) => a.fullPath)
-    );
+    const convRefWorkspaces = Array.isArray(conv?.refWorkspaces)
+      ? conv.refWorkspaces.filter((p) => p && fs.existsSync(p) && p !== workspaceRoot)
+      : [];
+
+    const externalDirs = Array.from(
+      new Set([
+        ...extractExternalDirsFromText(
+          effectiveUserPrompt,
+          sess.cwd,
+          attachments.map((a) => a.fullPath)
+        ),
+        ...convRefWorkspaces,
+      ])
+    ).slice(0, 8);
+
+    // Build lightweight 0-token AST outlines from attached Reference Workspaces (read-only context)
+    let refWorkspacesPromptSection = "";
+    if (convRefWorkspaces.length > 0) {
+      const refBlocks: string[] = [];
+      for (const refRoot of convRefWorkspaces.slice(0, 4)) {
+        try {
+          const refPlan = await selectEcoContextPlan({
+            workspaceRoot: refRoot,
+            scopeCwd: refRoot,
+            userMessage: effectiveUserPrompt,
+            attachedFullPaths: [],
+            touchedRelPaths: [],
+            fullByteBudget: 12_000,
+            outlineByteBudget: 8_000,
+            treeMaxPaths: 40,
+          });
+          const candRels = Array.from(
+            new Set([...refPlan.fullRelPaths, ...refPlan.outlineRelPaths])
+          ).slice(0, 6);
+          const outlines: string[] = [];
+          for (const rel of candRels) {
+            const full = path.join(refRoot, rel);
+            if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+            const raw = fs.readFileSync(full, "utf8");
+            const pruned = pruneToAstSignatures(rel, raw);
+            if (pruned.outline) {
+              outlines.push(`#### Ref File: \`${path.basename(refRoot)}/${rel}\`\n\`\`\`\n${pruned.outline.slice(0, 2200)}\n\`\`\``);
+            }
+          }
+          refBlocks.push(
+            `### Reference Workspace (Read-Only): \`${refRoot}\`\n` +
+              (outlines.length > 0
+                ? outlines.join("\n\n")
+                : `File map:\n\`\`\`text\n${refPlan.workspaceTreeOverview.slice(0, 1200)}\n\`\`\``)
+          );
+        } catch {
+          // ignore unreadable ref workspace
+        }
+      }
+      if (refBlocks.length > 0) {
+        refWorkspacesPromptSection = `# Attached Reference Workspaces (Read-Only Context)\n\n${refBlocks.join("\n\n")}`;
+      }
+    }
 
     const routeDecision = decideModelAndTokenBudget({
       userMessage: effectiveUserPrompt,
@@ -949,16 +1054,31 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
 
     try {
       if (resolvedModel.gear === "eco") {
-        // --- GEAR 1: ECO 1-SHOT (LongCodeZip Slicing + AST Outlines + CoD/TALE + AutoMix Escalation) ---
+        // --- GEAR 1: ECO 1-SHOT (LongCodeZip Slicing + AST Outlines + CoD/TALE + Elastic Vision + AutoMix Escalation) ---
         const emptyWs = getPaths().emptyWorkspace;
         fs.mkdirSync(emptyWs, { recursive: true });
 
-        let promotedRelPaths: string[] = [];
+        const visionPolicy = computeElasticVisionPolicy({
+          tier: routeDecision.tier,
+          resolvedGear: resolvedModel.gear,
+          isRetryOrDelta: isExplicitRetry,
+          hadRecentVerifyFailure: Boolean(sess.lastFailureDelta),
+          targetFileCount: initialEcoPlan ? initialEcoPlan.fullRelPaths.length : 0,
+        });
+
+        let promotedRelPaths: string[] = preselectedRanges
+          ? Array.from(preselectedRanges.keys())
+          : [];
         const forceUnslicedRelPaths = new Set<string>();
         const requestedLineRanges = new Map<string, LineRange[]>();
+        if (preselectedRanges) {
+          for (const [rel, ranges] of preselectedRanges.entries()) {
+            requestedLineRanges.set(rel, [...ranges]);
+          }
+        }
         let lastTurnResText = "";
 
-        for (let bounce = 0; bounce <= 1; bounce++) {
+        for (let bounce = 0; bounce <= visionPolicy.maxBounces; bounce++) {
           if (sess.abortToken !== runToken) throw new Error("ABORTED");
 
           const warmState = agyManager.getWarmSentHashes(
@@ -980,7 +1100,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           if (hasWorkspace && workspaceRoot) {
             const touchedRelPaths = Array.from(sess.touchedFiles.values()).map((t) => t.relPath);
             const ecoPlan =
-              bounce === 0 && initialEcoPlan
+              bounce === 0 && initialEcoPlan && !visionPolicy.useSerenaOneHop
                 ? initialEcoPlan
                 : await selectEcoContextPlan({
                     workspaceRoot,
@@ -990,10 +1110,14 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
                     attachedFullPaths: attachments.map((a) => a.fullPath),
                     touchedRelPaths,
                     promotedRelPaths,
+                    promotedByteCap: visionPolicy.promotedByteBudget,
+                    treeMaxPaths: visionPolicy.treeMaxPaths,
+                    useSerenaLsp: visionPolicy.useSerenaOneHop && bounce > 0,
                   });
 
             const taskBody = [
               externalAttachmentPromptSection,
+              refWorkspacesPromptSection,
               maskedHistory,
               sess.thinkingLevel === "off"
                 ? `${effectiveUserPrompt || "첨부한 파일을 분석해 주세요."}\n\n(Answer directly in concise Korean Markdown without generating diff patches.)`
@@ -1002,15 +1126,17 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
               .filter(Boolean)
               .join("\n\n");
 
+            const canStillBounce = bounce < visionPolicy.maxBounces && sess.thinkingLevel !== "off";
             const packed = contextPackager.packageEcoTurn({
               workspaceRoot,
+              sessionScopeKey: sess.conversationId,
               fullRelPaths: ecoPlan.fullRelPaths,
               outlineRelPaths: ecoPlan.outlineRelPaths,
               workspaceTreeOverview: ecoPlan.workspaceTreeOverview,
               warmSessionSentHashes: warmState.sentHashes,
               includeTreeOverview: !warmState.isWarmContinuation,
               includePatchContract: sess.thinkingLevel !== "off",
-              allowNeedFilesBounce: bounce === 0 && sess.thinkingLevel !== "off",
+              allowNeedFilesBounce: canStillBounce,
               userMessageForSlicing: effectiveUserPrompt,
               forceUnslicedRelPaths,
               requestedLineRanges,
@@ -1027,10 +1153,11 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
                 name_path_pattern:
                   bounce === 0
                     ? `${resolvedModel.slug} · 타깃 ${packed.transmittedFullFiles.length}개(슬라이스 ${packed.transmittedSlicedFiles.length}) · AST ${packed.transmittedOutlineFiles.length}개 · 캐시 ${packed.reusedWarmSessionFiles.length}개 (-${packed.savedPercent}%)`
-                    : `보충 로드: ${promotedRelPaths.join(", ")}`,
+                    : `탄력 시야 보충 로드 (#${bounce}/${visionPolicy.maxBounces}): ${promotedRelPaths.join(", ")}`,
               },
               outputText: [
                 `RouteLLM Tier: ${routeDecision.tier} (score ${routeDecision.complexityScore}) -> ${resolvedModel.slug}${escalateModelSlug ? ` (AutoMix fallback: ${escalateModelSlug})` : ""}`,
+                `Elastic Vision: ${visionPolicy.policyLabel}`,
                 `Warm Session: ${warmState.isWarmContinuation ? "YES (cache_read hit)" : "INIT"}`,
                 packed.transmittedFullFiles.length > 0
                   ? `Targets (${packed.transmittedFullFiles.length}, smart-sliced ${packed.transmittedSlicedFiles.length}): ${packed.transmittedFullFiles.join(", ")}`
@@ -1064,7 +1191,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
             detail:
               bounce === 0
                 ? `${resolvedModel.slug} 응답 생성 중...`
-                : `보충 컨텍스트 반영 후 ${resolvedModel.slug} 생성 중...`,
+                : `보충 컨텍스트(#${bounce}) 반영 후 ${resolvedModel.slug} 생성 중...`,
             startedAt,
             lastEventAt: Date.now(),
             thinkingPreview: "",
@@ -1131,15 +1258,15 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           agyManager.commitWarmSentHashes(sess.conversationId, updatedWarmHashes);
           lastTurnResText = turnRes.rawResponse;
 
-          // Check 1-bounce `[NEED_FILES: path]` / `[NEED_FILES: path:L100-L220]` escape hatch on bounce 0
-          if (bounce === 0 && hasWorkspace && workspaceRoot) {
-            const reqItems = parseNeedFilesRequests(turnRes.rawResponse).filter((item) => {
-              try {
-                const full = path.resolve(workspaceRoot, item.relPath);
-                return fs.existsSync(full) && fs.statSync(full).isFile();
-              } catch {
-                return false;
-              }
+          // Elastic `[NEED_FILES]` escape hatch (`bounce < visionPolicy.maxBounces`, deduplicated against warm hashes)
+          if (bounce < visionPolicy.maxBounces && hasWorkspace && workspaceRoot) {
+            const rawReqs = parseNeedFilesRequests(turnRes.rawResponse);
+            const reqItems = filterNewNeedFilesRequests({
+              requests: rawReqs,
+              workspaceRoot,
+              alreadyForcedFull: forceUnslicedRelPaths,
+              alreadyRequestedRanges: requestedLineRanges,
+              warmSentHashes: updatedWarmHashes,
             });
             if (reqItems.length > 0) {
               const nextPromoted = new Set(promotedRelPaths);
@@ -1256,6 +1383,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         // --- GEAR 2: DEEP AGENT (Explicit `range: Agent` or `range: Auto` deep-task escalation) ---
         const agentPrompt = [
           externalAttachmentPromptSection,
+          convRefWorkspaces.length > 0
+            ? `[참고 워크스페이스 (읽기 참고용 — --add-dir 권한 부여됨)]\n${convRefWorkspaces.map((d) => `- ${d}`).join("\n")}`
+            : "",
           effectiveUserPrompt || "첨부한 파일을 확인해 주세요.",
         ]
           .filter(Boolean)
@@ -1324,6 +1454,16 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
               totalTurnUsage.totalTokens ||
               totalTurnUsage.inputTokens + totalTurnUsage.outputTokens,
           },
+        });
+
+        // 0ms Local-First telemetry recording (`dirty = true` + 60s idle debounce)
+        syncEngine.recordTurnUsageLocalFirst({
+          inputTokens: totalTurnUsage.inputTokens,
+          outputTokens: totalTurnUsage.outputTokens + totalTurnUsage.thinkingTokens,
+          cacheReadTokens: totalTurnUsage.cacheReadTokens,
+          totalTokens:
+            totalTurnUsage.totalTokens ||
+            totalTurnUsage.inputTokens + totalTurnUsage.outputTokens,
         });
 
         if (sess.activeTurnTracker) {
@@ -1671,12 +1811,23 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
             healRes.rawResponse,
             settings
           );
+          if (sess.activeTurnTracker) {
+            for (const ho of healPreview.outcomes) {
+              capturePrePatchFileImage(sess.activeTurnTracker, ho.fullPath, ho.relPath);
+            }
+          }
           commitEvaluatedOutcomesToDisk(
             workspaceRoot,
             `${shotId}-heal`,
             healPreview.outcomes,
             checkpointManager
           );
+          const healedRels = healPreview.outcomes
+            .filter((ho) => ho.applied)
+            .map((ho) => ho.relPath);
+          if (healedRels.length > 0) {
+            agyManager.evictWarmFileHashes(sess.conversationId, healedRels);
+          }
           for (const ho of healPreview.outcomes) {
             if (ho.applied && !ho.needsManualMerge && !patchedRelPaths.includes(ho.relPath)) {
               patchedRelPaths.push(ho.relPath);
@@ -1726,10 +1877,12 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     }
   }
 
-  function openCompatSession(conv: ConversationEntry) {
-    activeCwd = conv.cwd;
-    activeConversationId = conv.id;
-    completedConvs.delete(conv.id);
+  function openCompatSession(conv: ConversationEntry, opts: { passive?: boolean } = {}) {
+    if (!opts.passive) {
+      activeCwd = conv.cwd;
+      activeConversationId = conv.id;
+      completedConvs.delete(conv.id);
+    }
 
     const sess = ensureSessionObject(conv);
     if (sess.touchedFiles.size === 0) {
@@ -1747,7 +1900,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       isStreaming: sess.isStreaming,
     };
 
-    broadcastStatus({ state: stateData });
+    if (!opts.passive) {
+      broadcastStatus({ state: stateData });
+    }
     return {
       state: stateData,
       messages,
@@ -1768,10 +1923,101 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     broadcast("pty_exit", ev);
   });
 
+  const bridgeService = new SessionBridgeService({
+    hostGateway,
+    agyRunner: agyManager,
+    resolveEcoModelSlug: () =>
+      quotaService.resolveConcreteModelSlug("eco:gemini-4-hydrogen", "low").slug,
+    broadcast,
+    appendTimelineMessage: (convId, role, text) => {
+      const conv = getConvMeta(convId);
+      if (!conv) return;
+      appendSessionMessage(convId, conv.cwd, {
+        role,
+        content: role === "user" ? text : [{ type: "text", text }],
+      });
+    },
+  });
+
+  const bridgeRouter = createBridgeRouter({
+    bridgeService,
+    onAfterBridgePromptToSession: async ({ conversationId, followUpPrompt }) => {
+      const conv = getConvMeta(conversationId);
+      if (!conv) return;
+      const sess = ensureSessionObject(conv);
+      if (sess.isStreaming) {
+        sess.queue.push({
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          message: followUpPrompt,
+          attachments: [],
+          createdAt: Date.now(),
+        });
+        broadcast("queue", { conversationId: sess.conversationId, queue: sess.queue });
+      } else {
+        void dispatchInAppAgyPrompt(sess, followUpPrompt, []);
+      }
+    },
+    readJsonBody,
+    sendJson,
+  });
+
+  const syncRouter = createSyncRouter({
+    syncEngine,
+    hostGateway,
+    resolveActiveWorkspaceRoot: (explicitRoot, convId) => {
+      if (explicitRoot && fs.existsSync(explicitRoot)) return explicitRoot;
+      if (convId) {
+        const cr = resolveConvWorkspaceRoot(convId);
+        if (cr && fs.existsSync(cr)) return cr;
+      }
+      if (activeConversationId) {
+        const cr = resolveConvWorkspaceRoot(activeConversationId);
+        if (cr && fs.existsSync(cr)) return cr;
+      }
+      if (activeCwd && activeCwd !== getPaths().emptyWorkspace && fs.existsSync(activeCwd)) {
+        return activeCwd;
+      }
+      return null;
+    },
+    readJsonBody,
+    sendJson,
+  });
+
   // --- HTTP & SSE Server ---
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
     const pathname = url.pathname;
+
+    // Daemon Bearer-Token Authentication Guard (when bound for remote LAN/Tailscale/SSH control)
+    if (requiredAuthToken && pathname.startsWith("/api/")) {
+      const authHdr = String(req.headers.authorization || "");
+      const bearer = authHdr.toLowerCase().startsWith("bearer ")
+        ? authHdr.slice(7).trim()
+        : "";
+      const xToken = String(req.headers["x-pidev-token"] || "").trim();
+      const queryToken = (url.searchParams.get("token") || "").trim();
+      const candidate = bearer || xToken || queryToken;
+      if (!verifyBearerTokenConstantTime(requiredAuthToken, candidate)) {
+        res.writeHead(401, {
+          "Content-Type": "application/json; charset=utf-8",
+          "WWW-Authenticate": 'Bearer realm="pidevd"',
+        });
+        res.end(JSON.stringify({ error: "Unauthorized: 유효한 pidevd 페어링 토큰이 필요합니다." }));
+        return;
+      }
+    }
+
+    if (await hostRouter.handle(req, res, url, pathname)) {
+      return;
+    }
+
+    if (await bridgeRouter.handle(req, res, url, pathname)) {
+      return;
+    }
+
+    if (await syncRouter.handle(req, res, url, pathname)) {
+      return;
+    }
 
     if (pathname.startsWith("/api/auditor/") && (await auditor.handle(req, res, url, pathname))) {
       return;
@@ -1859,6 +2105,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       try {
         const body = await readJsonBody(req);
         const { project, store } = addCompatProject(String(body.path || ""));
+        broadcast("workspace", store);
         sendJson(res, 200, { ok: true, project, ...store });
       } catch (e) {
         sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
@@ -1883,6 +2130,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         }
       }
       const store = removeCompatProject(delId);
+      broadcast("workspace", store);
       broadcastStatus();
       sendJson(res, 200, { ok: true, ...store });
       return;
@@ -1922,6 +2170,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           title: body.title as string | undefined,
         });
         const session = openCompatSession(conversation);
+        broadcast("workspace", store);
         sendJson(res, 200, { ok: true, conversation, ...store, ...session });
       } catch (e) {
         sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
@@ -1943,16 +2192,38 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     if (openConvMatch) {
       try {
         const convId = decodeURIComponent(openConvMatch[1]);
+        const passive = url.searchParams.get("passive") === "1";
         const store = loadCompatStore();
         const conv = store.conversations.find((c) => c.id === convId);
         if (!conv) return sendJson(res, 404, { error: "대화를 찾을 수 없습니다." });
         if (!fs.existsSync(conv.cwd)) {
           return sendJson(res, 400, { error: `작업 경로가 존재하지 않습니다: ${conv.cwd}` });
         }
-        const session = openCompatSession(conv);
+        const session = openCompatSession(conv, { passive });
         sendJson(res, 200, { ok: true, conversation: conv, ...session });
       } catch (e) {
         sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const refWsMatch =
+      req.method === "POST" && pathname.match(/^\/api\/conversations\/([^/]+)\/refs$/);
+    if (refWsMatch) {
+      try {
+        const convId = decodeURIComponent(refWsMatch[1]);
+        const body = await readJsonBody(req);
+        const { conversation, store } = updateConversationRefWorkspaces(convId, {
+          addPath: typeof body.addPath === "string" ? body.addPath : undefined,
+          removePath: typeof body.removePath === "string" ? body.removePath : undefined,
+          setPaths: Array.isArray(body.refWorkspaces)
+            ? (body.refWorkspaces as string[])
+            : undefined,
+        });
+        broadcast("workspace", store);
+        sendJson(res, 200, { ok: true, conversation, ...store });
+      } catch (e) {
+        sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
       }
       return;
     }
@@ -2134,6 +2405,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         activeCwd = null;
       }
       const store = deleteConversation(convId);
+      broadcast("workspace", store);
       broadcastStatus();
       sendJson(res, 200, { ok: true, ...store });
       return;
@@ -2253,6 +2525,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         }
         const safeRoot = assertAllowedRoot(root);
         const result = writeProjectFileCompat(safeRoot, filePath, String(body.content ?? ""));
+        agyManager.evictWarmFileHashes(null, [result.path]);
         sendJson(res, 200, result);
       } catch (e) {
         sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
@@ -2528,6 +2801,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     if (req.method === "POST" && pathname === "/api/session/abort") {
       const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}));
       const targetId = (body.conversationId as string) || activeConversationId;
+      if (targetId) {
+        bridgeService.controlActiveBridge({ fromConversationId: targetId, abort: true });
+      }
       const sess = targetId ? sessions.get(targetId) : null;
       if (sess) {
         sess.abortToken += 1;
@@ -2561,7 +2837,26 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       return;
     }
 
-    // --- Interactive PTY Endpoints (for Right Viewer Terminal Tab) ---
+    // --- Interactive PTY Endpoints (for Right Viewer & Split Pane Terminal Tabs) ---
+    if (req.method === "GET" && pathname === "/api/pty/list") {
+      sendJson(res, 200, { ok: true, sessions: ptyManager.list() });
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/pty/scrollback") {
+      const ptyId = url.searchParams.get("ptyId") || "";
+      const info = ptyManager.getSession(ptyId);
+      if (!info) {
+        return sendJson(res, 404, { error: "PTY 세션을 찾을 수 없습니다." });
+      }
+      sendJson(res, 200, {
+        ok: true,
+        session: info,
+        scrollback: ptyManager.getScrollback(ptyId),
+      });
+      return;
+    }
+
     if (req.method === "POST" && pathname === "/api/pty/create") {
       try {
         const body = await readJsonBody(req);
@@ -2570,6 +2865,11 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           cwd: requestedCwd,
           cols: Number(body.cols) || 96,
           rows: Number(body.rows) || 28,
+          title: typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined,
+          initialCommand:
+            typeof body.initialCommand === "string" && body.initialCommand.trim()
+              ? body.initialCommand.trim()
+              : undefined,
         });
         sendJson(res, 200, info);
       } catch (e) {
@@ -2606,7 +2906,8 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     // --- Doctor, Setup, Quota & Ollama ---
     if (req.method === "GET" && pathname === "/api/doctor") {
       try {
-        const settings = getEffectiveSettings(activeCwd);
+        const targetRoot = url.searchParams.get("root") || activeCwd;
+        const settings = getEffectiveSettings(targetRoot);
         const force = url.searchParams.get("handshake") === "1";
         const quotaSnapshot = await quotaService.getQuotaSnapshot(force);
         const report = await runDoctorDiagnostics({
@@ -2624,8 +2925,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     if (req.method === "POST" && pathname === "/api/setup") {
       try {
         const body = await readJsonBody(req);
+        const targetRoot = typeof body.root === "string" && body.root ? body.root : activeCwd;
         const central = body.centralSerena !== false;
-        updateCompatSettings({ centralSerena: central }, activeCwd);
+        updateCompatSettings({ centralSerena: central }, targetRoot);
         const result = runEnvironmentSetup({ centralSerena: central });
         sendJson(res, 200, result);
       } catch (e) {
@@ -2634,13 +2936,127 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       return;
     }
 
+    if (req.method === "POST" && pathname === "/api/setup/install-cli") {
+      try {
+        const body = await readJsonBody(req);
+        const tool = body.tool === "claude" ? "claude" : body.tool === "agy" ? "agy" : null;
+        if (!tool) {
+          sendJson(res, 400, { ok: false, error: "Invalid tool (expected 'agy' or 'claude')" });
+          return;
+        }
+        if (installingClis.has(tool)) {
+          sendJson(res, 409, { ok: false, error: `${tool} installation is already in progress.` });
+          return;
+        }
+        installingClis.add(tool);
+        try {
+          enrichProcessPath();
+          const isWin = process.platform === "win32";
+          let cmd = "";
+          let args: string[] = [];
+
+          if (tool === "agy") {
+            if (isWin) {
+              cmd = "powershell";
+              args = [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "irm https://antigravity.google/cli/install.ps1 | iex",
+              ];
+            } else {
+              cmd = "bash";
+              args = ["-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"];
+            }
+          } else {
+            if (isWin) {
+              cmd = "cmd";
+              args = ["/c", "npm install -g @anthropic-ai/claude-code"];
+            } else {
+              const localPrefix = path.join(os.homedir(), ".local");
+              fs.mkdirSync(path.join(localPrefix, "bin"), { recursive: true });
+              cmd = "bash";
+              args = [
+                "-c",
+                `npm install -g @anthropic-ai/claude-code 2>/dev/null || npm install -g --prefix "${localPrefix}" @anthropic-ai/claude-code`,
+              ];
+            }
+          }
+
+          const runResult = await new Promise<{ code: number; output: string }>((resolve) => {
+            const child = spawn(cmd, args, {
+              env: process.env,
+              stdio: ["ignore", "pipe", "pipe"],
+              windowsHide: true,
+            });
+            let out = "";
+            const append = (chunk: Buffer) => {
+              if (out.length < 16_000) out += chunk.toString("utf8");
+            };
+            child.stdout?.on("data", append);
+            child.stderr?.on("data", append);
+            const timer = setTimeout(() => {
+              try {
+                child.kill("SIGTERM");
+              } catch {
+                // ignore
+              }
+              resolve({ code: 124, output: out + "\nInstallation timed out (180s)." });
+            }, 180_000);
+            child.on("close", (code) => {
+              clearTimeout(timer);
+              resolve({ code: code ?? 1, output: out.trim() });
+            });
+            child.on("error", (err) => {
+              clearTimeout(timer);
+              resolve({ code: 1, output: `${out}\n${err.message}`.trim() });
+            });
+          });
+
+          enrichProcessPath();
+          const binPath = findExecutable(tool);
+          const installed = Boolean(binPath);
+
+          if (tool === "agy") {
+            await quotaService.getQuotaSnapshot(true).catch(() => null);
+            broadcast("auth-done", { tool: "agy", installed });
+          } else {
+            broadcast("auditor", { type: "claude_auth_done", installed });
+          }
+
+          if (installed) {
+            sendJson(res, 200, { ok: true, tool, installed: true, binPath, output: runResult.output });
+          } else {
+            sendJson(res, 500, {
+              ok: false,
+              tool,
+              installed: false,
+              error:
+                runResult.output.split(/\r?\n/).filter(Boolean).slice(-3).join(" | ") ||
+                `${tool} installation failed (exit ${runResult.code})`,
+              output: runResult.output,
+            });
+          }
+        } finally {
+          installingClis.delete(tool);
+        }
+      } catch (e) {
+        sendJson(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
     if (req.method === "POST" && pathname === "/api/settings") {
       try {
         const body = await readJsonBody(req);
-        const nextStore = updateCompatSettings(body as Record<string, unknown>, activeCwd);
+        const targetRoot = typeof body.root === "string" && body.root ? body.root : activeCwd;
+        const patch = { ...body };
+        delete patch.root;
+        const nextStore = updateCompatSettings(patch as Record<string, unknown>, targetRoot);
         sendJson(res, 200, {
           ok: true,
-          settings: getEffectiveSettings(activeCwd),
+          settings: getEffectiveSettings(targetRoot),
           store: nextStore,
         });
       } catch (e) {
@@ -2650,9 +3066,10 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     }
 
     if (req.method === "GET" && pathname === "/api/settings") {
+      const targetRoot = url.searchParams.get("root") || activeCwd;
       sendJson(res, 200, {
-        settings: getEffectiveSettings(activeCwd),
-        recommendedVerifyCommand: detectRecommendedVerifyCommand(activeCwd),
+        settings: getEffectiveSettings(targetRoot),
+        recommendedVerifyCommand: detectRecommendedVerifyCommand(targetRoot),
       });
       return;
     }
@@ -2758,7 +3175,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
   });
 
   const shutdown = async (): Promise<void> => {
+    await syncEngine.flushOnShutdown(1800);
     quotaService.cancelOfficialLoginSession();
+    hostGateway.shutdownAll();
     agyManager.shutdownAll();
     ptyManager.shutdownAll();
     serenaPool.shutdownAll();
@@ -2776,14 +3195,70 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     });
   };
 
+  syncEngine.setPeerRegistryListener((peers) => {
+    for (const peer of peers) {
+      try {
+        hostGateway.addOrUpdateHost({
+          id: `sync-${peer.machineId}`,
+          label: peer.machineLabel || peer.machineId,
+          address: peer.address,
+          transport: peer.transport,
+          token: peer.pairingToken || undefined,
+          enabled: true,
+        });
+      } catch {
+        // ignore invalid peer address
+      }
+    }
+  });
+
+  function detectBestNetworkEndpoint(port: number): {
+    address: string;
+    transport: "lan" | "tailscale";
+  } | null {
+    try {
+      const nets = os.networkInterfaces();
+      let lanIp = "";
+      for (const ifaces of Object.values(nets)) {
+        for (const iface of ifaces || []) {
+          if (!iface || iface.internal || iface.family !== "IPv4") continue;
+          const ip = iface.address;
+          // Prefer Tailscale CGNAT (100.64.0.0/10)
+          if (/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) {
+            return { address: `http://${ip}:${port}`, transport: "tailscale" };
+          }
+          if (!lanIp && /^(?:192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip)) {
+            lanIp = ip;
+          }
+        }
+      }
+      if (lanIp) return { address: `http://${lanIp}:${port}`, transport: "lan" };
+    } catch {
+      // ignore network probe failure
+    }
+    return null;
+  }
+
   return new Promise((resolve) => {
-    server.listen(opts.port ?? 0, "127.0.0.1", () => {
+    server.listen(opts.port ?? 0, bindHost, () => {
       const addr = server.address();
       const actualPort = typeof addr === "object" && addr ? addr.port : opts.port ?? 3742;
+      boundPort = actualPort;
+      const endpoint = detectBestNetworkEndpoint(actualPort);
+      if (endpoint && bindHost !== "127.0.0.1") {
+        syncEngine.setLocalDaemonEndpoint({
+          address: endpoint.address,
+          transport: endpoint.transport,
+          pairingToken: requiredAuthToken || undefined,
+          owner: os.userInfo().username || "user",
+        });
+      }
+      const urlHost = bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost;
       resolve({
         server,
         port: actualPort,
-        url: `http://127.0.0.1:${actualPort}`,
+        url: `http://${urlHost}:${actualPort}`,
+        hostGateway,
         shutdown,
       });
     });

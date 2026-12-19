@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pruneToAstSignatures } from "./astSignaturePruner.ts";
 import { loadGitignoreMatcher } from "./contextPackager.ts";
+import { buildCompactDirectoryTreeOverview } from "./elasticVisionController.ts";
 import { expandSerenaOneHopRefs } from "./serenaGraph.ts";
 import {
   getGitModifiedFiles,
@@ -78,6 +79,9 @@ export async function selectEcoContextPlan(params: {
   promotedRelPaths?: string[];
   fullByteBudget?: number;
   outlineByteBudget?: number;
+  promotedByteCap?: number;
+  treeMaxPaths?: number;
+  useSerenaLsp?: boolean;
 }): Promise<EcoContextPlan> {
   const { workspaceRoot } = params;
   if (!workspaceRoot || !fs.existsSync(workspaceRoot)) {
@@ -118,7 +122,8 @@ export async function selectEcoContextPlan(params: {
   const tryAddFull = (rel: string, allowExceedForExplicit = false): boolean => {
     const entry = byRel.get(rel);
     if (!entry || fullSet.has(rel)) return false;
-    const cap = allowExceedForExplicit ? Math.max(fullBudget * 2, 120_000) : fullBudget;
+    const explicitCap = params.promotedByteCap ?? Math.max(fullBudget * 2, 120_000);
+    const cap = allowExceedForExplicit ? Math.max(fullBudget * 2, explicitCap) : fullBudget;
     if (fullBytes + entry.size > cap) return false;
     fullSet.add(rel);
     fullBytes += entry.size;
@@ -246,7 +251,9 @@ export async function selectEcoContextPlan(params: {
   const seeds = Array.from(fullSet);
   if (seeds.length > 0) {
     try {
-      const hop = await expandSerenaOneHopRefs(realRoot, seeds, { useSerenaLsp: false });
+      const hop = await expandSerenaOneHopRefs(realRoot, seeds, {
+        useSerenaLsp: Boolean(params.useSerenaLsp),
+      });
       for (const rel of hop.addedFiles) {
         tryAddOutline(rel);
       }
@@ -264,19 +271,14 @@ export async function selectEcoContextPlan(params: {
   const fullRelPaths = Array.from(fullSet).sort((a, b) => a.localeCompare(b));
   const outlineRelPaths = Array.from(outlineSet).sort((a, b) => a.localeCompare(b));
 
-  // Compact workspace file map (<= 90 files) so model knows exact paths for `[NEED_FILES: ...]`
+  // Balanced workspace file map so model knows exact paths across all directories for `[NEED_FILES: ...]`
   const scopedTreePaths = textCandidates
     .filter((f) => !scopeRelPrefix || f.relPath.startsWith(scopeRelPrefix))
-    .map((f) => f.relPath)
-    .sort((a, b) => a.localeCompare(b));
-  const treeSlice = scopedTreePaths.slice(0, 90);
-  const workspaceTreeOverview =
-    treeSlice.length > 0
-      ? treeSlice.join("\n") +
-        (scopedTreePaths.length > treeSlice.length
-          ? `\n... (+${scopedTreePaths.length - treeSlice.length} more files)`
-          : "")
-      : "";
+    .map((f) => f.relPath);
+  const workspaceTreeOverview = buildCompactDirectoryTreeOverview(
+    scopedTreePaths,
+    params.treeMaxPaths ?? 140
+  );
 
   return {
     fullRelPaths,
