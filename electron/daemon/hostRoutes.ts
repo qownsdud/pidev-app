@@ -57,8 +57,10 @@ export function createHostRouter(ctx: HostRoutesContext) {
       return true;
     }
 
-    // Reverse proxy to paired remote `pidevd`: `/api/remote/:hostId/...`
-    const remoteMatch = pathname.match(/^\/api\/remote\/([^/]+)(\/.*)?$/);
+    // Reverse proxy to paired remote `pidevd`: `/api/remote/:hostId/...` (and `/api/hosts/:hostId/proxy/...` alias)
+    const remoteMatch =
+      pathname.match(/^\/api\/remote\/([^/]+)(\/.*)?$/) ||
+      pathname.match(/^\/api\/hosts\/([^/]+)\/proxy(\/.*)?$/);
     if (remoteMatch) {
       const hostId = decodeURIComponent(remoteMatch[1]);
       const subPath = (remoteMatch[2] || "/") + (url.search || "");

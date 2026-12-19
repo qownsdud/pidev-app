@@ -33,6 +33,7 @@ interface GistApiResponse {
   id?: string;
   description?: string;
   public?: boolean;
+  created_at?: string;
   files?: Record<
     string,
     {
@@ -85,37 +86,67 @@ export class GistSyncProvider implements SyncProvider {
   }
 
   /**
-   * Finds an existing secret pidev-app mailbox Gist on this GitHub account
-   * so a second PC connecting with the same GitHub account automatically joins the same PC group.
+   * Lists this account's secret mailbox Gists (up to 3 pages) and returns the OLDEST one.
+   * Every PC picks the same canonical Gist deterministically, so PCs never end up in separate mailboxes.
+   * Returns `null` when the listing itself failed (caller must not conclude "no mailbox exists").
    */
-  private async discoverExistingMailboxGist(signal?: AbortSignal): Promise<string> {
-    if (this.gistId) return this.gistId;
+  private async findCanonicalMailboxGist(signal?: AbortSignal): Promise<string | null> {
+    const candidates: Array<{ id: string; createdAt: number }> = [];
     try {
-      const res = await fetch(`${this.apiBaseUrl}/gists?per_page=30`, {
-        method: "GET",
-        headers: this.buildHeaders(),
-        signal: signal || AbortSignal.timeout(8_000),
-      });
-      if (!res.ok) return "";
-      const list = (await res.json()) as GistApiResponse[];
-      if (!Array.isArray(list)) return "";
-      const match = list.find(
-        (g) =>
-          g &&
-          g.id &&
-          g.public === false &&
-          typeof g.description === "string" &&
-          g.description.includes("pidev-app Async Sync Mailbox")
-      );
-      if (match?.id) {
-        this.gistId = match.id;
-        this.onGistIdCreated?.(match.id);
-        return match.id;
+      for (let page = 1; page <= 3; page++) {
+        const res = await fetch(`${this.apiBaseUrl}/gists?per_page=100&page=${page}`, {
+          method: "GET",
+          headers: this.buildHeaders(),
+          signal: signal || AbortSignal.timeout(8_000),
+        });
+        if (!res.ok) return null;
+        const list = (await res.json()) as GistApiResponse[];
+        if (!Array.isArray(list)) return null;
+        for (const g of list) {
+          if (!g || !g.id || g.public !== false) continue;
+          const fileNames = Object.keys(g.files || {});
+          const looksLikeMailbox =
+            (typeof g.description === "string" &&
+              g.description.includes("pidev-app Async Sync Mailbox")) ||
+            fileNames.some((n) => n.startsWith("pc__") || n.startsWith("usage__"));
+          if (looksLikeMailbox) {
+            candidates.push({ id: g.id, createdAt: Date.parse(g.created_at || "") || 0 });
+          }
+        }
+        if (list.length < 100) break;
       }
     } catch {
-      // Non-fatal: fall back to creating a new mailbox Gist
+      return null;
+    }
+    if (candidates.length === 0) return "";
+    candidates.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    return candidates[0].id;
+  }
+
+  private async discoverExistingMailboxGist(signal?: AbortSignal): Promise<string> {
+    if (this.gistId) return this.gistId;
+    const found = await this.findCanonicalMailboxGist(signal);
+    if (found) {
+      this.gistId = found;
+      this.onGistIdCreated?.(found);
+      return found;
     }
     return "";
+  }
+
+  /**
+   * Switches to the account's oldest mailbox Gist when this PC was pointed at a different one
+   * (e.g. it created its own because discovery raced). Returns whether the Gist changed.
+   */
+  async reconcileCanonicalGist(signal?: AbortSignal): Promise<{ ok: boolean; changed: boolean }> {
+    const canonical = await this.findCanonicalMailboxGist(signal);
+    if (canonical === null) return { ok: false, changed: false };
+    if (!canonical || canonical === this.gistId) return { ok: true, changed: false };
+    this.gistId = canonical;
+    this.lastEtag = null;
+    this.onEtagUpdated?.(null);
+    this.onGistIdCreated?.(canonical);
+    return { ok: true, changed: true };
   }
 
   async pushFiles(

@@ -875,7 +875,7 @@ async function fetchHostWorkspaceForPicker(
     const url =
       hostId === "local"
         ? "/api/workspace"
-        : `/api/hosts/${encodeURIComponent(hostId)}/proxy/api/workspace`;
+        : `/api/remote/${encodeURIComponent(hostId)}/api/workspace`;
     const data = await localJson<{
       projects?: Array<{ id: string; name: string; path: string }>;
       conversations?: HostConversationRef[];
@@ -1163,7 +1163,7 @@ async function createAndOpenSplitConvForPane(
     const url =
       hostId === "local"
         ? "/api/conversations"
-        : `/api/hosts/${encodeURIComponent(hostId)}/proxy/api/conversations`;
+        : `/api/remote/${encodeURIComponent(hostId)}/api/conversations`;
     const res = await localJson<{
       ok: boolean;
       conversation: HostConversationRef;
@@ -1394,7 +1394,7 @@ async function refreshSidebarRemotePcs(silent = true): Promise<void> {
         const data = await localJson<{
           projects?: Array<{ id: string; name: string; path: string }>;
           conversations?: HostConversationRef[];
-        }>(`/api/hosts/${encodeURIComponent(h.id)}/proxy/api/workspace`);
+        }>(`/api/remote/${encodeURIComponent(h.id)}/api/workspace`);
         W.pickerWorkspaces.set(h.id, {
           projects: data.projects || [],
           conversations: data.conversations || [],

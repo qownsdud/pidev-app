@@ -138,6 +138,7 @@ export class AsyncSyncEngine {
     owner?: string;
   } | null = null;
   private pcPublished = false;
+  private gistReconciled = false;
   private onPeersDiscovered: ((peers: PeerMachineRegistryDocument[]) => void) | null = null;
 
   setLocalDaemonEndpoint(info: {
@@ -598,6 +599,17 @@ export class AsyncSyncEngine {
       }
 
       try {
+        if (provider instanceof GistSyncProvider && !this.gistReconciled) {
+          const rec = await provider.reconcileCanonicalGist(opts.signal);
+          if (rec.ok) this.gistReconciled = true;
+          if (rec.changed) {
+            this.peersCache.lastEtag = null;
+            this.localState.dirty = true;
+            this.pcPublished = false;
+            this.saveLocalState();
+          }
+        }
+
         // 1. Write-Own: push ONLY `usage__<this.machineId>.json` and `blueprint__<repo>__<this.machineId>.json`
         const needPcPublish = Boolean(this.localEndpoint?.address) && !this.pcPublished;
         if (this.localState.dirty || needPcPublish) {

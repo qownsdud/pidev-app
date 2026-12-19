@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { readPidevDocs, writePidevDoc } from "../electron/auditor/pidevStateSync.ts";
+import { GistSyncProvider } from "../electron/sync/gistSyncProvider.ts";
 import { AsyncSyncEngine } from "../electron/sync/syncEngine.ts";
 
 test("AsyncSyncEngine (FolderSyncProvider): Dual-boot Write-Own/Read-All aggregation + Windows CRLF/backslash -> POSIX/LF blueprint handover", async () => {
@@ -225,5 +226,53 @@ test("AsyncSyncEngine (GistSyncProvider): Secret Gist creation, ETag 304 zero-qu
     if (prevCfg === undefined) delete process.env.PIDEV_TEST_CONFIG_DIR;
     else process.env.PIDEV_TEST_CONFIG_DIR = prevCfg;
     fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test("GistSyncProvider: every PC converges on the account's OLDEST mailbox Gist (no split mailboxes)", async () => {
+  const mailboxes = [
+    {
+      id: "gist_newer",
+      public: false,
+      description: "pidev-app Async Sync Mailbox (Usage & Blueprint Handover — Secret)",
+      created_at: "2026-12-20T01:06:00Z",
+      files: { "usage__pc-b.json": {} },
+    },
+    {
+      id: "gist_oldest",
+      public: false,
+      description: "pidev-app Async Sync Mailbox (Usage & Blueprint Handover — Secret)",
+      created_at: "2026-12-12T10:00:00Z",
+      files: { "usage__pc-a.json": {} },
+    },
+    { id: "gist_unrelated", public: false, description: "notes", created_at: "2026-01-01T00:00:00Z", files: { "a.txt": {} } },
+  ];
+  const srv = http.createServer((req, res) => {
+    if (req.method === "GET" && (req.url || "").startsWith("/gists?")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(mailboxes));
+      return;
+    }
+    res.writeHead(404);
+    res.end("{}");
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  try {
+    const addr = srv.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const seen: string[] = [];
+    const provider = new GistSyncProvider({
+      token: "t",
+      gistId: "gist_newer",
+      apiBaseUrl: `http://127.0.0.1:${port}`,
+      onGistIdCreated: (id) => seen.push(id),
+    });
+    const rec = await provider.reconcileCanonicalGist();
+    assert.deepEqual(rec, { ok: true, changed: true });
+    assert.deepEqual(seen, ["gist_oldest"]);
+    const again = await provider.reconcileCanonicalGist();
+    assert.deepEqual(again, { ok: true, changed: false });
+  } finally {
+    srv.close();
   }
 });
