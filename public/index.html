@@ -4776,6 +4776,8 @@
     const _embedParams = new URLSearchParams(window.location.search);
     const IS_EMBED_SPLIT = _embedParams.get("embed") === "1";
     const EMBED_CONV_ID = _embedParams.get("conv") || "";
+    const EMBED_PROJECT_ID = _embedParams.get("projectId") || "";
+    const EMBED_SCOPE_PATH = _embedParams.get("scopePath") || "";
     if (IS_EMBED_SPLIT) {
       document.documentElement.classList.add("pidev-embed");
     }
@@ -6759,6 +6761,8 @@
     loadWorkspace().then(() => {
       if (IS_EMBED_SPLIT && EMBED_CONV_ID) {
         openConversation(EMBED_CONV_ID);
+      } else if (IS_EMBED_SPLIT && EMBED_PROJECT_ID && EMBED_SCOPE_PATH) {
+        selectScope(EMBED_PROJECT_ID, EMBED_SCOPE_PATH);
       }
     });
     if (!IS_EMBED_SPLIT) {
