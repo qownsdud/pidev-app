@@ -147,9 +147,15 @@ export class AsyncSyncEngine {
     owner?: string;
   } | null): void {
     this.localEndpoint = info;
+    this.pcPublished = false;
     if (info && this.config.provider !== "none") {
       this.localState.dirty = true;
       this.saveLocalState();
+      // Port is random per launch: publish the fresh address right away so peers never see a stale one.
+      const t = setTimeout(() => {
+        void this.syncNow().catch(() => undefined);
+      }, 1500);
+      t.unref?.();
     }
   }
 
