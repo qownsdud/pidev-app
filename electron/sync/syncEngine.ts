@@ -129,6 +129,7 @@ export class AsyncSyncEngine {
   private localState: LocalSyncStateFile;
   private peersCache: PeersCacheFile;
   private debounceTimer: NodeJS.Timeout | null = null;
+  private peerPollTimer: NodeJS.Timeout | null = null;
   private inflightSync: Promise<{ ok: boolean; syncedAt: number | null; error?: string }> | null =
     null;
   private localEndpoint: {
@@ -731,8 +732,23 @@ export class AsyncSyncEngine {
    * and refreshes `peers-cache.json` once in the background.
    */
   bootSyncNonBlocking(): void {
-    if (this.config.provider === "none") return;
-    void this.syncNow().catch(() => undefined);
+    if (this.config.provider !== "none") {
+      void this.syncNow().catch(() => undefined);
+    }
+    this.startPeerPollLoop();
+  }
+
+  /**
+   * Lightweight periodic ETag-backed peer poll (every 15s) so newly started PCs
+   * appear automatically without restarting pidev (GitHub 304 costs 0 rate-limit quota).
+   */
+  private startPeerPollLoop(): void {
+    if (this.peerPollTimer || process.env.PIDEV_TEST_CONFIG_DIR) return;
+    this.peerPollTimer = setInterval(() => {
+      if (this.config.provider === "none") return;
+      void this.syncNow().catch(() => undefined);
+    }, 15_000);
+    this.peerPollTimer.unref?.();
   }
 
   /**
@@ -741,6 +757,10 @@ export class AsyncSyncEngine {
    * without delaying app exit — `dirty = true` guarantees automatic recovery on next boot.
    */
   async flushOnShutdown(maxWaitMs = 1800): Promise<void> {
+    if (this.peerPollTimer) {
+      clearInterval(this.peerPollTimer);
+      this.peerPollTimer = null;
+    }
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;

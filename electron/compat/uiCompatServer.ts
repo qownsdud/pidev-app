@@ -3247,19 +3247,28 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
   };
 
   syncEngine.setPeerRegistryListener((peers) => {
+    let changed = false;
     for (const peer of peers) {
       try {
+        const hostId = `sync-${peer.machineId}`;
+        const prev = hostGateway.getHostRecord(hostId);
         hostGateway.addOrUpdateHost({
-          id: `sync-${peer.machineId}`,
+          id: hostId,
           label: peer.machineLabel || peer.machineId,
           address: peer.address,
           transport: peer.transport,
           token: peer.pairingToken || undefined,
           enabled: true,
         });
+        if (!prev || prev.address !== peer.address) {
+          changed = true;
+        }
       } catch {
         // ignore invalid peer address
       }
+    }
+    if (changed) {
+      broadcast("peers", { hosts: hostGateway.listHosts() });
     }
   });
 

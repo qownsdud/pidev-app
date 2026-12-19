@@ -268,6 +268,27 @@ export class HostGatewayManager {
     };
   }
 
+  reorderHosts(orderedIds: string[]): RemoteHostStatusView[] {
+    const records = this.loadRecords();
+    const byId = new Map(records.map((r) => [r.id, r]));
+    const next: PairedRemoteHostRecord[] = [];
+    const seen = new Set<string>();
+    for (const rawId of orderedIds) {
+      const id = String(rawId || "").trim();
+      if (!id || seen.has(id)) continue;
+      const rec = byId.get(id);
+      if (rec) {
+        seen.add(id);
+        next.push(rec);
+      }
+    }
+    for (const rec of records) {
+      if (!seen.has(rec.id)) next.push(rec);
+    }
+    this.saveRecords(next);
+    return this.listHosts();
+  }
+
   removeHost(hostId: string): boolean {
     this.closeTunnel(hostId);
     const records = this.loadRecords();

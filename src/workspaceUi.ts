@@ -221,6 +221,7 @@ const W = {
   mentionCollapsedFolders: new Set<string>(),
   sbRemoteCollapsed: new Set<string>(),
   sbRemoteSyncTimer: null as number | null,
+  draggingRemotePcId: null as string | null,
 
   // Quota & Sync Popover state
   syncStatus: null as SyncStatusPayload | null,
@@ -973,6 +974,13 @@ async function refreshSplitPickerDataForPane(
   pane: SplitPaneInstance,
   silent = false
 ): Promise<void> {
+  if (!silent) {
+    try {
+      await localJson("/api/sync/now", { method: "POST", body: {} });
+    } catch {
+      // non-fatal
+    }
+  }
   try {
     const r = await localJson<{ hosts: RemoteHostItem[] }>("/api/hosts?probe=1&timeoutMs=1500");
     W.remoteHosts = r.hosts || [];
@@ -1408,8 +1416,8 @@ function renderSidebarRemotePcs(): void {
     const ws = W.pickerWorkspaces.get(h.id);
 
     html += `
-      <div class="ws-sbr-pc">
-        <div class="ws-sbr-pc-hdr ${!h.online ? "offline" : ""}" data-sbr-pc-id="${escHtml(h.id)}" data-sbr-pc-label="${escHtml(h.label)}">
+      <div class="ws-sbr-pc" data-sbr-pc-wrap="${escHtml(h.id)}">
+        <div class="ws-sbr-pc-hdr ${!h.online ? "offline" : ""}" draggable="true" data-sbr-pc-id="${escHtml(h.id)}" data-sbr-pc-label="${escHtml(h.label)}">
           <button type="button" class="ws-tree-toggle" data-sbr-toggle="${escHtml(pcKey)}" ${!h.online ? "disabled" : ""}>${isCollapsed ? SVG_CHEV_RIGHT : SVG_CHEV_DOWN}</button>
           <span class="ws-dot ${h.online ? "remote" : "off"}"></span>
           <span class="ws-sbr-pc-name" data-sbr-toggle="${escHtml(pcKey)}" title="${escHtml(h.address)}">${escHtml(h.label)}</span>
@@ -1466,13 +1474,75 @@ function renderSidebarRemotePcs(): void {
   treeEl.innerHTML = html;
 
   treeEl.querySelectorAll<HTMLElement>("[data-sbr-pc-id]").forEach((hdr) => {
+    const hid = hdr.dataset.sbrPcId || "";
     hdr.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const hid = hdr.dataset.sbrPcId || "";
       const curLabel = hdr.dataset.sbrPcLabel || hid;
       if (!hid) return;
       openRemotePcContextMenu(hid, curLabel, hdr, ev.clientX, ev.clientY);
+    });
+    hdr.addEventListener("dragstart", (ev) => {
+      if (!hid || hdr.querySelector("input.ws-sbr-ren-in")) {
+        ev.preventDefault();
+        return;
+      }
+      W.draggingRemotePcId = hid;
+      hdr.closest(".ws-sbr-pc")?.classList.add("dragging");
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = "move";
+        ev.dataTransfer.setData("text/plain", hid);
+      }
+    });
+    hdr.addEventListener("dragend", () => {
+      W.draggingRemotePcId = null;
+      treeEl.querySelectorAll(".ws-sbr-pc").forEach((el) => {
+        el.classList.remove("dragging", "drop-before", "drop-after");
+      });
+    });
+  });
+
+  treeEl.querySelectorAll<HTMLElement>("[data-sbr-pc-wrap]").forEach((wrap) => {
+    const targetId = wrap.dataset.sbrPcWrap || "";
+    wrap.addEventListener("dragover", (ev) => {
+      if (!W.draggingRemotePcId || W.draggingRemotePcId === targetId) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+      const rect = wrap.getBoundingClientRect();
+      const before = ev.clientY < rect.top + rect.height / 2;
+      treeEl.querySelectorAll(".ws-sbr-pc").forEach((el) => {
+        el.classList.remove("drop-before", "drop-after");
+      });
+      wrap.classList.add(before ? "drop-before" : "drop-after");
+    });
+    wrap.addEventListener("dragleave", (ev) => {
+      if (!wrap.contains(ev.relatedTarget as Node | null)) {
+        wrap.classList.remove("drop-before", "drop-after");
+      }
+    });
+    wrap.addEventListener("drop", (ev) => {
+      const draggedId = W.draggingRemotePcId;
+      if (!draggedId || draggedId === targetId) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const before = wrap.classList.contains("drop-before");
+      W.draggingRemotePcId = null;
+      const list = [...W.remoteHosts];
+      const fromIdx = list.findIndex((h) => h.id === draggedId);
+      const toIdx = list.findIndex((h) => h.id === targetId);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const [moved] = list.splice(fromIdx, 1);
+      const nextIdx = list.findIndex((h) => h.id === targetId);
+      list.splice(before ? nextIdx : nextIdx + 1, 0, moved);
+      W.remoteHosts = list;
+      renderSidebarRemotePcs();
+      for (const p of W.splitPanes) {
+        if (p.mode === "picker") renderSplitPickerHostTabsForPane(p);
+      }
+      void localJson("/api/hosts/reorder", {
+        method: "POST",
+        body: { orderedIds: list.map((h) => h.id) },
+      }).catch(() => undefined);
     });
   });
 
@@ -2064,6 +2134,11 @@ async function deleteRemoteConversation(hostId: string, convId: string): Promise
 
 async function refreshSidebarRemotePcs(silent = true): Promise<void> {
   if (IS_EMBED_MODE) return;
+  try {
+    await localJson("/api/sync/now", { method: "POST", body: {} });
+  } catch {
+    // non-fatal (offline or sync not configured)
+  }
   try {
     const r = await localJson<{ hosts: RemoteHostItem[] }>("/api/hosts?probe=1&timeoutMs=1500");
     W.remoteHosts = r.hosts || [];
@@ -2900,7 +2975,11 @@ const WORKSPACE_UI_CSS = `
 .ws-sb-remote-hdr { margin-bottom:4px; }
 .ws-sb-remote-tree { display:flex; flex-direction:column; gap:4px; }
 .ws-sbr-pc { display:flex; flex-direction:column; gap:1px; }
-.ws-sbr-pc-hdr { display:flex; align-items:center; gap:5px; padding:4px 4px; border-radius:6px; font-size:11.5px; font-weight:700; color:var(--text-strong); user-select:none; }
+.ws-sbr-pc-hdr { display:flex; align-items:center; gap:5px; padding:4px 4px; border-radius:6px; font-size:11.5px; font-weight:700; color:var(--text-strong); user-select:none; cursor:grab; }
+.ws-sbr-pc-hdr:active { cursor:grabbing; }
+.ws-sbr-pc.dragging { opacity:0.45; }
+.ws-sbr-pc.drop-before { box-shadow:0 -2px 0 0 var(--accent); }
+.ws-sbr-pc.drop-after { box-shadow:0 2px 0 0 var(--accent); }
 .ws-sbr-pc-hdr:hover { background:var(--bg-hover, #e9effc); }
 .ws-sbr-pc-hdr.offline { opacity:0.55; }
 .ws-sbr-pc-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
@@ -3022,6 +3101,12 @@ export function attachWorkspaceHost(host: PidevHostApi): void {
     }
     if (!IS_EMBED_MODE && W.splitPanes.some((p) => p.mode === "picker" && p.pickerHostId === "local")) {
       void fetchHostWorkspaceForPicker("local", true);
+    }
+  });
+
+  host.es.addEventListener("peers", () => {
+    if (!IS_EMBED_MODE) {
+      void refreshSidebarRemotePcs(true);
     }
   });
 

@@ -134,6 +134,16 @@ export function createHostRouter(ctx: HostRoutesContext) {
         return true;
       }
 
+      if (req.method === "POST" && pathname === "/api/hosts/reorder") {
+        const body = await ctx.readJsonBody(req);
+        const ids = Array.isArray(body.orderedIds)
+          ? body.orderedIds.map((x) => String(x || ""))
+          : [];
+        const hosts = ctx.hostGateway.reorderHosts(ids);
+        ctx.sendJson(res, 200, { ok: true, hosts });
+        return true;
+      }
+
       const renameMatch =
         req.method === "POST" && pathname.match(/^\/api\/hosts\/([^/]+)\/rename$/);
       if (renameMatch) {
