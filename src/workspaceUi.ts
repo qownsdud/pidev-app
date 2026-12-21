@@ -833,7 +833,8 @@ function ensureSplitPickerLiveSync(): void {
 }
 
 function setAllIframesPointerEvents(disabled: boolean): void {
-  document.querySelectorAll<HTMLIFrameElement>(".ws-split-iframe").forEach((f) => {
+  document.body.classList.toggle("resizing", disabled);
+  document.querySelectorAll<HTMLElement>("iframe, embed, object").forEach((f) => {
     f.style.pointerEvents = disabled ? "none" : "";
   });
 }
@@ -845,7 +846,17 @@ function bindSplitResizer(resizerEl: HTMLElement, rightPaneEl: HTMLElement): voi
   let startLeftW = 0;
   let startRightW = 0;
 
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    leftEl = null;
+    resizerEl.classList.remove("active");
+    document.body.style.cursor = "";
+    setAllIframesPointerEvents(false);
+  };
+
   resizerEl.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
     ev.preventDefault();
     leftEl = resizerEl.previousElementSibling as HTMLElement | null;
     if (!leftEl) return;
@@ -853,28 +864,34 @@ function bindSplitResizer(resizerEl: HTMLElement, rightPaneEl: HTMLElement): voi
     startX = ev.clientX;
     startLeftW = leftEl.getBoundingClientRect().width;
     startRightW = rightPaneEl.getBoundingClientRect().width;
+    resizerEl.classList.add("active");
     document.body.style.cursor = "col-resize";
     setAllIframesPointerEvents(true);
   });
 
-  window.addEventListener("mousemove", (ev) => {
-    if (!dragging || !leftEl) return;
-    const dx = ev.clientX - startX;
-    const total = startLeftW + startRightW;
-    const minW = 280;
-    const nextLeft = Math.min(Math.max(minW, startLeftW + dx), Math.max(minW, total - minW));
-    const nextRight = Math.max(minW, total - nextLeft);
-    leftEl.style.flex = `0 0 ${Math.round(nextLeft)}px`;
-    rightPaneEl.style.flex = `0 0 ${Math.round(nextRight)}px`;
-  });
+  window.addEventListener(
+    "mousemove",
+    (ev) => {
+      if (!dragging || !leftEl) return;
+      if ((ev.buttons & 1) === 0) {
+        endDrag();
+        return;
+      }
+      const dx = ev.clientX - startX;
+      const total = startLeftW + startRightW;
+      const minW = 280;
+      const nextLeft = Math.min(Math.max(minW, startLeftW + dx), Math.max(minW, total - minW));
+      const nextRight = Math.max(minW, total - nextLeft);
+      leftEl.style.flex = `0 0 ${Math.round(nextLeft)}px`;
+      rightPaneEl.style.flex = `0 0 ${Math.round(nextRight)}px`;
+    },
+    true
+  );
 
-  window.addEventListener("mouseup", () => {
-    if (!dragging) return;
-    dragging = false;
-    leftEl = null;
-    document.body.style.cursor = "";
-    setAllIframesPointerEvents(false);
-  });
+  window.addEventListener("mouseup", endDrag, true);
+  window.addEventListener("pointerup", endDrag, true);
+  window.addEventListener("pointercancel", endDrag, true);
+  window.addEventListener("blur", endDrag);
 }
 
 async function addSplitPaneRightOf(afterPaneId: string | null): Promise<void> {

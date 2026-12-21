@@ -115,6 +115,10 @@
       text-rendering: optimizeLegibility;
     }
     body.resizing { cursor: col-resize !important; user-select: none !important; }
+    body.resizing iframe,
+    body.resizing embed,
+    body.resizing object,
+    body.resizing webview { pointer-events: none !important; }
     ::-webkit-scrollbar { width: 7px; height: 7px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
@@ -1725,19 +1729,35 @@
 
       function bindResizer(el, onDrag, onEnd) {
         el.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) return;
           e.preventDefault();
           document.body.classList.add("resizing");
           el.classList.add("active");
-          const onMove = (ev) => onDrag(ev.clientX);
+          let finished = false;
           const onUp = () => {
+            if (finished) return;
+            finished = true;
             document.body.classList.remove("resizing");
             el.classList.remove("active");
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
+            window.removeEventListener("mousemove", onMove, true);
+            window.removeEventListener("mouseup", onUp, true);
+            window.removeEventListener("pointerup", onUp, true);
+            window.removeEventListener("pointercancel", onUp, true);
+            window.removeEventListener("blur", onUp);
             if (onEnd) onEnd();
           };
-          window.addEventListener("mousemove", onMove);
-          window.addEventListener("mouseup", onUp);
+          const onMove = (ev) => {
+            if ((ev.buttons & 1) === 0) {
+              onUp();
+              return;
+            }
+            onDrag(ev.clientX);
+          };
+          window.addEventListener("mousemove", onMove, true);
+          window.addEventListener("mouseup", onUp, true);
+          window.addEventListener("pointerup", onUp, true);
+          window.addEventListener("pointercancel", onUp, true);
+          window.addEventListener("blur", onUp);
         });
       }
 
