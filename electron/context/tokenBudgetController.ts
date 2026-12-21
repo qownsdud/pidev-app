@@ -187,16 +187,10 @@ export function decideModelAndTokenBudget(params: {
     }
   }
 
-  // 1. Resolve effort (`TALE` adaptive reasoning budget when Thinking === "auto")
+  // 1. Resolve effort (`TALE` adaptive reasoning budget when Thinking === "auto": medium floor, high for complex)
   let resolvedEffort: "low" | "medium" | "high";
   if (params.thinkingLevel === "auto") {
-    if (isPureQuestion) {
-      resolvedEffort = tier === "complex" ? "medium" : "low";
-    } else if (tier === "trivial") {
-      resolvedEffort = "low";
-    } else {
-      resolvedEffort = "medium";
-    }
+    resolvedEffort = tier === "complex" ? "high" : "medium";
   } else if (params.thinkingLevel === "off" || params.thinkingLevel === "low") {
     resolvedEffort = "low";
   } else if (params.thinkingLevel === "high") {

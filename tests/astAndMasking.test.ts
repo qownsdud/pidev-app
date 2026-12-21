@@ -251,7 +251,7 @@ test("decideModelAndTokenBudget (RouteLLM + AutoMix + TALE + CoD + Range Auto): 
   assert.equal(routineAuto.allowAgentEscalation, true);
   assert.equal(routineAuto.primaryFamily, "gemini-4-hydrogen");
   assert.equal(routineAuto.escalateFamily, "gemini-4-neon");
-  assert.equal(routineAuto.resolvedEffort, "low");
+  assert.equal(routineAuto.resolvedEffort, "medium");
   assert.ok(routineAuto.efficiencyDirective.includes("CoD/TALE"));
 
   const deepAuto = decideModelAndTokenBudget({
@@ -326,7 +326,7 @@ test("decideModelAndTokenBudget (RouteLLM + AutoMix + TALE + CoD + Range Auto): 
   assert.equal(complexEcoLocked.resolvedGear, "eco");
   assert.equal(complexEcoLocked.allowAgentEscalation, false);
   assert.equal(complexEcoLocked.primaryFamily, "gemini-4-neon");
-  assert.equal(complexEcoLocked.resolvedEffort, "medium");
+  assert.equal(complexEcoLocked.resolvedEffort, "high");
 
   const agentAuto = decideModelAndTokenBudget({
     userMessage: "Find root cause across repo",
