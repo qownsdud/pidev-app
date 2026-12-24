@@ -1059,13 +1059,20 @@
 
     /* Clickable file references in AI messages */
     .file-ref {
-      display: inline-flex; align-items: center; gap: 4px; border-radius: 6px;
-      font-family: var(--sans); font-size: 12px; line-height: 1.45; font-weight: 500;
-      padding: 1px 7px; margin: 0 1px; cursor: pointer; vertical-align: baseline;
+      display: inline; border-radius: 5px;
+      font-family: var(--mono); font-size: 12px; line-height: 1.5; font-weight: 500;
+      padding: 1px 6px; margin: 0 1px; cursor: pointer; vertical-align: baseline;
       border: 1px solid #7dd3fc;
       background: #e0f2fe;
       color: #0369a1; transition: all 0.12s;
+      overflow-wrap: anywhere;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
     }
+    .file-ref-dir { opacity: 0.72; font-weight: 400; }
+    .file-ref-name { font-weight: 600; }
+    .file-ref-line { opacity: 0.8; font-weight: 500; }
+    .file-ref-path { opacity: 0.78; font-weight: 400; }
     .md-img-wrap {
       display: block; margin: 7px 0 4px; max-width: 100%;
     }
@@ -1101,6 +1108,7 @@
     .file-ref-badge {
       font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
       padding: 0 5px; border-radius: 4px; background: #059669; color: #ffffff;
+      margin-right: 4px; vertical-align: 1px;
     }
 
     /* Viewer target line highlight */
@@ -1122,6 +1130,14 @@
       border-color: #7dd3fc; background: #f0f9ff;
       box-shadow: 0 3px 12px rgba(2, 132, 199, 0.10);
     }
+    .activity-bar.done {
+      border-color: #6ee7b7; background: #ecfdf5;
+      box-shadow: 0 3px 12px rgba(16, 185, 129, 0.12);
+    }
+    .activity-bar.aborted {
+      border-color: #fda4af; background: #fff1f2;
+      box-shadow: 0 3px 12px rgba(244, 63, 94, 0.12);
+    }
     .activity-main {
       display: flex; align-items: center; gap: 8px; padding: 5px 11px; cursor: pointer;
     }
@@ -1130,6 +1146,8 @@
       color: var(--accent); font-weight: 700; width: 14px; text-align: center; flex-shrink: 0;
     }
     .activity-bar.stale .activity-spin { color: #0284c7; }
+    .activity-bar.done .activity-spin { color: #059669; }
+    .activity-bar.aborted .activity-spin { color: #be123c; }
     .activity-phase {
       font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
       padding: 2px 8px; border-radius: 999px; border: 1px solid #c7d2fe;
@@ -1138,11 +1156,19 @@
     .activity-bar.stale .activity-phase {
       border-color: #bae6fd; background: #e0f2fe; color: #0369a1;
     }
+    .activity-bar.done .activity-phase {
+      border-color: #6ee7b7; background: #d1fae5; color: #047857;
+    }
+    .activity-bar.aborted .activity-phase {
+      border-color: #fda4af; background: #ffe4e6; color: #be123c;
+    }
     .activity-detail {
       flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       color: var(--text-strong); font-weight: 500;
     }
     .activity-bar.stale .activity-detail { color: #0369a1; }
+    .activity-bar.done .activity-detail { color: #065f46; }
+    .activity-bar.aborted .activity-detail { color: #9f1239; }
     .activity-time {
       color: var(--muted); font-size: 11px; font-weight: 600; flex-shrink: 0;
     }
@@ -1664,6 +1690,7 @@
       completedConvs: new Set(),
       runningActivities: {},
       activity: null,
+      completionBanner: null,
       activityDrawerOpen: false,
       queue: [],
       pendingAttachments: [],
@@ -2001,22 +2028,83 @@
       let s = String(rawHref || "").trim();
       if (!s) return null;
       let line = null;
-      const hashLine = s.match(/^(.*?)#L(\d+)(?:-L?\d+)?$/i);
+      let lineRange = null;
+      const hashLine = s.match(/^(.*?)#L(\d+)(?:-L?(\d+))?$/i);
       if (hashLine) {
         s = hashLine[1];
         line = Number(hashLine[2]);
+        lineRange = hashLine[3] ? `${hashLine[2]}-${hashLine[3]}` : hashLine[2];
       }
-      if (/^file:\/\//i.test(s)) {
+      const isFileProto = /^file:\/\//i.test(s);
+      if (isFileProto) {
         s = s.replace(/^file:\/\//i, "");
         // Windows file:///C:/... -> C:/...
         if (/^\/[A-Za-z]:\//.test(s)) s = s.slice(1);
         s = safeDecodeUri(s);
-        return { fullPath: s, line };
       }
-      if (/^\/(?:home|Users|mnt|tmp|opt|var|media|srv|Volumes|data|workspace|projects)\//i.test(s) || /^[A-Za-z]:[\\/]/.test(s)) {
-        return { fullPath: safeDecodeUri(s), line };
+      if (!lineRange) {
+        const colonLine = s.match(/^(.*?):(\d+)(?:-(\d+)|:\d+)?$/);
+        if (colonLine && !/^[A-Za-z]$/.test(colonLine[1])) {
+          s = colonLine[1];
+          line = Number(colonLine[2]);
+          lineRange = colonLine[3] ? `${colonLine[2]}-${colonLine[3]}` : colonLine[2];
+        }
+      }
+      if (isFileProto) {
+        return { fullPath: s, line, lineRange };
+      }
+      if (/^\/(?:home|Users|mnt|tmp|opt|var|media|srv|Volumes|data|workspace|projects|etc|usr|root)\//i.test(s) || /^[A-Za-z]:[\\/]/.test(s)) {
+        return { fullPath: safeDecodeUri(s), line, lineRange };
       }
       return null;
+    }
+
+    function isLikelyDirectoryPath(fullPath) {
+      const s = String(fullPath || "").trim();
+      if (!s) return false;
+      if (/[\\/]$/.test(s)) return true;
+      const base = splitDirAndBase(s).base;
+      if (!base) return true;
+      if (base.startsWith(".")) return false;
+      if (/^(?:Makefile|Dockerfile|README|LICENSE|COPYING|CHANGELOG|Procfile|Gemfile|Rakefile|Brewfile|Justfile|Taskfile|Vagrantfile|Jenkinsfile|Caddyfile|hosts|fstab|passwd)$/i.test(base)) {
+        return false;
+      }
+      return !base.includes(".");
+    }
+
+    function formatPathDisplayHtml(pathStr, lineRange = null) {
+      const s = String(pathStr || "");
+      const lastSlash = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+      let html;
+      if (lastSlash >= 0 && lastSlash < s.length - 1) {
+        const dirPrefix = s.slice(0, lastSlash + 1);
+        const base = s.slice(lastSlash + 1);
+        html = `<span class="file-ref-dir">${escapeHtml(dirPrefix)}</span><span class="file-ref-name">${escapeHtml(base)}</span>`;
+      } else {
+        html = `<span class="file-ref-name">${escapeHtml(s)}</span>`;
+      }
+      if (lineRange && !s.endsWith(`:${lineRange}`) && !s.endsWith(`#L${lineRange}`)) {
+        html += `<span class="file-ref-line">:${escapeHtml(lineRange)}</span>`;
+      }
+      return html;
+    }
+
+    function formatFileLinkLabelHtml(rawLabel, displayPath, lineRange = null) {
+      const cleanLabel = safeDecodeUri(String(rawLabel || "").trim());
+      const cleanLabelNoLine = cleanLabel.replace(/(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)$/i, "");
+      const normPath = String(displayPath || "").replace(/\\/g, "/");
+      const normLabel = cleanLabelNoLine.replace(/\\/g, "/");
+      const base = splitDirAndBase(displayPath).base;
+      if (
+        !cleanLabel ||
+        /^file:\/\//i.test(cleanLabel) ||
+        normLabel === base ||
+        normLabel === normPath ||
+        normPath.endsWith("/" + normLabel)
+      ) {
+        return formatPathDisplayHtml(displayPath, lineRange);
+      }
+      return `<span class="file-ref-name">${escapeHtml(cleanLabel)}</span><span class="file-ref-path"> (${formatPathDisplayHtml(displayPath, lineRange)})</span>`;
     }
 
     function isImageFilePath(filePath) {
@@ -2030,14 +2118,18 @@
       return { dir: norm.slice(0, idx), base: norm.slice(idx + 1) };
     }
 
-    function buildExternalFileRefHtml(displayLabel, fullPath, line = null) {
+    function buildExternalFileRefHtml(displayHtml, fullPath, line = null, opts = {}) {
       const { dir, base } = splitDirAndBase(fullPath);
-      const label = displayLabel && !/^file:\/\//i.test(displayLabel) && !displayLabel.startsWith("/")
-        ? safeDecodeUri(displayLabel)
-        : base;
+      const isHtml = Boolean(opts.isHtml);
+      const isDir = Boolean(opts.isDir);
+      const lineRange = opts.lineRange || (line ? String(line) : null);
+      const innerHtml = isHtml
+        ? displayHtml
+        : formatFileLinkLabelHtml(displayHtml, fullPath, lineRange);
       const lineAttr = line ? ` data-line="${line}"` : "";
-      const tip = `클릭하여 열기: ${fullPath}${line ? `:${line}` : ""}`;
-      return `<span class="file-ref" data-root="${escapeAttr(dir)}" data-rel="${escapeAttr(base)}" data-full="${escapeAttr(fullPath)}"${lineAttr} title="${escapeAttr(tip)}"><span>${escapeHtml(label)}</span></span>`;
+      const dirAttr = isDir ? ` data-is-dir="1"` : "";
+      const tip = `${isDir ? "클릭하여 폴더 열기" : "클릭하여 열기"}: ${fullPath}${line ? `:${line}` : ""}`;
+      return `<span class="file-ref" data-root="${escapeAttr(dir)}" data-rel="${escapeAttr(base)}" data-full="${escapeAttr(fullPath)}"${lineAttr}${dirAttr} title="${escapeAttr(tip)}">${innerHtml}</span>`;
     }
 
     function buildInlineImagePreviewHtml(fullPath, altText = "") {
@@ -2194,16 +2286,18 @@
         }
         const local = decodeLocalFileHref(cleanSrc);
         if (local) {
+          const labelHtml = formatFileLinkLabelHtml(cleanAlt, local.fullPath, local.lineRange);
           return pushTok(
-            buildExternalFileRefHtml(cleanAlt || splitDirAndBase(local.fullPath).base, local.fullPath, local.line) +
+            buildExternalFileRefHtml(labelHtml, local.fullPath, local.line, { isHtml: true }) +
               buildInlineImagePreviewHtml(local.fullPath, cleanAlt)
           );
         }
         if (enableFileLinks) {
           const hit = resolveFileMention(cleanSrc);
           if (hit) {
+            const labelHtml = formatFileLinkLabelHtml(cleanAlt, hit.primary.relPath, hit.line ? String(hit.line) : null);
             return pushTok(
-              buildFileRefHtml(escapeHtml(cleanAlt || hit.primary.name), hit) +
+              buildFileRefHtml(labelHtml, hit) +
                 buildInlineImagePreviewHtml(hit.primary.fullPath, cleanAlt || hit.primary.name)
             );
           }
@@ -2224,22 +2318,21 @@
         const local = decodeLocalFileHref(cleanHref);
         if (local) {
           const hit = enableFileLinks ? resolveFileMention(local.fullPath) : null;
-          const displayLabel =
-            strippedLabel && !/^file:\/\//i.test(strippedLabel)
-              ? safeDecodeUri(strippedLabel)
-              : splitDirAndBase(local.fullPath).base;
+          const labelHtml = formatFileLinkLabelHtml(strippedLabel, local.fullPath, local.lineRange);
+          const isDir = !hit && isLikelyDirectoryPath(local.fullPath);
           const pillHtml = hit
-            ? buildFileRefHtml(escapeHtml(displayLabel), { ...hit, line: local.line ?? hit.line })
-            : buildExternalFileRefHtml(displayLabel, local.fullPath, local.line);
+            ? buildFileRefHtml(labelHtml, { ...hit, line: local.line ?? hit.line })
+            : buildExternalFileRefHtml(labelHtml, local.fullPath, local.line, { isHtml: true, isDir });
           const imgHtml = isImageFilePath(local.fullPath)
-            ? buildInlineImagePreviewHtml(local.fullPath, displayLabel)
+            ? buildInlineImagePreviewHtml(local.fullPath, safeDecodeUri(strippedLabel) || splitDirAndBase(local.fullPath).base)
             : "";
           return pushTok(pillHtml + imgHtml);
         }
         if (enableFileLinks) {
           const hit = resolveFileMention(cleanHref);
           if (hit) {
-            const pillHtml = buildFileRefHtml(escapeHtml(strippedLabel), hit);
+            const labelHtml = formatFileLinkLabelHtml(strippedLabel, hit.primary.relPath, hit.line ? String(hit.line) : null);
+            const pillHtml = buildFileRefHtml(labelHtml, hit);
             const imgHtml = isImageFilePath(hit.primary.fullPath)
               ? buildInlineImagePreviewHtml(hit.primary.fullPath, strippedLabel)
               : "";
@@ -2256,16 +2349,20 @@
           const local = decodeLocalFileHref(trimmed);
           if (local) {
             const hit = resolveFileMention(local.fullPath);
+            if (!hit && isLikelyDirectoryPath(local.fullPath)) {
+              return pushTok(`<code>${escapeHtml(inner)}</code>`);
+            }
+            const labelHtml = formatPathDisplayHtml(local.fullPath, local.lineRange);
             const pillHtml = hit
-              ? buildFileRefHtml(escapeHtml(hit.primary.name), { ...hit, line: local.line ?? hit.line })
-              : buildExternalFileRefHtml(splitDirAndBase(local.fullPath).base, local.fullPath, local.line);
+              ? buildFileRefHtml(labelHtml, { ...hit, line: local.line ?? hit.line })
+              : buildExternalFileRefHtml(labelHtml, local.fullPath, local.line, { isHtml: true });
             const imgHtml = isImageFilePath(local.fullPath)
               ? buildInlineImagePreviewHtml(local.fullPath, splitDirAndBase(local.fullPath).base)
               : "";
             return pushTok(pillHtml + imgHtml);
           }
           const hit = resolveFileMention(trimmed);
-          if (hit) return pushTok(buildFileRefHtml(escapeHtml(inner), hit));
+          if (hit) return pushTok(buildFileRefHtml(formatPathDisplayHtml(inner), hit));
         }
         return pushTok(`<code>${escapeHtml(inner)}</code>`);
       });
@@ -2294,7 +2391,7 @@
         s = s.replace(bareRe, (full, lead, candidate) => {
           const hit = resolveFileMention(candidate);
           if (!hit) return full;
-          return lead + pushTok(buildFileRefHtml(candidate, hit));
+          return lead + pushTok(buildFileRefHtml(formatPathDisplayHtml(candidate), hit));
         });
       }
 
@@ -3699,7 +3796,7 @@
       const resolvedFile = fileArg ? resolveFileMention(fileArg) : null;
       if (resolvedFile) {
         const sym = effectiveArgs?.name_path || effectiveArgs?.name_path_pattern || "";
-        sumEl.innerHTML = `${buildFileRefHtml(escapeHtml(fileArg), resolvedFile)}${sym ? ` <span style="color:var(--muted);">· ${escapeHtml(sym)}</span>` : ""}`;
+        sumEl.innerHTML = `${buildFileRefHtml(formatPathDisplayHtml(fileArg), resolvedFile)}${sym ? ` <span style="color:var(--muted);">· ${escapeHtml(sym)}</span>` : ""}`;
       } else {
         sumEl.textContent = rawSummary;
       }
@@ -3833,15 +3930,47 @@
       }
     }
 
+    function finalizeRunningTraceCards(aborted = false) {
+      const log = $("chatLog");
+      if (!log) return;
+      const statusEls = log.querySelectorAll(".tool-status.run");
+      for (const stEl of statusEls) {
+        stEl.className = aborted ? "tool-status err" : "tool-status ok";
+        stEl.textContent = aborted ? "✗" : "✓";
+        const card = stEl.closest(".tool-card, .thought-card");
+        if (card) {
+          card.classList.remove("running");
+          if (card.classList.contains("thought-card")) setCardExpanded(card, false);
+        }
+      }
+      const groups = log.querySelectorAll(".trace-group");
+      for (const g of groups) updateTraceGroupSummary(g);
+    }
+
     function renderActivityBar() {
       const bar = $("liveActivityBar");
+      const drawer = $("actDrawer");
       const wasVisible = bar.classList.contains("visible");
       const wasPinned = state.autoScroll;
       if (!state.isStreaming && !state.activity) {
-        bar.classList.remove("visible", "stale");
+        if (state.completionBanner) {
+          const b = state.completionBanner;
+          bar.classList.remove("stale", "done", "aborted");
+          bar.classList.add("visible", b.status === "done" ? "done" : "aborted");
+          $("actSpin").textContent = b.status === "done" ? "✓" : "■";
+          $("actPhase").textContent =
+            b.status === "done" ? "DONE" : b.status === "aborted" ? "STOPPED" : "ERROR";
+          $("actDetail").textContent = b.detail || "작업이 완료되었습니다.";
+          $("actTime").textContent = b.durationSec > 0 ? `${b.durationSec}s` : "완료";
+          drawer.classList.remove("open");
+          if (!wasVisible && wasPinned) keepChatPinnedAfterLayout();
+          return;
+        }
+        bar.classList.remove("visible", "stale", "done", "aborted");
         if (wasVisible && wasPinned) keepChatPinnedAfterLayout();
         return;
       }
+      bar.classList.remove("done", "aborted");
       bar.classList.add("visible");
       const act = state.activity || {
         phase: "working",
@@ -3862,7 +3991,6 @@
         : act.detail || "작업 중...";
       $("actTime").textContent = `${elapsedSec}s`;
 
-      const drawer = $("actDrawer");
       const wasDrawerOpen = drawer.classList.contains("open");
       drawer.classList.toggle("open", state.activityDrawerOpen);
       if (state.activityDrawerOpen) {
@@ -4773,6 +4901,7 @@
       state.activeCwd = data.cwd || scopePath || null;
       state.isStreaming = false;
       state.activity = null;
+      state.completionBanner = null;
       state.queue = [];
       state.pendingAttachments = [];
       state.touchedFiles.clear();
@@ -4964,6 +5093,7 @@
       state.activeCwd = conv.cwd || null;
       state.isStreaming = Boolean(data.state?.isStreaming);
       state.activity = data.activity || null;
+      state.completionBanner = null;
       state.queue = data.queue || [];
       state.pendingAttachments = [];
       state.touchedFiles.clear();
@@ -5521,6 +5651,11 @@
       }
 
       if (!msg && attachments.length === 0) return;
+      if (!window.pidevDesktop?.notifyCompletion && "Notification" in window && Notification.permission === "default") {
+        try {
+          Notification.requestPermission().catch(() => {});
+        } catch {}
+      }
       if (attachments.length === 0 && (msg === "/terminal" || msg === "/agy")) {
         input.value = "";
         composerCollapsedPreview = false;
@@ -5582,6 +5717,7 @@
       state.currentThoughtEl = null;
       state.currentThoughtText = "";
       state.isStreaming = true;
+      state.completionBanner = null;
       if (state.activeConversationId) {
         state.completedConvs.delete(state.activeConversationId);
         state.runningConvs.add(state.activeConversationId);
@@ -5824,8 +5960,13 @@
       }
     });
 
-    // Live activity bar drawer toggle
+    // Live activity bar drawer toggle / dismiss completion banner
     $("liveActivityHdr").onclick = () => {
+      if (!state.isStreaming && !state.activity && state.completionBanner) {
+        state.completionBanner = null;
+        renderActivityBar();
+        return;
+      }
       state.activityDrawerOpen = !state.activityDrawerOpen;
       renderActivityBar();
     };
@@ -5951,6 +6092,8 @@
       // 3. Highlighted file reference click
       const ref = e.target.closest(".file-ref");
       if (!ref) return;
+      const selText = window.getSelection ? window.getSelection().toString().trim() : "";
+      if (selText) return;
       e.preventDefault();
       e.stopPropagation();
 
@@ -5986,6 +6129,12 @@
       const root = ref.dataset.root;
       const rel = ref.dataset.rel;
       const full = ref.dataset.full;
+      if (ref.dataset.isDir === "1") {
+        if (full && window.pidevDesktop?.openPath) {
+          window.pidevDesktop.openPath(full);
+        }
+        return;
+      }
       if (full && /\.(?:pptx?|docx?|xlsx?|hwp|hwpx|zip|tar|gz)$/i.test(full) && window.pidevDesktop?.openPath) {
         window.pidevDesktop.openPath(full);
         return;
@@ -6329,6 +6478,7 @@
       state.activeCwd = null;
       state.isStreaming = false;
       state.activity = null;
+      state.completionBanner = null;
       state.queue = [];
       state.currentAssistantEl = null;
       state.currentAssistantText = "";
@@ -6357,6 +6507,103 @@
       }
     }
 
+    const lastNotifyAt = new Map();
+
+    function extractNotifyPreview(rawText, maxLen = 120) {
+      const cleaned = String(rawText || "")
+        .replace(/<!--[\s\S]*?-->/g, " ")
+        .replace(/```[\s\S]*?```/g, " [코드] ")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/(\*\*|__|\*|_|~~)/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!cleaned) return "";
+      if (cleaned.length <= maxLen) return cleaned;
+      return cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd() + "…";
+    }
+
+    function notifyChatCompletion({ conversationId, hostId = "local", title, body, speaker } = {}) {
+      const key = `${hostId || "local"}:${conversationId || "global"}`;
+      const now = Date.now();
+      const prev = lastNotifyAt.get(key) || 0;
+      if (now - prev < 1500) return;
+      lastNotifyAt.set(key, now);
+
+      const conv = conversationId ? state.conversations.find((c) => c.id === conversationId) : null;
+      const convTitle = conv?.title || "";
+      const finalTitle =
+        title ||
+        (convTitle
+          ? speaker
+            ? `pidev (${speaker}) · ${convTitle} — 작업 완료`
+            : `pidev · ${convTitle} — 작업 완료`
+          : speaker
+            ? `pidev (${speaker}) — 작업 완료`
+            : "pidev — 작업 완료");
+      const cleanBody = extractNotifyPreview(body) || "작업이 완료되었습니다.";
+
+      if (IS_EMBED_SPLIT) {
+        if (EMBED_HOST_PARAM === "local") return;
+        try {
+          window.parent.postMessage(
+            {
+              type: "pidev:notify-completion",
+              conversationId,
+              hostId: EMBED_HOST_PARAM,
+              title: finalTitle,
+              body: cleanBody,
+            },
+            "*"
+          );
+        } catch {}
+        return;
+      }
+
+      if (window.pidevDesktop?.notifyCompletion) {
+        window.pidevDesktop
+          .notifyCompletion({
+            title: finalTitle,
+            body: cleanBody,
+            conversationId,
+            hostId,
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if (
+        (document.hidden || !document.hasFocus()) &&
+        "Notification" in window &&
+        Notification.permission === "granted"
+      ) {
+        try {
+          const n = new Notification(finalTitle, {
+            body: cleanBody,
+            tag: `pidev:${hostId}:${conversationId || "chat"}`,
+          });
+          n.onclick = () => {
+            window.focus();
+            if (hostId === "local" && conversationId && conversationId !== state.activeConversationId) {
+              openConversation(conversationId);
+            }
+            n.close();
+          };
+        } catch {}
+      }
+    }
+
+    if (!IS_EMBED_SPLIT && window.pidevDesktop?.onNotificationClick) {
+      window.pidevDesktop.onNotificationClick((payload) => {
+        const hostId = payload?.hostId || "local";
+        const convId = payload?.conversationId;
+        if (hostId === "local" && convId && convId !== state.activeConversationId) {
+          openConversation(convId);
+        }
+      });
+    }
+
     window.pidevHost = {
       getState: () => state,
       es,
@@ -6369,6 +6616,7 @@
       openConversation,
       openNewConvModal,
       fileIconSvg,
+      notifyCompletion: notifyChatCompletion,
       closeActiveConversation: resetToWelcomeScreen,
       triggerGoogleLogin,
       isGoogleLoggedIn: () => Boolean(authLoggedIn),
@@ -6513,7 +6761,18 @@
       const payload = JSON.parse(e.data);
       const ev = payload.event || payload;
       if (payload.conversationId !== state.activeConversationId) {
-        if (ev.type === "agent_settled" || ev.type === "agent_end") loadUsage();
+        if (ev.type === "agent_settled") {
+          loadUsage();
+          if (!ev.aborted && !(ev.queueRemaining > 0)) {
+            notifyChatCompletion({
+              conversationId: payload.conversationId,
+              hostId: EMBED_HOST_PARAM,
+              body: ev.preview || "",
+            });
+          }
+        } else if (ev.type === "agent_end") {
+          loadUsage();
+        }
         return;
       }
       if (ev.type === "reset_live_assistant") {
@@ -6620,17 +6879,51 @@
         });
       } else if (ev.type === "agent_settled") {
         const finalTxt = state.currentAssistantText;
+        finalizeRunningTraceCards(Boolean(ev.aborted));
         state.currentAssistantEl = null;
         state.currentAssistantText = "";
         state.currentThoughtEl = null;
         state.currentThoughtText = "";
         state.isStreaming = false;
         state.activity = null;
+        const durationSec =
+          typeof ev.durationMs === "number" && ev.durationMs > 0
+            ? Math.max(1, Math.round(ev.durationMs / 1000))
+            : 0;
+        if (ev.aborted) {
+          state.completionBanner = {
+            status: "aborted",
+            detail: "작업이 중단되었습니다.",
+            durationSec,
+          };
+        } else if (ev.isError) {
+          state.completionBanner = {
+            status: "error",
+            detail: "작업 중 오류가 발생했습니다.",
+            durationSec,
+          };
+        } else {
+          let detail = "작업이 완료되었습니다.";
+          if (ev.patchedCount > 0) detail += ` · 파일 ${ev.patchedCount}개 수정`;
+          else if (ev.toolCount > 0) detail += ` · ${ev.toolCount}단계 실행`;
+          state.completionBanner = {
+            status: "done",
+            detail,
+            durationSec,
+          };
+        }
         updateSendButton();
         renderActivityBar();
         if (finalTxt) verifyUnindexedMentionsInText(finalTxt);
         refreshAllAssistantMarkdown();
         loadUsage();
+        if (!ev.aborted && !(ev.queueRemaining > 0)) {
+          notifyChatCompletion({
+            conversationId: payload.conversationId,
+            hostId: EMBED_HOST_PARAM,
+            body: ev.preview || finalTxt,
+          });
+        }
       }
     });
 

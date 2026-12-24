@@ -1,6 +1,7 @@
+import { execFile } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserWindow, app, clipboard, dialog, ipcMain, safeStorage, screen, shell } from "electron";
+import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, safeStorage, screen, shell } from "electron";
 import { startCompatUiServer } from "./compat/uiCompatServer.ts";
 import { getOrCreateDaemonPairingToken } from "./daemon/pidevdServer.ts";
 import { configureSecretCipher } from "./daemon/secretStore.ts";
@@ -12,6 +13,9 @@ enrichProcessPath();
 
 // Match StartupWMClass=pidev in pidev.desktop so Ubuntu Dock shows the pidev icon
 app.setName("pidev");
+if (process.platform === "win32") {
+  app.setAppUserModelId("dev.pidev.desktop");
+}
 if (
   process.platform === "linux" &&
   typeof (app as unknown as { setDesktopName?: (n: string) => void }).setDesktopName ===
@@ -32,6 +36,7 @@ function isGoogleAuthOrigin(rawUrl: string): boolean {
 
 let mainWindow: BrowserWindow | null = null;
 let shutdownCompatServer: (() => Promise<void>) | null = null;
+const activeNotifications = new Set<Notification>();
 
 app.whenReady().then(async () => {
   configureSecretCipher({
@@ -89,6 +94,76 @@ app.whenReady().then(async () => {
     return true;
   });
 
+  ipcMain.handle(
+    "notify-completion",
+    (
+      _ev,
+      rawPayload?: {
+        title?: string;
+        body?: string;
+        conversationId?: string;
+        hostId?: string;
+        force?: boolean;
+      }
+    ) => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { shown: false, reason: "no-window" };
+      }
+      const isForeground =
+        mainWindow.isFocused() && mainWindow.isVisible() && !mainWindow.isMinimized();
+      if (isForeground && !rawPayload?.force) {
+        return { shown: false, reason: "focused" };
+      }
+      const title =
+        String(rawPayload?.title || "pidev — 작업 완료")
+          .trim()
+          .slice(0, 100) || "pidev — 작업 완료";
+      const body =
+        String(rawPayload?.body || "작업이 완료되었습니다.")
+          .trim()
+          .slice(0, 200) || "작업이 완료되었습니다.";
+      const conversationId = rawPayload?.conversationId
+        ? String(rawPayload.conversationId)
+        : undefined;
+      const hostId = rawPayload?.hostId ? String(rawPayload.hostId) : undefined;
+      const iconPath = path.join(__dirname, "..", "assets", "icon.png");
+
+      if (Notification.isSupported()) {
+        const notif = new Notification({
+          title,
+          body,
+          icon: iconPath,
+          silent: false,
+          urgency: "normal",
+        });
+        activeNotifications.add(notif);
+        const cleanup = () => activeNotifications.delete(notif);
+        notif.once("close", cleanup);
+        notif.once("failed", cleanup);
+        notif.once("click", () => {
+          cleanup();
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          mainWindow.webContents.send("notification-clicked", {
+            conversationId,
+            hostId,
+          });
+        });
+        notif.show();
+      } else if (process.platform === "linux") {
+        execFile("notify-send", ["-a", "pidev", "-i", iconPath, title, body], () => {});
+      }
+
+      try {
+        mainWindow.flashFrame(true);
+      } catch {}
+
+      return { shown: true };
+    }
+  );
+
   const workArea = screen.getPrimaryDisplay().workAreaSize;
   const initialWidth = Math.min(Math.round(1240 * 1.2), workArea.width);
 
@@ -145,6 +220,12 @@ app.whenReady().then(async () => {
       void shell.openExternal(url);
     }
     return { action: "deny" };
+  });
+
+  mainWindow.on("focus", () => {
+    try {
+      mainWindow?.flashFrame(false);
+    } catch {}
   });
 
   mainWindow.setMenuBarVisibility(false);

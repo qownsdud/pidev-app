@@ -7,6 +7,28 @@ const desktopApi = {
   openPath: (filePath: string): Promise<string> => ipcRenderer.invoke("open-path", filePath),
   openExternal: (url: string): Promise<string> => ipcRenderer.invoke("open-external", url),
   copyClipboard: (text: string): Promise<boolean> => ipcRenderer.invoke("copy-clipboard", text),
+  notifyCompletion: (payload: {
+    title?: string;
+    body?: string;
+    conversationId?: string;
+    hostId?: string;
+    force?: boolean;
+  }): Promise<{ shown: boolean; reason?: string }> =>
+    ipcRenderer.invoke("notify-completion", payload),
+  onNotificationClick: (
+    cb: (payload: { conversationId?: string; hostId?: string }) => void
+  ): (() => void) => {
+    const listener = (
+      _ev: Electron.IpcRendererEvent,
+      payload: { conversationId?: string; hostId?: string }
+    ) => {
+      cb(payload || {});
+    };
+    ipcRenderer.on("notification-clicked", listener);
+    return () => {
+      ipcRenderer.removeListener("notification-clicked", listener);
+    };
+  },
   getFilePath: (file: File): string => {
     try {
       if (webUtils && typeof webUtils.getPathForFile === "function") {

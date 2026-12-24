@@ -196,6 +196,8 @@ interface CompatSession {
   activeTurnTracker: ActiveTurnTracker | null;
   lastFailureDelta: string | null;
   abortToken: number;
+  pendingInvalidate?: boolean;
+  suppressAbortPersistToken?: number;
 }
 
 function normalizeStoredModelId(saved?: string): string {
@@ -339,6 +341,38 @@ export interface StartCompatServerOptions {
   mockAgyTurnHandler?: MockAgyTurnHandler;
   /** Override `claude` binary (tests). `""` disables Claude; omitted = auto-detect (disabled in mock mode). */
   claudeBinPath?: string | null;
+}
+
+export function buildFallbackCompletionMarkdown(opts: {
+  patchedRelPaths?: string[];
+  toolCount?: number;
+} = {}): string {
+  const patchedRelPaths = Array.isArray(opts.patchedRelPaths)
+    ? opts.patchedRelPaths.filter(Boolean)
+    : [];
+  const toolCount = Number(opts.toolCount || 0);
+  if (patchedRelPaths.length > 0) {
+    return `작업이 완료되었습니다.\n\n변경된 파일:\n${patchedRelPaths.map((r) => `- \`${r}\``).join("\n")}`;
+  }
+  if (toolCount > 0) {
+    return `작업이 완료되었습니다. (실행 단계 ${toolCount}개)`;
+  }
+  return "작업이 완료되었습니다.";
+}
+
+export function extractCompletionPreview(rawMarkdown: string, maxLen = 120): string {
+  const cleaned = String(rawMarkdown || "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/```[\s\S]*?```/g, " [코드] ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/(\*\*|__|\*|_|~~)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= maxLen) return cleaned;
+  return cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd() + "…";
 }
 
 export async function startCompatUiServer(opts: StartCompatServerOptions = {}): Promise<{
@@ -564,6 +598,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         activeTurnTracker: null,
         lastFailureDelta: null,
         abortToken: 0,
+        pendingInvalidate: false,
       };
       sessions.set(conv.id, sess);
     } else {
@@ -723,6 +758,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
     }
 
     const startedAt = Date.now();
+    const turnStartedAt = startedAt;
+    let turnLiveText = "";
+    let hadError = false;
     sess.isStreaming = true;
     sess.liveAssistantText = "";
     sess.liveThinkingText = "";
@@ -910,6 +948,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           onProseDelta: (delta) => {
             if (sess.abortToken !== runToken) return;
             sess.liveAssistantText += delta;
+            turnLiveText += delta;
             broadcast("rpc", {
               conversationId: sess.conversationId,
               event: {
@@ -1214,6 +1253,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
               onProseDelta: (delta) => {
                 if (sess.abortToken !== runToken) return;
                 sess.liveAssistantText += delta;
+                turnLiveText += delta;
                 sess.activity = {
                   phase: "responding",
                   detail: "응답 스트리밍 중...",
@@ -1333,6 +1373,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         ) {
           if (sess.liveAssistantText) {
             sess.liveAssistantText = "";
+            turnLiveText = "";
             broadcast("rpc", {
               conversationId: sess.conversationId,
               event: { type: "reset_live_assistant" },
@@ -1400,10 +1441,18 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         );
       }
 
+      if (!finalAssistantMd || !finalAssistantMd.trim()) {
+        finalAssistantMd = buildFallbackCompletionMarkdown({
+          patchedRelPaths,
+          toolCount: allToolCalls.length,
+        });
+      }
+
       // Append any post-patch notes (e.g. file links or verify notes) that weren't streamed yet
       if (finalAssistantMd.length > sess.liveAssistantText.length && finalAssistantMd.startsWith(sess.liveAssistantText)) {
         const tailDelta = finalAssistantMd.slice(sess.liveAssistantText.length);
         sess.liveAssistantText = finalAssistantMd;
+        turnLiveText = finalAssistantMd;
         broadcast("rpc", {
           conversationId: sess.conversationId,
           event: {
@@ -1416,6 +1465,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         });
       } else if (!sess.liveAssistantText && finalAssistantMd) {
         sess.liveAssistantText = finalAssistantMd;
+        turnLiveText = finalAssistantMd;
         broadcast("rpc", {
           conversationId: sess.conversationId,
           event: {
@@ -1481,6 +1531,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       auditor.onImplementationTurnFinished(sess.conversationId, patchedRelPaths);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      hadError = msg !== "ABORTED";
       if (msg !== "ABORTED") {
         const errMd = `> **오류:** ${msg}`;
         broadcast("rpc", {
@@ -1489,7 +1540,7 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
             type: "message_update",
             assistantMessageEvent: {
               type: "text_delta",
-              delta: (sess.liveAssistantText ? "\n\n" : "") + errMd,
+              delta: (turnLiveText ? "\n\n" : "") + errMd,
             },
           },
         });
@@ -1499,11 +1550,37 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
             content: [
               {
                 type: "text",
-                text: (sess.liveAssistantText ? sess.liveAssistantText + "\n\n" : "") + errMd,
+                text: (turnLiveText ? turnLiveText + "\n\n" : "") + errMd,
               },
             ],
           });
         }
+      } else if (!sess.noSession && sess.suppressAbortPersistToken !== runToken) {
+        if (allToolCalls.length > 0) {
+          appendSessionMessage(sess.conversationId, sess.cwd, {
+            role: "assistant",
+            content: allToolCalls,
+          });
+          for (const tr of allToolResults) {
+            appendSessionMessage(sess.conversationId, sess.cwd, {
+              role: "toolResult",
+              toolCallId: tr.toolCallId,
+              isError: tr.isError,
+              content: [{ type: "text", text: tr.text }],
+            });
+          }
+        }
+        appendSessionMessage(sess.conversationId, sess.cwd, {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text:
+                (turnLiveText.trim() ? turnLiveText + "\n\n" : "") +
+                "> **작업 중단:** 사용자 요청으로 작업이 중단되었습니다.",
+            },
+          ],
+        });
       }
       if (sess.activeTurnTracker) {
         finalizeTurnTracker(sess.activeTurnTracker);
@@ -1511,12 +1588,16 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       }
     } finally {
       if (sess.abortToken === runToken) {
+        const preview = extractCompletionPreview(turnLiveText || sess.liveAssistantText);
+        const queueRemaining = sess.queue.length;
+        const durationMs = Math.max(0, Date.now() - turnStartedAt);
+
         sess.isStreaming = false;
         sess.liveAssistantText = "";
         sess.liveThinkingText = "";
         sess.activity = null;
 
-        if (!sess.noSession && sess.queue.length === 0) {
+        if (!sess.noSession && queueRemaining === 0) {
           completedConvs.add(sess.conversationId);
         }
 
@@ -1524,8 +1605,21 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         broadcastStatus();
         broadcast("rpc", {
           conversationId: sess.conversationId,
-          event: { type: "agent_settled" },
+          event: {
+            type: "agent_settled",
+            preview,
+            queueRemaining,
+            durationMs,
+            toolCount: allToolCalls.length,
+            patchedCount: patchedRelPaths.length,
+            isError: hadError,
+          },
         });
+
+        if (sess.pendingInvalidate) {
+          sess.pendingInvalidate = false;
+          agyManager.invalidateConversation(sess.conversationId);
+        }
 
         // Auto-dispatch next queued prompt if user queued messages while streaming
         if (sess.queue.length > 0) {
@@ -2380,11 +2474,9 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         const conv = getConvMeta(convId);
         if (!conv) return sendJson(res, 404, { error: "대화를 찾을 수 없습니다." });
 
-        // Reset warm `agy` process so edited/truncated turn starts cleanly without stale context
-        agyManager.invalidateConversation(convId);
-
         const prevSess = sessions.get(convId);
         if (prevSess) {
+          prevSess.suppressAbortPersistToken = prevSess.abortToken;
           prevSess.abortToken += 1;
           if (prevSess.activeTurnTracker) {
             finalizeTurnTracker(prevSess.activeTurnTracker);
@@ -2393,6 +2485,8 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
           prevSess.isStreaming = false;
           prevSess.activity = null;
         }
+        // Reset warm `agy` process so edited/truncated turn starts cleanly without stale context
+        agyManager.invalidateConversation(convId);
         completedConvs.delete(convId);
 
         let rollbackResult = {
@@ -2813,7 +2907,11 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
         const modelId = normalizeStoredModelId(String(body.modelId || ""));
         if (sess.uiModelId !== modelId) {
           sess.uiModelId = modelId;
-          agyManager.invalidateConversation(sess.conversationId);
+          if (sess.isStreaming) {
+            sess.pendingInvalidate = true;
+          } else {
+            agyManager.invalidateConversation(sess.conversationId);
+          }
           touchConversation(sess.conversationId, { modelStrategy: modelId });
         }
         sendJson(res, 200, { ok: true });
@@ -2842,7 +2940,11 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
                   : "auto";
         if (sess.thinkingLevel !== lvl) {
           sess.thinkingLevel = lvl;
-          agyManager.invalidateConversation(sess.conversationId);
+          if (sess.isStreaming) {
+            sess.pendingInvalidate = true;
+          } else {
+            agyManager.invalidateConversation(sess.conversationId);
+          }
           touchConversation(sess.conversationId, { verifyPolicy: lvl });
         }
         sendJson(res, 200, { ok: true });
@@ -2860,15 +2962,37 @@ export async function startCompatUiServer(opts: StartCompatServerOptions = {}): 
       }
       const sess = targetId ? sessions.get(targetId) : null;
       if (sess) {
+        const wasStreaming = sess.isStreaming;
+        const hadLiveText = Boolean(sess.liveAssistantText.trim());
+        const durationMs = sess.activity?.startedAt
+          ? Math.max(0, Date.now() - sess.activity.startedAt)
+          : 0;
         sess.abortToken += 1;
         agyManager.invalidateConversation(sess.conversationId);
         sess.isStreaming = false;
+        sess.liveAssistantText = "";
+        sess.liveThinkingText = "";
         sess.activity = null;
+        sess.pendingInvalidate = false;
         broadcastActivity(sess);
         broadcastStatus();
+        if (wasStreaming) {
+          broadcast("rpc", {
+            conversationId: sess.conversationId,
+            event: {
+              type: "message_update",
+              assistantMessageEvent: {
+                type: "text_delta",
+                delta:
+                  (hadLiveText ? "\n\n" : "") +
+                  "> **작업 중단:** 사용자 요청으로 작업이 중단되었습니다.",
+              },
+            },
+          });
+        }
         broadcast("rpc", {
           conversationId: sess.conversationId,
-          event: { type: "agent_settled", aborted: true },
+          event: { type: "agent_settled", aborted: true, durationMs },
         });
       }
       sendJson(res, 200, { ok: true });

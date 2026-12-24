@@ -31,6 +31,13 @@ interface PidevHost {
   openFileViewer(root: string, rel: string, full: string, opts?: { line?: number | null }): Promise<void>;
   sendGeminiMessage(text: string): void;
   scrollChatToBottom(force?: boolean): void;
+  notifyCompletion?(payload: {
+    conversationId?: string;
+    hostId?: string;
+    title?: string;
+    body?: string;
+    speaker?: string;
+  }): void;
 }
 
 type WfTab = "file" | "hub" | "picker" | "claude";
@@ -684,6 +691,11 @@ async function sendFromComposer(msg: string, attachments: Array<{ fullPath?: str
     }
     if (r.checkpointId) toast("Claude 수정 완료 — 수정 전 체크포인트 저장됨");
     host.scrollChatToBottom(false);
+    host.notifyCompletion?.({
+      conversationId: convId,
+      speaker: r.engine === "claude" ? "Claude" : "Auditor",
+      body: finalText,
+    });
     void refreshState();
   } catch (e) {
     if (body) body.innerHTML = `<div class="aud-pending" style="color:var(--err)">오류: ${esc((e as Error).message)}</div>`;
@@ -2257,6 +2269,11 @@ async function sendChatText(text: string): Promise<void> {
     pending.checkpointFiles = Array.isArray(r.checkpointFiles) ? (r.checkpointFiles as string[]) : [];
     if (r.sessionUsed) tab.resumed = true;
     saveBuckets();
+    host?.notifyCompletion?.({
+      conversationId: S.convId || undefined,
+      speaker: r.engine === "claude" ? "Claude" : "Gemini",
+      body: pending.text,
+    });
     if (r.checkpointId) void refreshState();
   } catch (e) {
     pending.pending = false;

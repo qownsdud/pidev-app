@@ -43,6 +43,13 @@ interface PidevHostApi {
   closeActiveConversation?: () => void;
   triggerGoogleLogin?: (forceNew?: boolean) => Promise<void>;
   isGoogleLoggedIn?: () => boolean;
+  notifyCompletion?: (payload: {
+    conversationId?: string;
+    hostId?: string;
+    title?: string;
+    body?: string;
+    speaker?: string;
+  }) => void;
 }
 
 interface DesktopBridgeGlobal {
@@ -772,6 +779,9 @@ function injectHeaderAndSplitChatPane(): void {
       activeProjectId?: string | null;
       activeScopePath?: string | null;
       viewerFullPath?: string | null;
+      conversationId?: string;
+      title?: string;
+      body?: string;
     } | null;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "pidev:split-add") {
@@ -804,6 +814,13 @@ function injectHeaderAndSplitChatPane(): void {
           renderSidebarRemotePcs();
         }
       }
+    } else if (msg.type === "pidev:notify-completion") {
+      W.host?.notifyCompletion?.({
+        conversationId: msg.conversationId,
+        hostId: msg.hostId,
+        title: msg.title,
+        body: msg.body,
+      });
     }
   });
 }
